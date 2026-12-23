@@ -109,7 +109,7 @@ func TestNATIsAnActionThatTakesAPost(t *testing.T) {
 	}
 }
 
-// a reason without a text would leave the Answered column blank, so each constant of ike's SeenNotAsked has one, and no text is left without its reason
+// a reason without a text would leave the Answered column without its reason, so each constant of ike's SeenNotAsked has one, and no text is left without its reason
 // ike is type checked without its imports, which leaves the values of its own constants whole
 func TestEveryReasonForAnUnaskedQuestionHasAText(t *testing.T) {
 	paths, err := filepath.Glob("../ike/*.go")

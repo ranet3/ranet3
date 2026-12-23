@@ -219,13 +219,17 @@ func TestReloadThatOutlastsItsWaitEndsWithTheReconcilersAnswer(t *testing.T) {
 			t.Errorf("the confirmed reload stores cap.table reconcile %s and announces %d prefixes", stored, held.c.speaker.Stats().Originated)
 		}
 	})
-	// the reconciler puts its own table back before it refuses, or says in its refusal that it could not
-	for name, refusal := range map[string]error{
-		"the reconciler refuses with its table back":     errors.New("kernel: the pass could not stand the table"),
-		"the reconciler refuses with its table not back": errors.New("kernel: sourced reload failed and owned kernel state could not be restored: write the mirror: no buffer space available"),
+	// the reconciler puts its own table back before it refuses, or says in its refusal that it could not, whose record then
+	// stays until a table the reconciler judges
+	for name, test := range map[string]struct {
+		refusal error
+		kept    bool
+	}{
+		"the reconciler refuses with its table back":     {refusal: errors.New("kernel: the pass could not stand the table")},
+		"the reconciler refuses with its table not back": {refusal: fmt.Errorf("%w: write the mirror: no buffer space available", kernel.ErrUnrestored), kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			held := pendingReloadOf(t, nil)
+			held, refusal := pendingReloadOf(t, nil), test.refusal
 			answerReload(t, held.c, held.answer, refusal)
 			attrs, pending := nextReload(t, held.c, held.following)
 			if pending || attrs["err"] != refusal.Error() || attrs["stage"] != "retable" || attrs["applied"] != "" {
@@ -244,8 +248,8 @@ func TestReloadThatOutlastsItsWaitEndsWithTheReconcilersAnswer(t *testing.T) {
 			if got := held.reconciler.handed(); got != 2 || held.c.config().Cap.Table.Reconcile != schema.Duration(time.Minute) {
 				t.Errorf("the same reload once more handed the reconciler %d tables in all and stores reconcile %s", got, held.c.config().Cap.Table.Reconcile)
 			}
-			if status := held.c.Status().Reload; status != nil {
-				t.Errorf("the status still shows %+v after a reload that ended within its wait", status)
+			if status := held.c.Status().Reload; (status != nil) != test.kept {
+				t.Errorf("after a reload that ended within its wait and whose table was owed no answer the status shows %+v, want the refused one %t", status, test.kept)
 			}
 		})
 	}
