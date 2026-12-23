@@ -132,6 +132,7 @@ func TestBeginTableOutstandingEnd(t *testing.T) {
 				if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 					t.Errorf("record directory changed, Lstat returned %v, %v", info, err)
 				}
+				record.cause = "exit record is not a regular file"
 				if c.record != record || c.exitChange != 11 || offers != 0 {
 					t.Errorf("record %+v, issued %d, offers %d", c.record, c.exitChange, offers)
 				}

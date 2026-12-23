@@ -78,7 +78,7 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	adapter.DropHold = func() {}
 	c.SetReconciler(adapter)
 	// A start refuses a default until a report settles it.
-	c.steeringPending, c.led = true, selected.catches()
+	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
 	p.settle(1, nil)
 	p.publish()
@@ -460,6 +460,13 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			p.reload(t, tc.change)
 			waits := publishWant{sids: publishRefuses, mtu: tc.small, waiting: tc.mtu, owed: true}
 			p.want(t, "before any pass", waits)
+			owes := func(when string, exit bool) {
+				t.Helper()
+				if debug := p.c.DebugExit(); debug.Owed != exit || debug.Waiting == nil || debug.Waiting.MTU != tc.mtu {
+					t.Errorf("%s the debug view has the exit owed %t and %+v waiting, want %t and an MTU of %d", when, debug.Owed, debug.Waiting, exit, tc.mtu)
+				}
+			}
+			owes("before any pass", true)
 			p.dev.writes = nil
 			writes := []int{tc.mtu}
 			if tc.moves {
@@ -490,6 +497,16 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			small, mtu := strconv.Itoa(tc.small), strconv.Itoa(tc.mtu)
 			if got := p.published(); len(got) != 1 || got[0]["mtu"] != small || got[0]["waiting"] != mtu || !strings.Contains(got[0]["err"], refused.Error()) {
 				t.Errorf("three equal refusals were recorded as %v, want one", got)
+			}
+			// The exit is in, so a pass that fails behind it has the tun wait for nothing.
+			owes("after a refused growth", false)
+			written := capturedLog(t)
+			p.settle(p.stamp(), func(r *kernel.ExitReport) { r.RouteError = "the write failed" })
+			p.publish()
+			p.want(t, "after a failed pass", waits)
+			owes("after a failed pass", false)
+			if waiting, lines := p.c.exitWaits.Load(), written.count("the tun waits for the reconciler"); waiting != nil || lines != 0 {
+				t.Errorf("after a failed pass the exit in force waits for %+v, with %d lines in the log", waiting, lines)
 			}
 			p.dev.set = nil
 			p.settle(p.stamp(), nil)

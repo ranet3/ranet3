@@ -9,6 +9,7 @@ Role        initiator, responder, transit
 Forwarding  IPv4 on IPv6 on
 Trust       /etc/ranet3/trust.cose, height 1, 12 nodes in 1 organizations, 0 sharing a key
 Kernel      not ready, 0 installed, 0 skipped, 0 refused while down, 0 writes owed
+Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
 Egress      off, this node carries no traffic for others
 Dialers     0 running
 Sessions    0

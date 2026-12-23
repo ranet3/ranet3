@@ -587,6 +587,9 @@ func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 					stands = publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
 				}
 				p.want(t, "after the refusal", stands)
+				if exit := p.c.requestedExit(nil); !tc.keeps && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
+					t.Errorf("the tun refuses and the status is %+v", exit)
+				}
 				reads := func(change uint64, edit func(*kernel.ExitReport)) {
 					p.settle(change, func(r *kernel.ExitReport) {
 						if start.clean != nil {

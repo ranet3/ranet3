@@ -9,6 +9,7 @@ Role        transit
 Forwarding  IPv4 unknown IPv6 unknown
 Trust       no snapshot
 Kernel      off, 0 installed, 0 skipped, 0 refused while down, 0 writes owed
+Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
 Egress      off, this node carries no traffic for others
 Dialers     0 running
 Sessions    0

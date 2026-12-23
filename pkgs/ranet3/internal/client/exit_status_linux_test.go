@@ -1,0 +1,743 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux && !android
+
+package client
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/ranet3/srv6"
+)
+
+// ledBoth is an exit that gets the host's traffic in both families
+var ledBoth = kernel.ExitLeads{IPv4: kernel.ExitLeadTUN, IPv6: kernel.ExitLeadTUN}
+
+// statusExit renders exit as ranet3 status does
+func statusExit(exit control.ExitStatus) string {
+	var out strings.Builder
+	control.RenderStatus(&out, control.Status{Exit: exit})
+	return out.String()
+}
+
+// The status is read off the saved choice, the file, the tun's steering, the reconciler's report and the mesh's defaults.
+func TestExitStatusFollowsTheChoiceTheTunAndTheReport(t *testing.T) {
+	first, last := schema.MustAddr("3fff:b:0:306::3").Addr, schema.MustAddr("3fff:b:0:206::1").Addr
+	near := control.ExitChoice{Kind: control.ExitKindPath, Name: "near", SIDs: []netip.Addr{first}}
+	far := control.ExitChoice{Kind: control.ExitKindPath, Name: "far", SIDs: []netip.Addr{first, last}}
+	none, auto := control.ExitChoice{Kind: control.ExitKindNone}, control.ExitChoice{Kind: control.ExitKindAuto}
+	at := time.Date(2026, 12, 14, 23, 32, 0, 0, time.UTC)
+	offered := []control.Route{
+		{Destination: netip.MustParsePrefix("::/0"), Via: "example/gateway:0@0"},
+		{Destination: netip.MustParsePrefix("0.0.0.0/0")},
+	}
+	passing := func(r *kernel.ExitReport) { r.Switch, r.Leads = kernel.ExitSwitchPassing, ledBoth }
+	deleted := func(r *kernel.ExitReport) { r.Asked, r.Switch = false, kernel.ExitSwitchDeleted }
+	status := func(requested, applied control.ExitChoice, by string, change func(*control.ExitStatus)) control.ExitStatus {
+		out := control.ExitStatus{Requested: requested, Applied: applied, Verified: true, By: by, Default: "near",
+			Traffic: control.ExitTrafficRefused, Fallback: "none", Switch: "holding", Paths: 2}
+		if applied.Kind != control.ExitKindNone {
+			out.Traffic, out.Switch = control.ExitTrafficExit, "passing"
+		}
+		if by == control.ExitByChoice {
+			out.At = at
+		}
+		if change != nil {
+			change(&out)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		saved   *exitchoice.Choice
+		readErr error
+		report  func(*kernel.ExitReport)
+		lost    []netip.Addr
+		routes  []control.Route
+		want    control.ExitStatus
+	}{
+		{"the default", nil, nil, passing, nil, nil, status(near, near, control.ExitByDefault, nil)},
+		{"a saved path", &exitchoice.Choice{Kind: "path", Name: "far"}, nil, passing, nil, nil, status(far, far, control.ExitByChoice, nil)},
+		{"a path that is down", &exitchoice.Choice{Kind: "path", Name: "far"}, nil, nil, []netip.Addr{last}, nil,
+			status(far, far, control.ExitByChoice, func(e *control.ExitStatus) {
+				e.Traffic, e.Switch, e.Uncarried = control.ExitTrafficRefused, "holding", "3fff:b:0:206::1, no route"
+			})},
+		{"auto", &exitchoice.Choice{Kind: "auto"}, nil, passing, nil, offered,
+			status(auto, auto, control.ExitByChoice, func(e *control.ExitStatus) { e.Defaults = 1 })},
+		{"auto beside no default", &exitchoice.Choice{Kind: "auto"}, nil, nil, nil, offered[1:],
+			status(auto, auto, control.ExitByChoice, func(e *control.ExitStatus) {
+				e.Traffic, e.Switch, e.Uncarried = control.ExitTrafficRefused, "holding", "the mesh gives this node no default route"
+			})},
+		{"auto beside a route that counts as a default", &exitchoice.Choice{Kind: "auto"}, nil, passing, nil,
+			[]control.Route{{Destination: netip.MustParsePrefix("2000::/3"), Via: "example/gateway:0@0"}},
+			status(auto, auto, control.ExitByChoice, nil)},
+		{"direct egress", &exitchoice.Choice{Kind: "clear"}, nil, deleted, nil, nil,
+			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) { e.Traffic, e.Switch = control.ExitTrafficUplink, "deleted" })},
+		{"a path the file dropped", &exitchoice.Choice{Kind: "path", Name: "west"}, nil, nil, nil, nil,
+			status(control.ExitChoice{Kind: control.ExitKindPath, Name: "west"}, none, control.ExitByChoice,
+				func(e *control.ExitStatus) { e.Held = "path no longer defined" })},
+		{"an unreadable choice", nil, errors.New("version must be the integer 1"), nil, nil, nil,
+			status(control.ExitChoice{Kind: control.ExitKindUnknown}, none, control.ExitByChoice,
+				func(e *control.ExitStatus) { e.At, e.Held = time.Time{}, "unreadable choice" })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			p.resolves(t, tc.lost...)
+			record := exitRecord{saved: tc.saved, readErr: tc.readErr}
+			if tc.saved != nil {
+				record.at = at
+			}
+			selected := p.asks(t, record, 2)
+			p.steers(selected.steering, selected.resolution.State)
+			p.settle(2, tc.report)
+			if got := p.c.requestedExit(tc.routes); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the status reads\n%+v, want\n%+v", got, tc.want)
+			}
+			list, debug := p.c.Exits(), p.c.DebugExit()
+			if want := []control.ExitPath{{Name: "far", SIDs: far.SIDs}, {Name: "near", SIDs: near.SIDs}}; !reflect.DeepEqual(list.Paths, want) || !reflect.DeepEqual(debug.Paths, want) {
+				t.Errorf("the list names %+v and the debug view %+v, want %+v", list.Paths, debug.Paths, want)
+			}
+			if debug.Change != 2 || debug.Applied != 2 || debug.Report == nil || (debug.RecordError != "") != (tc.readErr != nil) {
+				t.Errorf("the debug view reads %+v", debug)
+			}
+		})
+	}
+}
+
+// resolves gives the node a route to each segment of near and far but those lost
+func (p *publishCase) resolves(t *testing.T, lost ...netip.Addr) {
+	t.Helper()
+	exit := sinkPeer(t, "example/exit:0@0")
+	for _, sid := range publishExitOf("far", "none", "far").Paths["far"] {
+		prefix := netip.PrefixFrom(sid.Addr, sid.Addr.BitLen())
+		if slices.Contains(lost, sid.Addr) {
+			p.c.Mesh.Routes.Remove(netip.Prefix{}, prefix)
+		} else {
+			p.c.Mesh.Routes.Set(netip.Prefix{}, prefix, exit)
+		}
+	}
+}
+
+// asks requests what record or else the file says under the number change, and leaves the tun as it is
+func (p *publishCase) asks(t *testing.T, record exitRecord, change uint64) exitSelection {
+	t.Helper()
+	p.c.reloadMu.Lock()
+	defer p.c.reloadMu.Unlock()
+	selected, err := prepareExit(p.c.config(), record.saved, record.readErr, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.c.requested, p.c.record = selected, record
+	p.c.noteExit()
+	return selected
+}
+
+// steers has the tun follow steering, that of an exit in state
+func (p *publishCase) steers(steering *srv6.SteerTable, state string) {
+	p.c.reloadMu.Lock()
+	defer p.c.reloadMu.Unlock()
+	p.c.Mesh.SetSteering(steering)
+	p.c.carries = state
+	p.c.noteExit()
+}
+
+// The answer opens with where the host's internet traffic goes, which the tun, the mesh's routes and the reconciler's
+// report show, and which is the same whatever the node was asked for and however far that has come.
+func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
+	const (
+		change   = 2
+		lost     = "3fff:b:0:306::3, no route"
+		noExit   = "the mesh gives this node no default route"
+		doubted  = ", and the last pass could not tell whether it carries"
+		refused  = ", and its internet traffic is refused"
+		uplink   = ", and its internet traffic leaves by its own uplink"
+		stands   = ", and its kill switch can still refuse its internet traffic"
+		released = ", and its kill switch does not hold"
+		// nowhere is the part of the traffic that another program's route or a rule that stayed can take, or the family that the tun
+		// refuses while the other leaves
+		nowhere = ", and part of its internet traffic can go nowhere"
+	)
+	near := schema.MustAddr("3fff:b:0:306::3").Addr
+	offered := []control.Route{{Destination: netip.MustParsePrefix("::/0"), Via: "example/gateway:0@0"}}
+	// what keeps the traffic of a family out of the tun, with %s for the family's name where the other's stands otherwise
+	const led, unread = kernel.ExitLeadTUN, kernel.ExitLeadUnread
+	missing := map[kernel.ExitLead]string{
+		"":                       "no %sdefault route into the tun is installed",
+		kernel.ExitLeadNoRule:    "no rule leads the host's %straffic to its default route",
+		kernel.ExitLeadNoAddress: "the tun holds no %soverlay address",
+	}
+	pairs := []kernel.ExitLeads{ledBoth, {IPv4: unread, IPv6: unread}, {IPv4: unread}, {IPv6: unread}}
+	for one := range missing {
+		pairs = append(pairs, kernel.ExitLeads{IPv4: led, IPv6: one}, kernel.ExitLeads{IPv4: one, IPv6: led})
+		for other := range missing {
+			pairs = append(pairs, kernel.ExitLeads{IPv4: one, IPv6: other})
+		}
+	}
+	// where the family that an exit does not carry goes, by what the other traffic of the node meets
+	leaves := map[string]string{refused: ", which is refused", uplink: ", which leaves by this node's own uplink"}
+	type killSwitch struct {
+		word kernel.ExitSwitch
+		// before says that an earlier turn deleted it and this one did not try
+		before bool
+	}
+	// what becomes of the traffic that nothing leads into the tun, where no route or rule is left undone
+	switches := map[killSwitch]string{
+		{kernel.ExitSwitchHolding, false}: refused, {kernel.ExitSwitchPassing, false}: refused,
+		{kernel.ExitSwitchDeleted, false}: uplink, {kernel.ExitSwitchNotAttempted, true}: uplink,
+		{kernel.ExitSwitchNotHolding, false}:     released,
+		{kernel.ExitSwitchDeletionFailed, false}: stands, {kernel.ExitSwitchKeptForNewerTable, false}: stands,
+		{kernel.ExitSwitchNotAttempted, false}: stands, {"", false}: "",
+	}
+	// what a pass can leave undone, which can lead the traffic elsewhere than the switch says
+	undone := map[string]func(*kernel.ExitReport){
+		"nothing": func(*kernel.ExitReport) {},
+		"a route": func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, "another route holds the key ::/0" },
+		"a rule":  func(r *kernel.ExitReport) { r.RulesJudged, r.RuleError = false, "device or resource busy" },
+	}
+	tuns := []struct {
+		name  string
+		alive bool
+		// the tun of mesh follows the mesh for a node that has not asked for auto
+	}{{"near", true}, {"near", false}, {"auto", true}, {"auto", false}, {"mesh", true}, {"mesh", false}, {"none", true}}
+	at := time.Date(2026, 12, 14, 23, 32, 0, 0, time.UTC)
+	requests := []struct {
+		name   string
+		file   *exitchoice.File
+		record exitRecord
+		// direct opens the answer of a node that was asked for none and whose uplink takes the traffic
+		direct string
+		// needs says that the choice needs the kill switch, and exits that a start of the reconciler takes an exit for it
+		needs, exits bool
+	}{
+		{"near", publishExitOf("near", "none", "near", "far"), exitRecord{}, "", true, true},
+		{"far", publishExitOf("near", "none", "near", "far"), exitRecord{saved: exitAsked("far"), at: at}, "", true, true},
+		{"auto", publishExitOf("near", "none", "near", "far"), exitRecord{saved: exitAsked("auto"), at: at}, "", true, true},
+		{"far beside the uplink", publishExitOf("near", "uplink", "near", "far"), exitRecord{saved: exitAsked("far"), at: at}, "", false, true},
+		{"auto beside the uplink", publishExitOf("near", "uplink", "near", "far"), exitRecord{saved: exitAsked("auto"), at: at}, "", false, true},
+		{"direct egress", publishExitOf("near", "none", "near", "far"), exitRecord{saved: &exitchoice.Choice{Kind: "clear"}, at: at},
+			"This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at ", false, false},
+		{"nothing", &exitchoice.File{Paths: publishExitOf("near", "none", "near").Paths}, exitRecord{},
+			"This node sends its internet traffic by its own uplink, since ", false, false},
+		{"a path the file dropped", publishExitOf("near", "none", "near", "far"), exitRecord{saved: exitAsked("west"), at: at}, "", true, false},
+		{"no block", nil, exitRecord{}, "This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. ", false, false},
+	}
+	for _, request := range requests {
+		auto := strings.HasPrefix(request.name, "auto")
+		for _, stop := range []string{"", control.ExitStoppedDown, control.ExitStoppedDisabled} {
+			t.Run(strings.TrimSpace(request.name+" "+stop), func(t *testing.T) {
+				p := publishOf(t, request.file)
+				entries := p.asks(t, request.record, change).entries
+				switch stop {
+				case control.ExitStoppedDown:
+					p.c.downSince.Store(&at)
+				case control.ExitStoppedDisabled:
+					if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(what, want, leftOut string, routes []control.Route, edit func(*kernel.ExitReport)) {
+					t.Helper()
+					p.settle(change, edit)
+					exit := p.c.requestedExit(routes)
+					text := strings.Join(control.ExitText(exit), " ")
+					if !strings.HasPrefix(want, "This node ") {
+						text = strings.Replace(text, "This node still ", "This node ", 1)
+						want = "This node " + want
+					}
+					if !strings.HasPrefix(text, want) {
+						t.Errorf("%s: the answer is %q, want it to open with %q, of %+v", what, text, want, exit)
+					}
+					if (leftOut != "") != strings.Contains(text, " does not carry ") || !strings.Contains(text, leftOut) {
+						t.Errorf("%s: the answer is %q, want it to say %q of the family left out, of %+v", what, text, leftOut, exit)
+					}
+				}
+				for _, tun := range tuns {
+					routes, steering := offered, entries
+					p.resolves(t)
+					switch {
+					case tun.name == "none":
+						steering = entries.WithRefusal()
+					case tun.name == "near":
+						var err error
+						if steering, err = entries.WithDefault(p.c.config().ExitSource(), []netip.Addr{near}); err != nil {
+							t.Fatal(err)
+						}
+						if !tun.alive {
+							p.resolves(t, near)
+						}
+					case !tun.alive:
+						routes = nil
+					}
+					p.steers(steering, map[string]string{"near": "path", "auto": "auto", "mesh": "off", "none": "none"}[tun.name])
+					// opens is the first sentence without its full stop, where the traffic that no exit carries ends as in ends and the kill
+					// switch reads word
+					opens := func(leads kernel.ExitLeads, ends string, word kernel.ExitSwitch) string {
+						name, dead := "near", lost
+						if request.file == nil {
+							name = "the segments " + near.String()
+						}
+						if tun.name == "auto" || tun.name == "mesh" {
+							name, dead = "auto, the exit the mesh selects", noExit
+						}
+						// the mesh's own exit is taken by no one's choice where the traffic is led into the tun, and may be where auto is
+						// asked for and the rules were not read
+						taken := leads.Any(led) || leads.Any(unread) && auto
+						if tun.name == "none" || tun.name == "mesh" && !taken {
+							return "takes no exit" + ends
+						}
+						// an exit whose kill switch no report confirms is not told of as taken
+						alone := request.needs && word != kernel.ExitSwitchHolding && word != kernel.ExitSwitchPassing
+						takes := "takes " + name
+						if alone {
+							takes = "steers to " + name
+						}
+						switch {
+						case !tun.alive:
+							return takes + ", which carries nothing" + ends + ": " + dead
+						case leads.Any(led) && alone:
+							return "sends its internet traffic by " + name + ", and its kill switch is not confirmed"
+						case leads.Any(led):
+							return takes
+						case leads.Any(unread):
+							return takes + doubted
+						case leads.IPv4 == leads.IPv6:
+							return takes + ", which carries nothing" + ends + ": " + fmt.Sprintf(missing[leads.IPv4], "")
+						}
+						return takes + ", which carries nothing" + ends + ": " + fmt.Sprintf(missing[leads.IPv4], "IPv4 ") + ", and " + fmt.Sprintf(missing[leads.IPv6], "IPv6 ")
+					}
+					for _, leads := range pairs {
+						one := leads.Any(led) && leads != ledBoth
+						for state, ends := range switches {
+							for left, edit := range undone {
+								if leads.Any(unread) && left != "a rule" {
+									continue
+								}
+								ends, direct, leftOut := ends, "", ""
+								if one && tun.alive && tun.name != "none" {
+									family, lead := "IPv4", leads.IPv4
+									if lead == led {
+										family, lead = "IPv6", leads.IPv6
+									}
+									where := leaves[ends]
+									if ends == uplink && left != "nothing" {
+										where = ", which can go nowhere"
+									}
+									leftOut = "The exit does not carry " + family + where + ": " + fmt.Sprintf(missing[lead], family+" ") + "."
+								}
+								// without cap.exit the tun follows the mesh once a pass has taken out all that led to an exit, so what
+								// a later pass leaves undone concerns none
+								free := request.file == nil && tun.name == "mesh" && !leads.Any(led)
+								switch {
+								case leads == ledBoth:
+									ends = refused
+								case free && (ends == uplink || state.word == ""):
+									direct = request.direct
+								case ends == uplink && (left != "nothing" || one):
+									ends = nowhere
+								case stop != "" && state.word == "":
+									ends = stands
+								case tun.name == "mesh" && !auto && leads.Any(unread) && ends == refused && !free:
+									// the rules may lead the traffic to the mesh's own exit
+									ends = stands
+								case stop == "" && ends == uplink && request.file != nil:
+									direct = request.direct
+								}
+								word := state.word
+								if state.before {
+									word = kernel.ExitSwitchDeleted
+								}
+								want := cmp.Or(direct, opens(leads, ends, word))
+								for _, judged := range []bool{true, false} {
+									what := fmt.Sprintf("the tun on %s, alive %t, leads %q, the switch %q, deleted before %t, undone %s, judged %t",
+										tun.name, tun.alive, leads, state.word, state.before, left, judged)
+									check(what, want, leftOut, routes, func(r *kernel.ExitReport) {
+										edit(r)
+										r.Judged, r.Leads, r.Switch, r.StillDeleted = judged, leads, state.word, state.before
+										r.Asked = ends != uplink
+									})
+								}
+							}
+						}
+					}
+					if stop == "" {
+						continue
+					}
+					state, ends := "it is down", "ranet3 up"
+					if stop == control.ExitStoppedDisabled {
+						state, ends = "its reconciler is disabled", "ranet3 enable reconciler"
+					}
+					withdrawn := "takes no exit" + uplink + ". It "
+					switch {
+					case request.exits:
+						withdrawn = "takes no exit until " + ends + ", since " + state + "."
+					case request.needs:
+						withdrawn = "takes no exit" + uplink + " until " + ends + " has it refused again. It holds west, "
+					case request.file == nil && tun.name == "mesh":
+						withdrawn = request.direct
+					}
+					const unwritten = kernel.ExitSwitchNotAttempted
+					check("withdrawn", withdrawn, "", routes, func(r *kernel.ExitReport) {
+						*r = kernel.ExitReport{Change: change, Stopped: true, Switch: unwritten}
+					})
+					exit := p.c.requestedExit(routes)
+					for _, text := range []string{strings.Join(control.ExitText(exit), " "), statusExit(exit)} {
+						if tells := strings.Contains(strings.ToLower(text), state); tells != (request.file != nil) {
+							t.Errorf("withdrawn, the answer or the status says %q, want it to say that %s %t", text, state, request.file != nil)
+						}
+					}
+					noRule := kernel.ExitLeads{IPv4: kernel.ExitLeadNoRule, IPv6: kernel.ExitLeadNoRule}
+					for leads, ends := range map[kernel.ExitLeads]string{{}: stands, noRule: stands, ledBoth: refused} {
+						what := fmt.Sprintf("the tun on %s, alive %t, leads %q after a withdrawal that failed", tun.name, tun.alive, leads)
+						check(what, opens(leads, ends, unwritten), "", routes, func(r *kernel.ExitReport) {
+							*r = kernel.ExitReport{Change: change, Stopped: true, Switch: unwritten, OtherError: "device or resource busy", Leads: leads}
+						})
+					}
+				}
+			})
+		}
+	}
+}
+
+// What a stopped node without cap.exit could not take out is told of as an exit's only where one can be left, by a request or by an earlier
+// process, with no pass since that found none.
+func TestExitStatusOfAStoppedNodeWithoutTheBlock(t *testing.T) {
+	const (
+		busy   = "delete route 192.0.2.0/24: device or resource busy"
+		none   = "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now."
+		stands = "This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now. " +
+			"It is down and could not withdraw all of the exit: " + busy + "."
+	)
+	for _, tc := range []struct {
+		name string
+		// before says that the node had an exit, behind a pass that found none
+		before bool
+		// pass is the last pass on the file without cap.exit, nil where none came
+		pass func(*kernel.ExitReport)
+		// emptied says that the stop took all out before it failed at what came back
+		emptied bool
+		want    string
+	}{
+		{"with no exit since the start", false, aheadOff, false, none},
+		{"whose exit a pass took out", true, aheadOff, false, none},
+		{"whose exit the stop took out", true, nil, true, "This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
+			"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself."},
+		{"whose exit no pass took out", true, nil, false, stands},
+		{"whose kill switch no pass could delete", true, aheadBeside, false, stands},
+		{"that found a kill switch it could not delete", false, aheadBeside, false, stands},
+		{"ahead of its first pass", false, nil, false, stands},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := aheadFrom(t, nil)
+			pass := func(edit func(*kernel.ExitReport)) {
+				p.settle(p.stamp(), edit)
+				p.publish()
+			}
+			if tc.before {
+				pass(aheadOff)
+				p.reload(t, publishNear)
+				pass(nil)
+				p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+			}
+			if tc.pass != nil {
+				pass(tc.pass)
+			}
+			if _, err := p.c.Down(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.emptied {
+				pass(stopped)
+			}
+			pass(func(r *kernel.ExitReport) {
+				*r = kernel.ExitReport{Change: r.Change, Stopped: true, Switch: kernel.ExitSwitchNotAttempted, OtherError: busy}
+			})
+			exit := p.c.requestedExit(nil)
+			if got := strings.Join(control.ExitText(exit), " "); got != tc.want {
+				t.Errorf("the answer is %q, want %q", got, tc.want)
+			}
+			var waits *control.ExitPending
+			if tc.want == stands {
+				waits = &control.ExitPending{Step: "withdrawal", Error: busy}
+			}
+			if !reflect.DeepEqual(exit.Pending, waits) {
+				t.Errorf("the status waits for %+v, want %+v", exit.Pending, waits)
+			}
+			if text := statusExit(exit); strings.Contains(text, "kill switch") != (tc.want == stands) {
+				t.Errorf("the status says %q", text)
+			}
+		})
+	}
+}
+
+// The tun follows a file without cap.exit ahead of the kill switch's end, and the later turn that deletes the switch is read as well, so
+// that a stop behind it tells of no exit.
+func TestExitCountsAsLeftUntilItsSwitchIsGone(t *testing.T) {
+	const none = "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now."
+	for name, first := range map[string]func(*kernel.ExitReport){
+		"a deletion that failed once": func(r *kernel.ExitReport) {
+			aheadOff(r)
+			r.Switch, r.SwitchError = kernel.ExitSwitchDeletionFailed, "the table is busy"
+		},
+		"a switch that a reservation keeps": func(r *kernel.ExitReport) { aheadOff(r); r.Switch = kernel.ExitSwitchNotAttempted },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := aheadFrom(t, publishExitOf("near", "none", "near", "far"))
+			p.settle(1, nil)
+			p.publish()
+			p.follow(t)
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+			view := func(what string, shown func(*exitView) bool) {
+				t.Helper()
+				waitFor(t, 5*time.Second, what, func() bool { return shown(p.c.exitView()) })
+			}
+			p.settle(p.stamp(), first)
+			view("the tun to follow the file", func(v *exitView) bool { return !v.owed })
+			if !p.c.exitView().exitLeft {
+				t.Fatal("no exit counts as left beside its switch")
+			}
+			p.settle(p.stamp(), aheadOff)
+			view("no exit to count as left", func(v *exitView) bool { return !v.exitLeft })
+			if _, err := p.c.Down(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			p.settle(p.stamp(), func(r *kernel.ExitReport) {
+				*r = kernel.ExitReport{Change: r.Change, Stopped: true, Switch: kernel.ExitSwitchNotAttempted, OtherError: "a route is busy"}
+			})
+			if got := strings.Join(control.ExitText(p.c.requestedExit(nil)), " "); got != none {
+				t.Errorf("behind the stop the answer is %q, want %q", got, none)
+			}
+		})
+	}
+}
+
+// A reload stores its configuration before it waits for the sessions it ends, and takes up the exit behind them. In between a reader is
+// told of the exit before it, with the file's half of the answer from that same file.
+func TestExitReadsAsOneStateInsideAReload(t *testing.T) {
+	type fileHalf struct {
+		Requested         control.ExitChoice
+		By                string
+		At                time.Time
+		Default, Fallback string
+		Count             int
+		Paths             []control.ExitPath
+	}
+	half := func(exit control.ExitStatus, paths []control.ExitPath) fileHalf {
+		return fileHalf{exit.Requested, exit.By, exit.At, exit.Default, exit.Fallback, exit.Paths, paths}
+	}
+	file := publishExitOf("near", "none", "near", "far")
+	for name, tc := range map[string]struct{ before, after *exitchoice.File }{
+		"the block goes":                      {file, nil},
+		"the block comes":                     {nil, file},
+		"another fallback and one path fewer": {file, publishExitOf("near", "uplink", "near")},
+		"another default with the same paths": {file, publishExitOf("far", "none", "near", "far")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := aheadFrom(t, tc.before)
+			if tc.before == nil {
+				p.settle(1, aheadOff)
+			}
+			p.publish()
+			list := p.c.Exits()
+			before := half(list.Exit, list.Paths)
+
+			var inside, debug fileHalf
+			var served *exitchoice.File
+			ended := make(chan struct{})
+			p.c.dialersMu.Lock()
+			p.c.dialers = map[string]*dialer{"example/gone": {done: ended, cancel: func() {
+				go func() {
+					defer close(ended)
+					served = p.c.config().Cap.Exit
+					list, view := p.c.Exits(), p.c.DebugExit()
+					inside, debug = half(list.Exit, list.Paths), half(view.Exit, view.Paths)
+				}()
+			}}}
+			p.c.dialersMu.Unlock()
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = tc.after })
+
+			select {
+			case <-ended:
+			default:
+				t.Fatal("the reload waited for no session")
+			}
+			if !reflect.DeepEqual(served, p.c.config().Cap.Exit) || reflect.DeepEqual(served, tc.before) {
+				t.Fatalf("the read came before the reload stored its configuration, with cap.exit %+v", served)
+			}
+			if !reflect.DeepEqual(inside, before) {
+				t.Errorf("inside the reload the list tells of %+v, want the exit before it, %+v", inside, before)
+			}
+			if !reflect.DeepEqual(debug, before) {
+				t.Errorf("inside the reload the debug view tells of %+v, want the exit before it, %+v", debug, before)
+			}
+			list = p.c.Exits()
+			if after := half(list.Exit, list.Paths); reflect.DeepEqual(after, before) || len(after.Paths) != after.Count {
+				t.Errorf("behind the reload the list tells of %+v", after)
+			}
+		})
+	}
+}
+
+// A start knows nothing of what an earlier process left, so an exit counts as left until a pass has found none. Without cap.table no pass
+// writes or withdraws one, and a node that is down has none to tell of.
+func TestStartCountsAnExitAsLeft(t *testing.T) {
+	for _, table := range []*kernel.Table{{}, nil} {
+		cfg, privateKey, reg := runtimeFixture(t)
+		cfg.Cap.Table = table
+		requested, err := prepareExit(cfg, nil, nil, initialExitChange(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		if got := c.exitView().exitLeft; got != (table != nil) {
+			t.Errorf("a start on a file without cap.exit counts an exit as left %t, with cap.table %t", got, table != nil)
+		}
+		if table != nil {
+			continue
+		}
+		if err := c.SetStateDir(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Down(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		exit := c.requestedExit(nil)
+		if text := control.ExitText(exit); len(text) != 1 || !strings.HasPrefix(text[0], "This node writes no cap.exit, so it chooses no exit. ") {
+			t.Errorf("down without cap.table the answer is %q", text)
+		}
+		if text := statusExit(exit); strings.Contains(text, "Exit:") {
+			t.Errorf("down without cap.table the status says %q", text)
+		}
+	}
+}
+
+// A reload from mode off that is refused behind its table leaves the tun refusing a default until the table before is back.
+// The status waits for that table's own stamp, and does not tell of the mesh's default meanwhile.
+func TestExitStatusFollowsAReloadRefusedFromModeOff(t *testing.T) {
+	p := aheadOf(t)
+	p.dev.set = func(int) error { return errors.New("the device refused the mtu") }
+	p.fails(t, publishNear)
+	p.dev.set = nil
+	if got, want := p.c.exitView().change(), p.stamp(); got != want {
+		t.Fatalf("the status asks for the change %d, want %d", got, want)
+	}
+	read := func() string { return strings.Join(control.ExitText(p.c.requestedExit(p.c.Routes())), " ") }
+	for _, carries := range []bool{false, true} {
+		p.settle(1, func(r *kernel.ExitReport) {
+			aheadOff(r)
+			if carries {
+				r.Leads = ledBoth
+			}
+		})
+		p.publish()
+		want := "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now. " +
+			"The change is not in place yet, waiting for the reconciler's next pass."
+		if carries {
+			want = strings.Replace(want, "leaves by its own uplink", "is refused", 1)
+		}
+		if got := read(); got != want {
+			t.Errorf("with the refused table's default in the tun %t the answer is %q, want %q", carries, got, want)
+		}
+	}
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	if got := read(); !strings.HasPrefix(got, "This node writes no cap.exit, so it chooses no exit. ") || strings.Contains(got, "waiting") {
+		t.Errorf("with the table before in force the answer is %q", got)
+	}
+}
+
+// A change to a file without cap.exit waits for what the tun still holds. The status names the tun from the start, and the log's reason once
+// that lasts, also where a step failed that this change does not wait for. What keeps the kernel from telling what the tun holds is in that reason.
+func TestExitStatusNamesTheDrainAChangeWaitsFor(t *testing.T) {
+	const chosen = "This node writes no cap.exit, so it chooses no exit. "
+	for _, tc := range []struct {
+		name  string
+		pass  func(*kernel.ExitReport)
+		fault error
+		opens string
+	}{
+		{"alone", aheadOff, nil, chosen},
+		{"beside other faults", aheadBeside, nil, "This node takes no exit, and its kill switch can still refuse its internet traffic. "},
+		{"with a count that cannot be read", aheadOff, errors.New("operation not supported"), chosen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := nearSettled(t)
+			drains := slowDrains(p.publishCase)
+			slow := p.c.drainTUN
+			p.c.drainTUN = func() (<-chan struct{}, func() error) {
+				over, _ := slow()
+				return over, func() error { return tc.fault }
+			}
+			p.follow(t)
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+			p.decided(t, p.settle(p.stamp(), tc.pass))
+			over := drainAsked(t, drains)
+			read := func() string { return strings.Join(control.ExitText(p.c.requestedExit(p.c.Routes())), " ") }
+			const waits = " It writes no cap.exit now. The change is not in place yet, waiting for the tun"
+			if got := read(); !strings.HasSuffix(got, waits+".") {
+				t.Errorf("as the drain begins the answer is %q, want it to end with %q", got, waits+".")
+			}
+			waitFor(t, 5*time.Second, "the drain to be named", func() bool { return p.c.exitWaits.Load() != nil })
+			reason := p.c.exitWaits.Load().cause
+			if got, want := read(), waits+": "+reason+"."; !strings.HasSuffix(got, want) {
+				t.Errorf("past the drain's patience the answer is %q, want it to end with %q", got, want)
+			}
+			if tc.fault != nil && !strings.Contains(reason, tc.fault.Error()) {
+				t.Errorf("the reason is %q, want it to name %q", reason, tc.fault)
+			}
+			close(over)
+			waitFor(t, 5*time.Second, "the drain to end", func() bool { return !p.c.exitView().owed })
+			if got := read(); !strings.HasPrefix(got, tc.opens) || strings.Contains(got, "waiting for the tun") {
+				t.Errorf("once the tun is drained the answer is %q, want it to open with %q", got, tc.opens)
+			}
+		})
+	}
+}
+
+// A node in mode off that a reload takes to an exit has the tun refuse as well, and its status says what for.
+func TestExitStatusOfModeOffNamesTheReloadThatRefuses(t *testing.T) {
+	p := aheadOf(t)
+	answer := publishPending(t, p.publishCase, publishNear)
+	want := "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now. The change is not in place yet, waiting for the reload."
+	if text := strings.Join(control.ExitText(p.c.requestedExit(nil)), " "); text != want {
+		t.Errorf("while the reload is pending the status says %q, want %q", text, want)
+	}
+	answerReload(t, p.c, answer, errors.New("refused"))
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	if exit := p.c.requestedExit(nil); exit.Pending != nil || exit.Applied.Kind != control.ExitKindOff {
+		t.Errorf("once the reload is refused the status is %+v, waiting for %+v", exit, exit.Pending)
+	}
+}
+
+// exitAsked is the choice exit use sends for a name or for segments
+func exitAsked(name string, sids ...netip.Addr) *exitchoice.Choice {
+	switch {
+	case sids != nil:
+		return &exitchoice.Choice{Kind: "list", SIDs: sids}
+	case name == "default":
+		return nil
+	case name == "auto":
+		return &exitchoice.Choice{Kind: "auto"}
+	}
+	return &exitchoice.Choice{Kind: "path", Name: name}
+}

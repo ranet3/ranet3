@@ -82,6 +82,7 @@ const (
 	PathRoutes    = "/v0/routes"
 	PathSessions  = "/v0/sessions"
 	PathPeers     = "/v0/peers"
+	PathExit      = "/v0/exit"
 	PathMetrics   = "/v0/metrics"
 
 	PathDisable   = "/v0/disable"
@@ -104,6 +105,9 @@ type Source interface {
 	Routes() []Route
 	Sessions() []Session
 	Peers() []Peer
+	// Exits reads the requested exit, the paths it can be chosen from and the
+	// defaults the mesh offers
+	Exits() ExitList
 	// Metrics writes the Prometheus text exposition format. It is served here
 	// as well as on the metrics listener, so a node can be scraped by hand
 	// without an operator having to bind a port to do it, and it is written
@@ -261,12 +265,16 @@ type Status struct {
 	Node string `json:"node"`
 	Port uint16 `json:"port"`
 	// Endpoints is this node's own local endpoints, "<serial>/<family>".
-	Endpoints []string  `json:"endpoints"`
-	TUN       string    `json:"tun"`
-	MTU       int       `json:"mtu"`
-	Queues    int       `json:"queues"`
-	StartedAt time.Time `json:"started_at"`
-	Uptime    Duration  `json:"uptime"`
+	Endpoints []string `json:"endpoints"`
+	TUN       string   `json:"tun"`
+	MTU       int      `json:"mtu"`
+	// MTUWaiting is the larger MTU the requested exit allows, absent where the
+	// tun runs it. It waits for the exit, and once its Error is set for the
+	// device alone.
+	MTUWaiting *MTUWaiting `json:"mtu_waiting,omitempty"`
+	Queues     int         `json:"queues"`
+	StartedAt  time.Time   `json:"started_at"`
+	Uptime     Duration    `json:"uptime"`
 	// Initiator is whether this node has a peer to dial, from dial.to or dial.all
 	Initiator bool `json:"initiator"`
 	// Responder, FullMesh and NoTransit are the settings that decide, with
@@ -282,6 +290,7 @@ type Status struct {
 	ForwardsIPv6 *bool        `json:"forwards_ipv6"`
 	Trust        *TrustStatus `json:"trust"`
 	Kernel       KernelStatus `json:"kernel"`
+	Exit         ExitStatus   `json:"exit"`
 	Egress       EgressStatus `json:"egress"`
 	// Border is absent on a node that runs no antispoof filter and writes no overlay
 	Border *BorderStatus `json:"antispoof,omitempty"`
