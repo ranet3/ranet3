@@ -65,6 +65,8 @@ type directHandle interface {
 	SetHelloInterval(interval time.Duration) error
 	// HoldsOwnedRoute reports whether the neighbor's session brought a route to an address its node owns that is finite and has not expired, in use or not
 	HoldsOwnedRoute() bool
+	// DirectStat counts those addresses and tells how the last loss of the link holds them back
+	DirectStat() babel.DirectStat
 	// Unselect takes its routes out of use at once, after babel.LinkDown until the link proves itself again, and after babel.SessionForbidden until the session ends
 	// it may come after Close and touches nothing then
 	Unselect(loss babel.LinkLoss)
