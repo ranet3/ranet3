@@ -39,11 +39,13 @@ func ecnNode(t *testing.T) *Client {
 	return c
 }
 
-// offSockets leaves c, made in a bubble, with its hub and underlay closed and no network watch
+// offSockets leaves c, made in a bubble, with its hubs and underlay closed and no network watch
 // a bubble's clock moves only while every goroutine in it waits on the bubble, which the readers of the hub's sockets, of darwin's
 // routing and kernel event sockets under the underlay's selection, and of the watch's never do
 func offSockets(c *Client) {
 	_ = c.hub.Close()
+	// those of the exchanges have no socket, but a goroutine each, and none is left as a bubble ends
+	_ = c.sessions.direct.close()
 	// the watch first, as Close does, so darwin's shared watcher closes with no reader left on it
 	if c.network != nil {
 		_ = c.network.Close()

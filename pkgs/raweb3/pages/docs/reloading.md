@@ -710,9 +710,10 @@ session the responder answered, trying to send a Delete within the wait of
 [a reload's close](design/limits.md#ike), and then wakes every dialer, so a peer
 this node also dials comes back at once rather than after the reconnect delay.
 The reload waits for every such close. Turning `link.listen` off does not itself
-close the sessions this node dialed. A changed border whose
-[readback fails or times out](#prepublication-failures) closes the client and
-drops all sessions. The daemon drops the handshakes it had queued for the
+close the sessions this node dialed, nor a
+[direct session](routing.md#direct-sessions) at either end. A changed border
+whose [readback fails or times out](#prepublication-failures) closes the client
+and drops all sessions. The daemon drops the handshakes it had queued for the
 responder and queues none while it is off, so a responder started again later
 answers only what arrives after it. A responder stopped with
 `ranet3 disable responder` stays stopped across a reload.

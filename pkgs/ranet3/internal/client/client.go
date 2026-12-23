@@ -100,8 +100,8 @@ type Client struct {
 	peers   sync.WaitGroup
 	// responder is the running acceptPeers, nil while link.listen is off, guarded by dialersMu so it is started and stopped against stopped as dialers are
 	responder *responderRun
-	// speakerRun and discoveryRun are the running speaker and LAN discovery, each nil while it is stopped, guarded by dialersMu as responder is
-	speakerRun, discoveryRun *meshRun
+	// speakerRun, discoveryRun and directRun are the running speaker, LAN discovery and direct sessions, each nil while it is stopped, guarded by dialersMu as responder is
+	speakerRun, discoveryRun, directRun *meshRun
 	// stateDir is where the down flag lives, set before the socket or Run can read it
 	// a client nobody gave one refuses down and up
 	stateDir string
@@ -584,6 +584,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})
 	c.discovery = newDiscovery(c)
+	c.sessions.direct = newDirect(c, babelSpeaker{speaker}, mesh.Demands(c.elsewhere))
 	mesh.SetAnswerSources(answerSources(cfg))
 	startDecision(mesh, cfg)
 	c.noteExit()
@@ -692,7 +693,7 @@ func (c *Client) leave() []string {
 	return closed
 }
 
-// syncMesh brings the dialers, the responder, the speaker and LAN discovery to what the node's place on the mesh asks for
+// syncMesh brings the dialers, the responder, the direct sessions, the speaker and LAN discovery to what the node's place on the mesh asks for
 // that is everything the file names while the node is on it and nothing once it is off
 // it waits for each loop it stops to end
 func (c *Client) syncMesh() {
@@ -700,6 +701,7 @@ func (c *Client) syncMesh() {
 		<-stopped.done
 	}
 	c.syncResponder()
+	c.syncDirect()
 	c.syncSpeaker()
 	c.syncRun(&c.discoveryRun, c.discovery.run)
 }
@@ -718,6 +720,14 @@ type meshRun struct {
 
 func (c *Client) syncSpeaker() {
 	c.syncRun(&c.speakerRun, func(ctx context.Context) { _ = c.speaker.Run(ctx) })
+}
+
+func (c *Client) syncDirect() {
+	c.syncRun(&c.directRun, func(ctx context.Context) {
+		if err := c.sessions.direct.run(ctx); ctx.Err() == nil {
+			slog.Error("this node makes no direct sessions", "err", err)
+		}
+	})
 }
 
 // syncRun runs loop while the node is on the mesh and stops it once it is not, waiting for it to return
@@ -764,7 +774,7 @@ func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.cancel()
 		c.discovery.close()
-		hubErr := c.closeHubOnce()
+		hubErr := errors.Join(c.closeHubOnce(), c.sessions.direct.close())
 		var watchErr error
 		if c.network != nil {
 			watchErr = c.network.Close()

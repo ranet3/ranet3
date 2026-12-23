@@ -976,7 +976,7 @@ func testExchangeStartsItsBackoffOverWhenItCutsTheRequestAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _, _ = sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, resend, nil, nil)
+		_, _, _ = sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, 2, requestTimeout, resend, nil, nil)
 	}()
 	var sends []time.Time
 	for len(sends) < 3 {
@@ -1015,7 +1015,7 @@ func TestSplitAgainStartsNoRequestOverPastTheBusyBound(t *testing.T) {
 			}
 			return true, sendEach(mux.SendIKE, req.datagrams)
 		}
-		if _, _, err := sendRecvWithin(mux, &transmission{datagrams: [][]byte{request}}, maxRetransmits, unansweredRetransmit, resend, nil, nil); err == nil || sends != maxRetransmitsWhileBusy {
+		if _, _, err := sendRecvWithin(mux, nil, &transmission{datagrams: [][]byte{request}}, maxRetransmits, unansweredRetransmit, resend, nil, nil); err == nil || sends != maxRetransmitsWhileBusy {
 			t.Errorf("an exchange whose every send cut the request again sent it %d times and ended with %v, want %d sends and a failure", sends, err, maxRetransmitsWhileBusy)
 		}
 	}))

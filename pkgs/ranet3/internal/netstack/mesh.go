@@ -91,6 +91,8 @@ type Mesh struct {
 
 	// readsTruncated counts the reads that lost the tail of a GSO frame, framesRefused the frames the device refused, and writesFailed the writes it refused
 	readsTruncated, framesRefused, writesFailed reportedCount
+	// demands is nil until Demands
+	demands atomic.Pointer[demands]
 	// events records the mesh's changes of state, nil recording nothing
 	events func(kind, peer string, attrs ...slog.Attr)
 	// ownedOnly is the read dropping a packet from a source this node does not own toward every destination, rather than only toward an exit
@@ -510,6 +512,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 	defer m.addTally(&tally)
 	var steers steerTally
 	defer m.addSteerTally(&steers)
+	demands := m.demands.Load()
 	segments := m.segmentTable.Load()
 	// read once a read beside the segments, so the owned-source arm and the steer judge each packet by one table
 	steering := m.steerTable.Load()
@@ -517,6 +520,8 @@ func (m *Mesh) classify(b *outboundBatch) {
 	b.generation = m.Routes.generation.Load()
 	b.answers.keepFor(b.generation)
 	var last pairLookup
+	// noted is whether a packet of the last pair was noted
+	var noted bool
 	var share readShare
 	for i := range b.n {
 		r := b.reads[i]
@@ -540,6 +545,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 		}
 		if root := m.Routes.root(); root != last.root || src != last.src || dst != last.dst {
 			last.lookup(root, src, dst)
+			noted = false
 		}
 		// the checks judge a steered packet by the destination it was read with
 		peer, verdict, match := last.peer, last.verdict, last.match
@@ -665,6 +671,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 			}
 			if count == 0 {
 				m.dropTransit(&tally, tooBigReason(kind), src, dst)
+				continue
 			}
 			share.count += count
 			share.bytes += bytes
@@ -676,6 +683,10 @@ func (m *Mesh) classify(b *outboundBatch) {
 			b.packets[i], b.peers[i], b.headers[i] = sent, peer, nh
 			share.count++
 			share.bytes += len(sent)
+		}
+		if demands != nil && policy == nil && !match.Counted && !noted {
+			noted = true
+			demands.note(dst)
 		}
 	}
 	if share.peer != nil {

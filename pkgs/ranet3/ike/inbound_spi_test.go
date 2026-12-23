@@ -146,7 +146,7 @@ func startIKEAuthAfter(s *Session, p authPeer, response []byte) <-chan error {
 	s.current.skpi, s.current.skpr = make([]byte, 32), make([]byte, 32)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := s.doIKEAuth(p.cfg, p.cfg.LocalPrivateKeys[0], nil, []byte("the IKE_SA_INIT request"), response, make([]byte, 32), make([]byte, 32), intAuth{})
+		_, err := s.doIKEAuth(p.cfg, signedBy(p.cfg), nil, []byte("the IKE_SA_INIT request"), response, make([]byte, 32), make([]byte, 32), intAuth{})
 		ended <- err
 	}()
 	return ended

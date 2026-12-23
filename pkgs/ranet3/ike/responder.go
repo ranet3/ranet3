@@ -82,6 +82,10 @@ type ResponderConfig struct {
 	// LocalPrivateKeys is every key this node signs under, of which each AUTH it answers with uses the one Suites.signer picks for the peer
 	LocalPrivateKeys []trust.DeviceSigner
 
+	// Authority stands in for LocalPrivateKeys, and for the keys of Trust as the AUTH this end answers with is made, where it has to hold the one that verified the initiator still
+	// nil uses the two as they are
+	Authority Authority
+
 	// Trust gives the keys of an initiator's record, asked after an IDi naming our own node is refused
 	Trust Trust
 
@@ -104,9 +108,34 @@ type ResponderConfig struct {
 	// nil records nothing
 	Events Recorder
 
+	// Answers reports whether a message from source that no IKE SA claims, a half-open one among them, draws any answer, asked ahead of all else
+	// nil answers every source
+	Answers func(source netip.Addr) bool
+
+	// KeyExchange counts one more key exchange for the source at from and returns what the caller has to say in its handshake, or nil where that source gets none, asked for each IKE_SA_INIT request to the address to once it has its half-open place
+	// end ends the handshake until it is a session, with the Delete of one whose Child SA is refused, and does nothing after that or when it comes again
+	// it waits for nothing, so its caller can hold a lock that Failed takes
+	// nil bounds them by those places alone
+	KeyExchange func(from, to netip.Addr, end context.CancelFunc) *HalfOpen
+
+	// SourceHeld reports whether the interface of the address the session keeps to holds it still, asked on the goroutine of Run once a send answers transport.ErrSourceRefused, and the session ends where it does not
+	// nil leaves such a send lost, as any other that fails at this host
+	SourceHeld func() bool
+
+	// LinkExchange makes each session one that answers the peer's question for a link address through AnswerLink and does nothing else
+	LinkExchange bool
+
+	// Budget bounds this responder together with whoever else has it
+	// nil leaves it its own places and the limits of the process
+	Budget *Budget
+
 	// CookieAnswers belongs to the caller so the total can outlive this responder
 	// nil leaves cookie answers uncounted
 	CookieAnswers *atomic.Uint64
+
+	// TaggedRequests counts the tagged IKE_SA_INIT requests Serve answered nothing, and belongs to the caller as CookieAnswers does
+	// nil leaves them uncounted
+	TaggedRequests *atomic.Uint64
 
 	// InitialContact decides whether the IKE_AUTH response carries INITIAL_CONTACT, asked once the Child SA of an authenticated request is selected, with the session and the endpoint IDi names
 	// nil sends none
@@ -114,6 +143,16 @@ type ResponderConfig struct {
 
 	// pathMTU stands in for each answered session's mux PathMTU, and nil reads the mux
 	pathMTU func() (int, error)
+}
+
+// HalfOpen gives the caller of a Responder its say in one handshake, and each nil field leaves that to the Responder
+type HalfOpen struct {
+	// Authority stands in for the one of the ResponderConfig
+	Authority Authority
+	// Accepted stands in for the onSession of Serve
+	Accepted func(*Session, Accepted)
+	// Failed is called once a handshake that made no session has closed its mux and removed the inbound SPI it registered there, and promises no more than that
+	Failed func()
 }
 
 // Accepted names both ends of an SA a peer opened to us. The local identity
@@ -126,6 +165,8 @@ type Accepted struct {
 	Local identity.Identity
 	// Key verified the peer's AUTH
 	Key trust.DeviceVerifier
+	// take is the Accepted of its HalfOpen
+	take func(*Session, Accepted)
 }
 
 // Responder accepts IKE SAs that peers initiate to us on a shared hub. One
@@ -167,6 +208,8 @@ type Responder struct {
 	afterAdmission func()
 	// beforeReservation is nil outside tests, which pause a reservation split from its decision before it locks
 	beforeReservation func()
+	// openAttempt is nil outside tests, which stand in for the octet of an attempt where their network carries none
+	openAttempt func() error
 	// decodedRequest is nil outside tests, which observe ownership of the opening payloads
 	decodedRequest func(*Message)
 	// createdHalfOpen is nil outside tests, which observe the initial session and key allocations
@@ -241,27 +284,44 @@ func (r *Responder) Serve(ctx context.Context, onSession func(*Session, Accepted
 					r.noteHandshakeFailure(datagram.Endpoint, err)
 					return
 				}
+				// the half-open place goes only now, so whatever onSession counts the session under takes over from it without a gap
+				defer r.leaveHalfOpen(datagram.Endpoint.AddrPort().Addr())
+				if accepted.take != nil {
+					accepted.take(session, accepted)
+					return
+				}
 				onSession(session, accepted)
 			})
 		}
 	}
 }
 
+// handshake keeps the half-open place of a session it returns, which the caller gives back
 // a failure before the mux exists is answered statelessly or not at all
 // one after it closes the mux
 // so nothing survives a rejected exchange
-func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed) (_ *Session, _ Accepted, err error) {
+func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed) (*Session, Accepted, error) {
+	return r.answer(ctx, datagram, nil)
+}
+
+// answer is handshake for a request with tag, which an attempt read, or for one whose tag is nil and which has to come without any
+// an attempt's request holds a place of the Budget until answer returns, and comes under neither cookies nor KeyExchange
+func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, tag *requestTag) (_ *Session, _ Accepted, err error) {
 	timeout := r.cfg.HandshakeTimeout
 	if timeout <= 0 {
 		timeout = handshakeTimeout
 	}
-	serveCtx := ctx
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	serveCtx, end := context.WithCancel(ctx)
+	defer end()
+	ctx, cancel := context.WithTimeout(serveCtx, timeout)
 	defer cancel()
 
+	if r.cfg.Answers != nil && !r.cfg.Answers(datagram.Endpoint.AddrPort().Addr()) {
+		return nil, Accepted{}, errUnansweredSource
+	}
 	header, err := decodeHeader(datagram.Raw)
 	if err == nil {
-		if higherVersion(r.cfg.Hub.SendIKETo, header, datagram.Endpoint) {
+		if higherVersion(r.cfg.Budget, func(raw []byte, to transport.Endpoint) error { return r.sendClear(tag, raw, to) }, header, datagram.Endpoint) {
 			return nil, Accepted{}, fmt.Errorf("ike: unclaimed request at major version %d", header.MajorVersion)
 		}
 		if header.MajorVersion == 2 && header.SPIResponder != 0 && header.ExchangeType != IKE_SA_INIT {
@@ -287,11 +347,17 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if r.decodedRequest != nil {
 		r.decodedRequest(request)
 	}
+	if tag == nil && tagAt(request) >= 0 {
+		if r.cfg.TaggedRequests != nil {
+			r.cfg.TaggedRequests.Add(1)
+		}
+		return nil, Accepted{}, errTagged
+	}
 	spiI := header.SPIInitiator
 
 	// RFC 7296 section 2.5: "If the critical flag is set and the payload type is unrecognized, the message MUST be rejected and the response to the IKE request containing that payload MUST include a Notify payload UNSUPPORTED_CRITICAL_PAYLOAD, indicating an unsupported critical payload was included."
 	if unsupported, found := firstUnsupportedCritical(request.Payloads); found {
-		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)})
+		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)}, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: IKE_SA_INIT request marks payload type %d critical", unsupported)
 	}
 	saPayload, kePayload, noncePayload := request.find(PayloadSA), request.find(PayloadKE), request.find(PayloadNonce)
@@ -308,15 +374,38 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		return nil, Accepted{}, errInitialTooShort
 	}
 
-	// RFC 7296 section 2.6: "These attacks can be made less effective if a responder uses minimal CPU and commits no state to an SA until it knows the initiator can receive packets at the address from which it claims to be sending them."
-	if required, err := r.admit(request, ni, spiI, datagram.Endpoint); err != nil {
-		return nil, Accepted{}, err
-	} else if required {
-		return nil, Accepted{}, errCookieChallenge
-	}
+	held := &HalfOpen{}
+	if tag != nil {
+		if !r.cfg.Budget.enter(halfOpenLimit) {
+			return nil, Accepted{}, errHalfOpenFull
+		}
+		defer r.cfg.Budget.leave()
+	} else {
+		// RFC 7296 section 2.6: "These attacks can be made less effective if a responder uses minimal CPU and commits no state to an SA until it knows the initiator can receive packets at the address from which it claims to be sending them."
+		if required, err := r.admit(request, ni, spiI, datagram.Endpoint); err != nil {
+			return nil, Accepted{}, err
+		} else if required {
+			return nil, Accepted{}, errCookieChallenge
+		}
 
-	source := datagram.Endpoint.AddrPort().Addr()
-	defer r.leaveHalfOpen(source)
+		source := datagram.Endpoint.AddrPort().Addr()
+		defer func() {
+			if err != nil {
+				r.leaveHalfOpen(source)
+			}
+		}()
+		if r.cfg.KeyExchange != nil {
+			if held = r.cfg.KeyExchange(source, datagram.Endpoint.Local(), end); held == nil {
+				return nil, Accepted{}, errKeyExchanges
+			}
+			// ahead of the mux, so it runs after that is closed
+			defer func() {
+				if err != nil && held.Failed != nil {
+					held.Failed()
+				}
+			}()
+		}
+	}
 
 	supportsIdentity, err := supportsSignatureHash(request.Payloads, HashIdentity)
 	if err != nil {
@@ -326,7 +415,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		// RFC 7296 section 3.10.1 on AUTHENTICATION_FAILED: "Sent in the response to an IKE_AUTH message when, for some reason, the authentication failed."
 		// and on NO_PROPOSAL_CHOSEN: "This can be sent in any case where the offered proposals (including but not limited to SA payload values, USE_TRANSPORT_MODE notify, IPCOMP_SUPPORTED notify) are not acceptable for the responder."
 		// an initiator that advertises no hash this end signs under offers nothing it can accept
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: initiator did not advertise Identity hash support")
 	}
 
@@ -346,16 +435,19 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if err != nil {
 		if wrongGroup, ok := errors.AsType[*invalidKEError](err); ok {
 			// outside statelessErrors, as COOKIE is
-			_ = r.cfg.Hub.SendIKETo(statelessNotify(header, N_INVALID_KE_PAYLOAD, invalidKENotifyData(wrongGroup.group)), datagram.Endpoint)
+			sent := r.sendClear(tag, statelessNotify(header, N_INVALID_KE_PAYLOAD, invalidKENotifyData(wrongGroup.group)), datagram.Endpoint)
+			if errors.Is(sent, transport.ErrSourceRefused) {
+				return nil, Accepted{}, sent
+			}
 			return nil, Accepted{}, err
 		}
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, err
 	}
 
 	// RFC 7296 section 2.10: a nonce "MUST be at least half the key size of the negotiated pseudorandom function", known once the proposal is chosen
 	if !validNonceFor(ni, suite.PRFID) {
-		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil)
+		r.sendStatelessNotify(datagram, header, N_NO_PROPOSAL_CHOSEN, nil, tag)
 		return nil, Accepted{}, fmt.Errorf("ike: initiator nonce length %d is short for the negotiated PRF", len(ni))
 	}
 
@@ -412,9 +504,12 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	if err != nil {
 		return nil, Accepted{}, err
 	}
+	if response, err = tag.answer(response, authMethodsLen(lists.Sig())); err != nil {
+		return nil, Accepted{}, err
+	}
 	// read before the response leaves, so the session starts before the peer can decide INITIAL_CONTACT, as StartedAt says
 	started := time.Now()
-	if err := mux.SendIKE(response); err != nil {
+	if err := tag.send(func() error { return mux.SendIKE(response) }); err != nil {
 		return nil, Accepted{}, err
 	}
 
@@ -430,7 +525,10 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
-	session.started = started
+	session.started, session.budget, session.sourceHeld, session.attempt, session.authority = started, r.cfg.Budget, r.cfg.SourceHeld, tag, held.Authority
+	if r.cfg.LinkExchange {
+		session.asLinkExchange()
+	}
 	// the request's header carries no responder SPI yet
 	session.nat = natOf(request.Payloads, spiI, 0, arrivedAt(mux, datagram.Endpoint))
 	session.natGen = datagram.Network
@@ -446,13 +544,15 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		if created {
 			// RFC 7296 section 1.2: "If creating the Child SA during the IKE_AUTH exchange fails for some reason, the IKE SA is still created as usual."
 			// an IKE SA carries nothing here without its Child SA, so the IKE SA goes with a Delete
-			// responder shutdown still ends the Delete, but the handshake deadline must not cut its retransmissions short
+			// responder shutdown and the end KeyExchange has still end the Delete, but the handshake deadline must not cut its retransmissions short
+			session.noteEstablished()
 			_ = session.run(serveCtx, err)
 		}
 		return nil, Accepted{}, err
 	}
 	session.events, session.local, session.remote = r.cfg.Events, accepted.Local, accepted.Peer
 	session.noteEstablished()
+	accepted.take = held.Accepted
 	return session, accepted, nil
 }
 
@@ -510,66 +610,68 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	outer, source := got.outer, got.source
 	// RFC 7296 section 2.11: "MUST respond to the address and port from which the request was received."
 	// only an authenticated message moves where this end sends, and the decryption above authenticated this one whether or not its payloads parse
+	// and: "It MUST specify the address and port at which the request was received as the source address and port in the response."
+	// a mux that keeps its source stays on it here, so each answer below names source and does not go to the mux's own endpoint
 	s.mux.AdoptEndpoint(source)
 	inner, err := decodeMessagePlaintext(got.innerFirst, got.plaintext)
 	if err != nil {
 		// RFC 7296 section 2.21.2: "request messages that contain an unsupported critical payload, or where the whole message is malformed (rather than just bad payload contents), MUST be rejected in their entirety, and MUST only lead to an UNSUPPORTED_CRITICAL_PAYLOAD or INVALID_SYNTAX Notification sent as a response."
-		return Accepted{}, false, s.rejectAuth(got.form, N_INVALID_SYNTAX, nil, fmt.Errorf("ike: malformed IKE_AUTH request: %w", err))
+		return Accepted{}, false, s.rejectAuth(got, N_INVALID_SYNTAX, nil, fmt.Errorf("ike: malformed IKE_AUTH request: %w", err))
 	}
 
 	// RFC 7296 section 2.5: "In that Notify payload, the Notification Data contains the one-octet payload type."
 	if unsupported, found := firstUnsupportedCritical(outer.Payloads, inner); found {
-		return Accepted{}, false, s.rejectAuth(got.form, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)},
+		return Accepted{}, false, s.rejectAuth(got, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)},
 			fmt.Errorf("ike: IKE_AUTH request marks payload type %d critical", unsupported))
 	}
 
 	request := &Message{Header: outer.Header, Payloads: inner}
 	idiPayload, authPayload := request.find(PayloadIDi), request.find(PayloadAUTH)
 	if idiPayload == nil || authPayload == nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IKE_AUTH request has no IDi or AUTH"))
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IKE_AUTH request has no IDi or AUTH"))
 	}
 	aliases := r.aliases()
 	peer, err := aliases.resolve(idiPayload.Body)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	peerID := peer.endpoint
 	// with a key its organization shares, another node of it could otherwise claim our name
 	for local := range r.cfg.Local {
 		if local.Node() == peerID.Node() {
-			return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
+			return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
 		}
 	}
 	peerKeys, peerFamily, err := r.cfg.Trust.Keys(peerID)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	// one read of the lists judges the peer's AUTH and picks this end's
 	lists := s.lists()
 	peerKey, err := lists.verifier(peerKeys, authPayload.Body)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	macedIDForI := prf(ctx.suite.PRFID, ctx.skpi, idiPayload.Body)
 	if err := VerifyAuth(peerKey, slices.Concat(realMessage1, nr, macedIDForI, chain.octets(ctx.authMID)), authPayload.Body); err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	// RFC 7296 section 3.5 has the identity "used for policy lookup" and "to perform access control decisions"
 	// an IDi naming an endpoint of another family names one that did not dial, as an endpoint dials in its own family alone
 	// the endpoint's family is compared, never an address the ID holds
 	arrived := familyOf(source.AddrPort().Addr())
 	if peerFamily != arrived {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil,
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil,
 			fmt.Errorf("ike: IDi names %s, an endpoint of the %s family, and the request arrived in %s", peerID, peerFamily, arrived))
 	}
 
 	presented, err := aliases.presented(peerID)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	localID, idrBody, err := r.localIdentity(aliases, request.find(PayloadIDr), presented, arrived)
 	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	if r.cfg.Events != nil {
 		r.cfg.Events(localID, peerID, "ike.id.resolved", peer.attrs(idrBody)...)
@@ -583,16 +685,20 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 			r.cfg.Events(localID, peerID, "ike.auth_methods.ignored", slog.String("from", source.String()))
 		}
 	}
-	signer, err := lists.signer(r.cfg.LocalPrivateKeys, peerKeys, methods, s.fragments)
-	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
-	}
 	macedIDForR := prf(ctx.suite.PRFID, ctx.skpr, idrBody)
-	authBody, err := BuildAuth(signer, slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
-	if err != nil {
-		return Accepted{}, false, s.rejectAuth(got.form, N_AUTHENTICATION_FAILED, nil, err)
+	authority := r.cfg.Authority
+	if s.authority != nil {
+		authority, s.authority = s.authority, nil
 	}
-	s.authLocal, s.peerKey = signer.Algorithm, peerKey
+	signed, err := authority.sign(peerID, r.cfg.LocalPrivateKeys, peerKeys, lists, methods, s.fragments,
+		slices.Concat(realMessage2, ni, macedIDForR, chain.octets(ctx.authMID)))
+	if err != nil {
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
+	}
+	if !slices.ContainsFunc(signed.remote, peerKey.Equal) {
+		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: the key that verified %s authenticates it no more", peerID))
+	}
+	s.authLocal, s.peerKey = signed.algorithm, peerKey
 
 	// RFC 7296 section 2.21.2: "If authentication has succeeded in the IKE_AUTH exchange, the IKE SA is established"
 	// and: "Specifically, a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
@@ -609,7 +715,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		}
 		response, buildErr := s.response(ctx, ctx.authMID, IKE_AUTH, []RawPayload{
 			{Type: PayloadIDr, Body: idrBody},
-			{Type: PayloadAUTH, Body: authBody},
+			{Type: PayloadAUTH, Body: signed.body},
 			{Type: PayloadN, Body: EncodeNotify(Notify{Type: refusal})},
 		})
 		if buildErr != nil {
@@ -623,17 +729,20 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		s.stateMu.Lock()
 		buildErr = ctx.keep(ctx.authMID, &got.opened, sent)
 		s.stateMu.Unlock()
+		if buildErr == nil {
+			buildErr = s.endsAttempt()
+		}
 		if buildErr != nil {
 			return Accepted{}, false, buildErr
 		}
-		_ = s.send(sent.datagrams)
+		_ = s.sendTo(sent.datagrams, source)
 		return Accepted{}, true, err
 	}
 
 	localSPI := make([]byte, 4)
 	binary.BigEndian.PutUint32(localSPI, child.sa.LocalSPI)
 	tsv4, tsv6 := FullRangeV4(), FullRangeV6()
-	answer := []RawPayload{{Type: PayloadIDr, Body: idrBody}, {Type: PayloadAUTH, Body: authBody}}
+	answer := []RawPayload{{Type: PayloadIDr, Body: idrBody}, {Type: PayloadAUTH, Body: signed.body}}
 	// RFC 7296 section 2.4: "The INITIAL_CONTACT notification, if sent, MUST be in the first IKE_AUTH request or response, not as a separate exchange afterwards"
 	if r.cfg.InitialContact != nil && r.cfg.InitialContact(s, peerID) {
 		answer = append(answer, RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})})
@@ -658,15 +767,28 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	s.stateMu.Lock()
 	err = ctx.keep(ctx.authMID, &got.opened, sent)
 	s.stateMu.Unlock()
+	if err == nil {
+		err = s.endsAttempt()
+	}
 	if err != nil {
 		return Accepted{}, false, err
 	}
-	if err := s.send(sent.datagrams); err != nil {
+	if err := s.sendTo(sent.datagrams, source); err != nil {
 		return Accepted{}, false, err
 	}
 	_, s.initialContact = findNotify(inner, N_INITIAL_CONTACT)
-	s.announced = s.announcedIn(inner)
+	s.noteAnnounced(inner)
 	return Accepted{Peer: peerID, Local: localID, Key: peerKey}, true, nil
+}
+
+// endsAttempt asks right before the answer with this end's AUTH whether the attempt of s still runs, whatever a hook ahead of it waited for, and no AUTH leaves for an error
+// for nil its end holds back nothing any more, since from that answer on the peer may hold the IKE SA and this end keeps it as well
+func (s *Session) endsAttempt() error {
+	if err := s.attempt.over(); err != nil {
+		return err
+	}
+	s.attempt = nil
+	return nil
 }
 
 // authRequest is a request of the handshake that decrypted under the half-open SA's keys, an IKE_INTERMEDIATE or the first IKE_AUTH, and where its last datagram came from
@@ -706,8 +828,11 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 		if err != nil {
 			return nil, intAuth{}, fmt.Errorf("ike: waiting for IKE_AUTH: %w", err)
 		}
+		if s.strays(source) {
+			continue
+		}
 		header, err := decodeHeader(raw)
-		if err == nil && higherVersion(s.mux.SendIKETo, header, source) {
+		if err == nil && higherVersion(s.budget, s.sendIKETo, header, source) {
 			continue
 		}
 		if err != nil || header.MajorVersion != 2 || header.Length != uint32(len(raw)) ||
@@ -752,6 +877,7 @@ func (s *Session) awaitAuthRequest(saInitRequest, saInitResponse []byte, announc
 		if message == nil {
 			continue
 		}
+		message.from = source.AddrPort()
 		request := &authRequest{opened: *message, source: source, proven: !elsewhere && !s.moved(source)}
 		switch {
 		case header.ExchangeType == IKE_AUTH && answered == exchanges:
@@ -873,6 +999,15 @@ func (s *Session) moved(source transport.Endpoint) bool {
 	return source.AddrPort() != s.mux.Endpoint().AddrPort()
 }
 
+// InitiatorSPI is the one each message of the session's IKE SA names first, drawn by the end that opened it
+func (s *Session) InitiatorSPI() uint64 { return s.currentContext().spiI }
+
+// strays reports whether a datagram from source, which names the address of this end it reached too, is outside a link exchange, whose two addresses are those of its first request
+// whoever takes such an exchange looked at these two alone
+func (s *Session) strays(source transport.Endpoint) bool {
+	return s.link != nil && (s.moved(source) || source.Local() != s.mux.Endpoint().Local())
+}
+
 // answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's credits, and reports whether the answer went, whose send may have failed
 // a repeat comes in the clear, and below the cookie thresholds its source proved nothing it receives, so every address, the origin among them, draws the answer only within the octets of its repeats and draw's counts
 // announced is the octets of response's SUPPORTED_AUTH_METHODS notification, which no request carries, so draw charges every address the answer less those octets alone, and each other octet one for one
@@ -888,7 +1023,7 @@ func (s *Session) answerInitRepeat(c *repeatCredits, request, response []byte, a
 	if !c.draw(from, s.moved(source), source, 1, len(response)-announced) {
 		return false, nil
 	}
-	if err := s.mux.SendIKETo(response, source); err != nil && !s.moved(source) {
+	if err := s.sendIKETo(response, source); err != nil && !s.moved(source) {
 		return true, err
 	}
 	return true, nil
@@ -909,6 +1044,7 @@ func (s *Session) answerInitRepeat(c *repeatCredits, request, response []byte, a
 // those octets are counted on the wire, where an answer aimed at an address lands, and onWire counts a datagram of either side with its IP header, UDP header and non-ESP marker as path counts one
 // the answer goes within the datagrams that drew it, fragment 1 from the origin and the largest of the set from elsewhere, and its octets are counted as that send cuts it
 // it returns errFragmentLimit once a repeat's fragments pass reassemblyLimit, and nothing for a send that fails, so a repeat from an address that takes nothing never ends the IKE SA, and the peer repeats the request
+// an answer to the origin that the source the mux keeps is refused for ends the IKE SA where Run does not serve the session, and in Run where endWithoutSource says so, and tells nothing else of the path, since a replay draws it too
 func (s *Session) answerRepeat(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint) error {
 	_, err := s.repeatAnswer(ctx, raw, m, source, s.moved(source))
 	return err
@@ -917,7 +1053,7 @@ func (s *Session) answerRepeat(ctx *ikeContext, raw []byte, m *Message, source t
 // repeatAnswer is answerRepeat with source answered as an address other than the origin where moved holds, and reports whether the repeat drew the answer, whose send may have failed
 func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source transport.Endpoint, moved bool) (bool, error) {
 	a := &ctx.lastPeer
-	if a.response == nil {
+	if a.response == nil || s.strays(source) {
 		return false, nil
 	}
 	// ahead of the answer's cut and the path MTU read it takes, which draw would refuse the origin after
@@ -965,8 +1101,15 @@ func (s *Session) repeatAnswer(ctx *ikeContext, raw []byte, m *Message, source t
 	if datagrams, octets := a.response.carried(size); !a.draw(from, s.moved(source), source, datagrams, octets) {
 		return false, nil
 	}
-	_, _ = s.sendCut(a.response, threshold, size, s.to(source))
-	return true, nil
+	_, err := s.sendCut(a.response, threshold, size, s.to(source))
+	switch {
+	case moved || !errors.Is(err, transport.ErrSourceRefused):
+		return true, nil
+	case s.serving.Load():
+		s.endWithoutSource(err)
+		return true, nil
+	}
+	return true, err
 }
 
 // contentDigest is the SHA-256 of what m carries, the type of its first inner payload and its inner payloads, which a repeat holds however it is cut
@@ -988,7 +1131,7 @@ var errStray = errors.New("ike: unclaimed message of an IKE SA this node does no
 var errCookieChallenge = errors.New("ike: cookie required")
 
 // noteHandshakeFailure reports a handshake that failed at warn, since it is the whole responder side of a peer that cannot connect, and rate limited, since anyone who can reach the port can drive it
-// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold is no handshake, so none spends the source's report
+// an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold, from a source it answers nothing or of an attempt that is over is no handshake here, so none spends the source's report
 func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
@@ -1001,7 +1144,7 @@ func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error)
 		slog.Debug("ike responder required a cookie", "peer", endpoint, "err", err)
 		return
 	}
-	if errors.Is(err, errStray) {
+	if errors.Is(err, errStray) || errors.Is(err, errUnansweredSource) || errors.Is(err, errTagged) {
 		slog.Debug("ike responder dropped a stray datagram", "peer", endpoint, "err", err)
 		return
 	}
@@ -1046,15 +1189,14 @@ func (r *Responder) failureIsDue(endpoint transport.Endpoint) bool {
 }
 
 // rejectAuth answers a refused IKE_AUTH request inside the SK payload, which the initiator can decrypt, and returns cause unchanged
-// request is the form the request came in
 // an authentication failure tells the peer nothing of which of identity, key or signature failed
-func (s *Session) rejectAuth(request form, notify NotifyType, data []byte, cause error) error {
+func (s *Session) rejectAuth(request *authRequest, notify NotifyType, data []byte, cause error) error {
 	response, err := s.responseNotifyData(s.current, s.current.authMID, IKE_AUTH, notify, data)
 	if err != nil {
 		return cause
 	}
-	if sent, err := s.transmit(response, request); err == nil {
-		_ = s.send(sent.datagrams)
+	if sent, err := s.transmit(response, request.form); err == nil {
+		_ = s.sendTo(sent.datagrams, request.source)
 	}
 	return cause
 }
@@ -1230,12 +1372,17 @@ func (r *Responder) enterHalfOpen(source netip.Addr) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.enterHalfOpenLocked(source)
+	limit := halfOpenLimit
+	if r.cfg.Budget != nil {
+		limit -= halfOpenForAttempts
+	}
+	return r.enterHalfOpenLocked(source, limit, halfOpenPerSource)
 }
 
-// enterHalfOpenLocked requires r.mu held
-func (r *Responder) enterHalfOpenLocked(source netip.Addr) bool {
-	if r.halfOpen >= halfOpenLimit || r.halfOpenBySource[source] >= halfOpenPerSource {
+// enterHalfOpenLocked takes a place while fewer than limit are taken, those of the Budget all told, and fewer than perSource by source
+// it requires r.mu held
+func (r *Responder) enterHalfOpenLocked(source netip.Addr, limit, perSource int) bool {
+	if r.halfOpen >= limit || r.halfOpenBySource[source] >= perSource || !r.cfg.Budget.enter(limit) {
 		return false
 	}
 	if r.halfOpenBySource == nil {
@@ -1252,6 +1399,7 @@ func (r *Responder) leaveHalfOpen(source netip.Addr) {
 	// threshold and the cap together and nothing would ever bring it back.
 	if r.halfOpen > 0 {
 		r.halfOpen--
+		r.cfg.Budget.leave()
 	}
 	if r.halfOpenBySource[source] <= 1 {
 		delete(r.halfOpenBySource, source)
@@ -1262,8 +1410,10 @@ func (r *Responder) leaveHalfOpen(source netip.Addr) {
 }
 
 var (
-	errHalfOpenFull    = errors.New("ike: too many half-open SAs")
-	errInitialTooShort = errors.New("ike: IKE_SA_INIT request is shorter than a cookie answer")
+	errHalfOpenFull     = errors.New("ike: too many half-open SAs")
+	errInitialTooShort  = errors.New("ike: IKE_SA_INIT request is shorter than a cookie answer")
+	errUnansweredSource = errors.New("ike: a source this responder answers nothing")
+	errKeyExchanges     = errors.New("ike: a key exchange the caller of this responder does not take")
 )
 
 // admit reserves a half-open slot or requires a cookie
@@ -1272,9 +1422,6 @@ var (
 func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint transport.Endpoint) (bool, error) {
 	source := endpoint.AddrPort().Addr()
 	r.mu.Lock()
-	// the share one address may hold without a cookie stops an off-path spoofer spending a named peer's whole share while the node is idle
-	pressure := r.halfOpen >= cookieThreshold ||
-		r.halfOpenBySource[source] >= halfOpenPerSourceWithoutCookie
 	// the secret rotates on its age alone, so a node that takes IKE_SA_INITs without reaching pressure still rotates it
 	if time.Since(r.cookieRotated) > cookieLifetime {
 		var next [cookieSecretLen]byte
@@ -1287,9 +1434,8 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 		r.cookieVersion++
 		r.cookieRotated = time.Now()
 	}
-	if !pressure {
-		// below the cookie thresholds there is room under both hard caps
-		r.enterHalfOpenLocked(source)
+	// the share one address may hold without a cookie stops an off-path spoofer spending a named peer's whole share while the node is idle
+	if r.enterHalfOpenLocked(source, cookieThreshold, halfOpenPerSourceWithoutCookie) {
 		r.mu.Unlock()
 		if r.afterAdmission != nil {
 			r.afterAdmission()
@@ -1321,7 +1467,7 @@ func (r *Responder) admit(request *Message, ni []byte, spiI uint64, endpoint tra
 			}
 		}
 	}
-	if cookieReplies.take() {
+	if r.cfg.Budget.takeCookie() {
 		if err := r.cfg.Hub.SendIKETo(statelessNotify(&request.Header, N_COOKIE, expected), endpoint); err == nil && r.cfg.CookieAnswers != nil {
 			r.cfg.CookieAnswers.Add(1)
 		}
@@ -1343,10 +1489,20 @@ func cookieValue(secret [cookieSecretLen]byte, version uint8, ni []byte, spiI ui
 
 // sendStatelessNotify answers an IKE_SA_INIT request we will not carry
 // forward, whose zero responder SPI the answer keeps since no SA was created.
-func (r *Responder) sendStatelessNotify(datagram transport.Unclaimed, request *Header, notify NotifyType, data []byte) {
-	if statelessErrors.take() {
-		_ = r.cfg.Hub.SendIKETo(statelessNotify(request, notify, data), datagram.Endpoint)
+// one to a tagged request ends its attempt, so it needs no limit
+func (r *Responder) sendStatelessNotify(datagram transport.Unclaimed, request *Header, notify NotifyType, data []byte, tag *requestTag) {
+	if tag != nil || r.cfg.Budget.takeError() {
+		_ = r.sendClear(tag, statelessNotify(request, notify, data), datagram.Endpoint)
 	}
+}
+
+// sendClear sends raw, an answer in clear and from no IKE SA to a request with tag, which it tags, or to one without
+func (r *Responder) sendClear(tag *requestTag, raw []byte, to transport.Endpoint) error {
+	raw, err := tag.answer(raw, 0)
+	if err != nil {
+		return err
+	}
+	return tag.send(func() error { return r.cfg.Hub.SendIKETo(raw, to) })
 }
 
 // selectIKEProposal answers an IKE_SA_INIT offer from lists

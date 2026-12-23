@@ -26,7 +26,9 @@ func unpinnable(err error) bool {
 
 // pinFallback records whether sends to an endpoint left the pin it arrived with, and why
 type pinFallback struct {
-	mu sync.Mutex
+	// kept holds sends to the pin for good, and is set before the endpoint is shared
+	kept bool
+	mu   sync.Mutex
 	// unpinned records a fallback that worked and is never cleared
 	unpinned atomic.Bool
 	// unroutedUntil is when unroutedHold ends after the first fallback from EHOSTUNREACH

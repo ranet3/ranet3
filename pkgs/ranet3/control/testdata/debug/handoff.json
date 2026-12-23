@@ -1,0 +1,82 @@
+[
+  {
+    "node": "example/alpha",
+    "destination": "2001:db8::2",
+    "wait": "0s",
+    "delay": "0s",
+    "session": {
+      "path": "example/alpha@",
+      "link": "lan",
+      "address": "192.0.2.1",
+      "age": "3s",
+      "down": false,
+      "hosts": 2,
+      "in_use": 2,
+      "hold": "0s",
+      "left": "0s",
+      "waiting": false
+    }
+  },
+  {
+    "node": "example/bravo",
+    "wait": "0s",
+    "delay": "0s",
+    "session": {
+      "path": "example/bravo@",
+      "link": "lan",
+      "address": "192.0.2.1",
+      "age": "3s",
+      "down": true,
+      "hosts": 1,
+      "in_use": 0,
+      "hold": "20s",
+      "left": "12s",
+      "waiting": true
+    }
+  },
+  {
+    "node": "example/bravo-2",
+    "wait": "0s",
+    "delay": "0s",
+    "session": {
+      "path": "example/bravo-2@",
+      "link": "lan",
+      "address": "192.0.2.1",
+      "age": "3s",
+      "down": false,
+      "hosts": 1,
+      "in_use": 0,
+      "hold": "20s",
+      "left": "0s",
+      "waiting": true
+    }
+  },
+  {
+    "node": "example/charlie",
+    "wait": "3s",
+    "delay": "0s",
+    "attempts": [
+      {
+        "role": "initiator",
+        "stage": "link",
+        "age": "3s",
+        "own": "2001:db8::1",
+        "other": "2001:db8::2",
+        "link": "lan",
+        "address": "192.0.2.1"
+      },
+      {
+        "role": "responder",
+        "stage": "refusal",
+        "own": "2001:db8::1",
+        "other": "2001:db8::2"
+      }
+    ]
+  },
+  {
+    "node": "example/delta",
+    "destination": "2001:db8::2",
+    "wait": "1m30s",
+    "delay": "1m2s"
+  }
+]

@@ -6,6 +6,7 @@ package ike
 import (
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -475,5 +476,47 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 		default:
 		}
 		checkFollowDestination(p, moved, old)
+	})(t)
+}
+
+// a session whose mux keeps an IPv4 address takes fresh requests of its peer's from an IPv6 address, which nothing sent from that source reaches
+// each answer goes back there, and the session checks no address for it, and leaves the check of an address it can reach alone
+func TestRequestFromTheFamilyAKeptSourceCannotReachNamesNoAddress(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		near, away, far := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("192.0.2.3")
+		near6, far6 := netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::3")
+		m := newMesh(t, []netip.Addr{near, away, near6}, []netip.Addr{far, far6})
+		events := &recorder{}
+		s, session := m.established(t, near, far, events.record)
+		session.dpdEvery = noDPD
+		runSession(t, session)
+
+		for i, step := range []struct {
+			from, to netip.Addr
+			// sent is where the session's messages of the step go, its answer first
+			sent     []netip.Addr
+			recorded []string
+		}{
+			{near6, far6, []netip.Addr{near6}, nil},
+			{away, far, []netip.Addr{away, away}, []string{"check 192.0.2.2:29584 sent"}},
+			{near6, far6, []netip.Addr{near6}, []string{"check 192.0.2.2:29584 sent"}},
+		} {
+			s.to = m.mux(step.from, step.to).Endpoint()
+			s.send(INFORMATIONAL, uint32(2+i), nil)
+			time.Sleep(time.Second / 2)
+			var sent []netip.Addr
+			for _, c := range m.answered(INFORMATIONAL) {
+				if c.from != step.to {
+					t.Errorf("step %d: the session sent to %s from %s, want %s", i, c.to, c.from, step.to)
+				}
+				sent = append(sent, c.to)
+			}
+			if !slices.Equal(sent, step.sent) {
+				t.Errorf("step %d: the session sent to %v, want %v", i, sent, step.sent)
+			}
+			if got := endpointEvents(events.recorded(), func(addr string) string { return addr }); !slices.Equal(got, step.recorded) {
+				t.Errorf("step %d: the session recorded %q, want %q", i, got, step.recorded)
+			}
+		}
 	})(t)
 }

@@ -5,6 +5,7 @@
 package ike
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -649,6 +650,15 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			return nil, nil
 		}
 		child, ikeSA, prf := s.unlistedBy(lists)
+		// a link exchange runs no rekey
+		if s.link != nil && ikeSA+child != "" {
+			sa := "ike"
+			if ikeSA == "" {
+				sa = "child"
+			}
+			replace(errLinkLists, sa, cmp.Or(ikeSA, child))
+			return nil, nil
+		}
 		// no rekey changes the PRF
 		if prf {
 			replace(ErrPRFUnlisted, "ike", ikeSA)
@@ -720,6 +730,13 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
+	// a nil channel ends no session but a link exchange, whose mux closes linkCloseWait later whatever became of its Delete
+	var linkOver <-chan time.Time
+	if s.link != nil {
+		left := time.Until(s.link.began.Add(linkLifetime))
+		linkOver = time.After(left)
+		defer time.AfterFunc(left+linkCloseWait, func() { _ = s.mux.Close() }).Stop()
+	}
 	for {
 		if ender != nil && pending != ender {
 			s.mux.Close()
@@ -1045,11 +1062,19 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		case <-s.rechecks:
 			resuiteDue = true
 			continue
+		case <-linkOver:
+			fail(ikeSchedule, &saEnding{reason: "lifetime", err: errLinkOver})
+			continue
 		// RFC 7296 section 2.4: "An endpoint MUST conclude that the other endpoint has failed only when repeated attempts to contact it have gone unanswered for a timeout period or when a cryptographically protected INITIAL_CONTACT notification is received on a different IKE SA to the same authenticated identity."
 		// the IKE SA ends with its Child SAs and sends no Delete, its end recorded as initial contact
 		case <-s.contacted:
 			s.tellClosed("initial contact", errInitialContact)
 			s.closeFor(errInitialContact)
+			continue
+		// no Delete could leave from the source that went
+		case <-s.sourceLost:
+			s.tellClosed("source lost", ErrSourceLost)
+			s.closeFor(ErrSourceLost)
 			continue
 		case err := <-replaced:
 			if err != nil {
@@ -1391,6 +1416,14 @@ func (s *Session) counted(pending *pendingRequest, again, resetDeadline bool) {
 	}
 }
 
+// endWithoutSource ends the session where err refuses the source its mux keeps and this host holds that address no more
+// a link that is down for a moment or a route that is replaced refuses a source this host holds, so a refusal alone ends nothing
+func (s *Session) endWithoutSource(err error) {
+	if errors.Is(err, transport.ErrSourceRefused) && s.sourceHeld != nil && !s.sourceHeld() {
+		s.EndAtLostSource()
+	}
+}
+
 // noteSend warns at the first failed send of an outage and records when the outage starts and ends
 func (s *Session) noteSend(err error) {
 	if err == nil {
@@ -1401,6 +1434,7 @@ func (s *Session) noteSend(err error) {
 		}
 		return
 	}
+	s.endWithoutSource(err)
 	s.sendFailures++
 	if s.sendFailures > 1 {
 		slog.Debug("ike send failed again", "peer", s.mux.Endpoint(), "err", err, "failed", s.sendFailures)
@@ -1458,7 +1492,7 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	// a peer's rekey placed here displaces a retained IKE SA under stateMu, whose end is told once the lock is released
 	defer s.tellRetired()
 	hdr, err := decodeHeader(raw)
-	if err != nil || higherVersion(s.mux.SendIKETo, hdr, source) {
+	if err != nil || higherVersion(s.budget, s.mux.SendIKETo, hdr, source) {
 		return false
 	}
 	if hdr.MajorVersion != 2 || hdr.Length != uint32(len(raw)) {
@@ -1793,6 +1827,9 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 				remoteSPIs = append(remoteSPIs, binary.BigEndian.Uint32(spi))
 			}
 		}
+		if s.link != nil {
+			return s.answerInLink(ctx, hdr.MessageID, inner, source, copied)
+		}
 		// a message that deletes no Child SA, a liveness check and a question among them, is answered without the Child SA lock an install holds across its dataplane callback
 		if len(remoteSPIs) == 0 {
 			return s.response(ctx, hdr.MessageID, INFORMATIONAL, append(s.seenAnswer(inner, source), copied...))
@@ -1815,6 +1852,13 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 		}
 		return s.response(ctx, hdr.MessageID, INFORMATIONAL, append(responsePayloads, copied...))
 	}
+	// a link exchange has no key exchange state, and RFC 9370 section 2.2.4 on STATE_NOT_FOUND: "This is an error notification that is not fatal to the IKE SA."
+	if hdr.ExchangeType == IKE_FOLLOWUP_KE {
+		return s.handleFollowup(ctx, hdr.MessageID, inner)
+	}
+	if s.link != nil {
+		return s.refuseRequest(ctx, hdr.MessageID, hdr.ExchangeType, errLinkRequest)
+	}
 	if hdr.ExchangeType == CREATE_CHILD_SA {
 		if sa := findType(inner, PayloadSA); sa != nil {
 			props, err := DecodeSA(sa.Body)
@@ -1823,9 +1867,6 @@ func (s *Session) handleRequest(ctx *ikeContext, hdr *Header, cleartext, inner [
 			}
 		}
 		return s.handleChildRekey(ctx, hdr.MessageID, inner)
-	}
-	if hdr.ExchangeType == IKE_FOLLOWUP_KE {
-		return s.handleFollowup(ctx, hdr.MessageID, inner)
 	}
 	return s.refuseRequest(ctx, hdr.MessageID, hdr.ExchangeType, fmt.Errorf("ike: unsupported exchange type %d", hdr.ExchangeType))
 }
@@ -2007,6 +2048,19 @@ func (s *Session) queuedDelete() *localRequest {
 func (s *Session) EndAtInitialContact() {
 	select {
 	case s.contacted <- struct{}{}:
+	default:
+	}
+}
+
+// ErrSourceLost ends a session once this host lost the address the session keeps to
+var ErrSourceLost = errors.New("ike: this host lost the address the session sends from")
+
+// EndAtLostSource has Run end the session without a Delete, for a caller that saw the interface of the address the session keeps to lose it
+// linux sends on from an address another interface took, so no send tells the session of that
+// it never blocks
+func (s *Session) EndAtLostSource() {
+	select {
+	case s.sourceLost <- struct{}{}:
 	default:
 	}
 }

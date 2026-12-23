@@ -26,8 +26,12 @@ type Peer struct {
 	transmitBatchFn func(sealed [][]byte) error
 	// mtu is the largest inner packet the session carries, DefaultMTU until whoever builds the peer sets it
 	mtu atomic.Int64
+	// direct is whether the peer's session is a direct one, by SetDirect
+	direct bool
 	// sent is set once the sender hands the transport a data packet, and TakeSent clears it
 	sent atomic.Bool
+	// payload is set right after sent, and TakePayload clears it, so a reader of one takes nothing from the reader of the other
+	payload atomic.Bool
 	// apart says the transmit under way is of a turn whose packets share no message over reads, for JoinsReads
 	apart bool
 
@@ -118,12 +122,19 @@ func (p *Peer) SetMTU(mtu int) { p.mtu.Store(int64(mtu)) }
 // the mesh answers a packet past it, cuts it into fragments or drops it, rather than send it
 func (p *Peer) MTU() int { return int(p.mtu.Load()) }
 
+// SetDirect makes the peer's session a direct one, so of what came over it the mesh relays only what a segment of this node sends on
+// its caller hands the mesh no packet of that session before
+func (p *Peer) SetDirect() { p.direct = true }
+
 // JoinsReads says whether the packets of the transmit under way may share messages over the reads they came from, which those of every second wakeTurn of a wake do not
 // only transmitBatchFn may ask, on the sender's goroutine, which alone writes the answer
 func (p *Peer) JoinsReads() bool { return !p.apart }
 
 // TakeSent reports whether the sender handed the transport a data packet since the last call
 func (p *Peer) TakeSent() bool { return p.sent.Swap(false) }
+
+// TakePayload reports what TakeSent does since its own last call
+func (p *Peer) TakePayload() bool { return p.payload.Swap(false) }
 
 // Close stops the peer's ordered sender
 func (p *Peer) Close() {
@@ -768,6 +779,9 @@ func (p *Peer) senderLoop() {
 		}
 		if data && !p.sent.Load() {
 			p.sent.Store(true)
+		}
+		if data && !p.payload.Load() {
+			p.payload.Store(true)
 		}
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed

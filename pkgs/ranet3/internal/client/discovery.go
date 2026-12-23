@@ -302,11 +302,17 @@ func discoverySigningKey(cfg *config.Config, keys []trustdoc.DeviceSigner) (ed25
 	return nil, "auth.keys holds no Ed25519 key"
 }
 
+// linkInterface is the up interface called name whose link other hosts can share, and false where it is another one
+func linkInterface(interfaceOf func(string) (*net.Interface, error), name string) (*net.Interface, bool) {
+	iface, err := interfaceOf(name)
+	return iface, err == nil && iface != nil && iface.Index > 0 && iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagBroadcast != 0 && iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
+}
+
 func (d *discovery) selectLinks(links []kernel.Link) map[string]*discoveryLink {
 	out := make(map[string]*discoveryLink)
 	for _, link := range links {
-		iface, err := d.interfaceOf(link.Name)
-		if err != nil || iface == nil || iface.Index <= 0 || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagBroadcast == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		iface, ok := linkInterface(d.interfaceOf, link.Name)
+		if !ok {
 			continue
 		}
 		var prefixes []netip.Prefix
@@ -449,8 +455,7 @@ func (d *discovery) arrival(source netip.Addr, ttl, index int) lan.Arrival {
 		if link == nil || link.index != index || !sameDiscoveryPrefixes(link.prefixes, current.Prefixes) {
 			continue
 		}
-		if iface, err := d.interfaceOf(current.Name); err == nil && iface != nil && iface.Index == index &&
-			iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagBroadcast != 0 && iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0 {
+		if iface, ok := linkInterface(d.interfaceOf, current.Name); ok && iface.Index == index {
 			arrival.Link, arrival.Underlay, arrival.Connected, arrival.Own = link.name, true, link.prefixes, link.own
 			break
 		}

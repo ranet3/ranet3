@@ -2323,12 +2323,259 @@ func TestDirectUnknownLossLeavesLinkAlone(t *testing.T) {
 	s, h, _ := directSpeaker(t)
 	key := clockReadKey(1)
 	directUpdate(s, h.state, key, 0, s.clock.now())
-	for _, loss := range []LinkLoss{AddressRemoved + 1, 255} {
+	for _, loss := range []LinkLoss{SessionForbidden + 1, 255} {
 		h.Unselect(loss)
 	}
 	wantHop(t, s, key, h.state)
 	if got := s.Stats().Handoff; got.Holddowns != 0 || len(got.Signaled) != 0 || len(directEvents(s, "handoff.unselected", "cause")) != 0 {
 		t.Fatalf("invalid loss affected session: %+v", got)
+	}
+}
+
+func TestDirectForbiddenSessionEndsWithoutAHold(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		now := directClock(t)
+		s, h, transit := directSpeaker(t)
+		key := clockReadKey(1)
+		directUpdate(s, transit, key, 96, *now)
+		directUpdate(s, h.state, key, 0, *now)
+		wantHop(t, s, key, h.state)
+		h.Unselect(SessionForbidden)
+		wantHop(t, s, key, transit)
+
+		h.MarkLinkUp()
+		h.Ready()
+		renewDirect(s, h.state, 1)
+		directUpdate(s, h.state, key, 0, *now)
+		*now = now.Add(directHold)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, transit)
+
+		if closed {
+			h.Close()
+		}
+		r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+		directUpdate(s, r.state, key, 0, *now)
+		wantHop(t, s, key, r.state)
+		wantDirectHolds(t, s)
+		wantDirectReady(t, s)
+		wantDirectSignals(t, s, "session_forbidden")
+		if got := s.Stats().Handoff.Signaled; len(got) != 1 || got["session_forbidden"] != 1 {
+			t.Fatalf("counted losses %v", got)
+		}
+	}
+}
+
+func TestDirectHoldGoesOnThroughAForbiddenSession(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		for _, closed := range []bool{false, true} {
+			now := directClock(t)
+			start := *now
+			s, h, transit := directSpeaker(t)
+			key := clockReadKey(1)
+			directUpdate(s, transit, key, 96, *now)
+			directUpdate(s, h.state, key, 0, *now)
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			var ready []string
+			if answered {
+				h.Ready()
+				ready = []string{"ike_answer"}
+			}
+			*now = start.Add(2 * time.Second)
+			h.Unselect(SessionForbidden)
+			if closed {
+				h.Close()
+			}
+			r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+			directUpdate(s, r.state, key, 0, *now)
+			*now = start.Add(directHold - 1)
+			s.sweepExpiredLocked(*now)
+			wantHop(t, s, key, transit)
+			*now = start.Add(directHold)
+			s.sweepExpiredLocked(*now)
+			if !answered {
+				wantHop(t, s, key, transit)
+				r.MarkLinkUp()
+				r.Ready()
+				ready = []string{"ike_answer"}
+			}
+			wantHop(t, s, key, r.state)
+			wantDirectReady(t, s, ready...)
+			wantDirectHolds(t, s, "10s")
+			r.Unselect(LinkDown)
+			wantDirectHolds(t, s, "10s", "20s")
+		}
+	}
+}
+
+func TestDirectLossAfterAForbiddenSessionStartsItsHold(t *testing.T) {
+	for _, loss := range []LinkLoss{LinkDown, AddressRemoved} {
+		now := directClock(t)
+		s, h, transit := directSpeaker(t)
+		key := clockReadKey(1)
+		directUpdate(s, transit, key, 96, *now)
+		directUpdate(s, h.state, key, 0, *now)
+		h.Unselect(SessionForbidden)
+		h.Unselect(loss)
+		wantDirectHolds(t, s, "10s")
+		h.Close()
+		r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+		directUpdate(s, r.state, key, 0, *now)
+		*now = now.Add(directHold)
+		s.sweepExpiredLocked(*now)
+		wantHop(t, s, key, transit)
+		r.MarkLinkUp()
+		r.Ready()
+		wantHop(t, s, key, r.state)
+	}
+}
+
+// A finite route of another neighbor stands beside each case and never counts.
+func TestDirectHandleHoldsOwnedRoute(t *testing.T) {
+	key, second := clockReadKey(1), clockReadKey(3)
+	assigned := []netip.Addr{key.dest.Addr()}
+	for _, tc := range []struct {
+		name   string
+		change func(s *Speaker, h *PeerHandle, now *time.Time)
+		want   bool
+	}{
+		{"finite", func(*Speaker, *PeerHandle, *time.Time) {}, true},
+		{"link down", func(_ *Speaker, h *PeerHandle, _ *time.Time) { h.Unselect(LinkDown) }, true},
+		{"session forbidden", func(_ *Speaker, h *PeerHandle, _ *time.Time) { h.Unselect(SessionForbidden) }, true},
+		{"held after answer", func(_ *Speaker, h *PeerHandle, _ *time.Time) {
+			h.Unselect(LinkDown)
+			h.MarkLinkUp()
+			h.Ready()
+		}, true},
+		{"last moment", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			*now = s.routes.route(h.state, key).expiresAt.Add(-1)
+		}, true},
+		{"expired before any sweep", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			*now = s.routes.route(h.state, key).expiresAt
+		}, false},
+		{"retracted", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			directUpdate(s, h.state, key, MetricInfinity, *now)
+		}, false},
+		{"one of two retracted", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			directUpdate(s, h.state, second, 0, *now)
+			directUpdate(s, h.state, key, MetricInfinity, *now)
+		}, true},
+		{"offer", func(s *Speaker, h *PeerHandle, _ *time.Time) { s.SetAssigned(assigned) }, true},
+		{"offer expired before any sweep", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			s.SetAssigned(assigned)
+			*now = s.routes.offers[key][h.state].expiresAt
+		}, false},
+		{"offer retracted", func(s *Speaker, h *PeerHandle, now *time.Time) {
+			s.SetAssigned(assigned)
+			directUpdate(s, h.state, key, MetricInfinity, *now)
+		}, false},
+		{"owner lost", func(s *Speaker, _ *PeerHandle, _ *time.Time) {
+			s.SetDirectOwners(directIdentity(0), signedOwners(t, 2))
+		}, false},
+		{"closed", func(_ *Speaker, h *PeerHandle, _ *time.Time) { h.Close() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := directClock(t)
+			s, h, transit := directSpeaker(t)
+			directUpdate(s, transit, key, 96, *now)
+			if h.HoldsOwnedRoute() {
+				t.Fatal("counted a route of another neighbor")
+			}
+			directUpdate(s, h.state, key, 0, *now)
+			tc.change(s, h, now)
+			if got := h.HoldsOwnedRoute(); got != tc.want {
+				t.Fatalf("holds an owned route: %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDirectHandleHoldsNoRouteOfAnotherSession(t *testing.T) {
+	now := directClock(t)
+	s, h, _ := directSpeaker(t)
+	key := clockReadKey(1)
+	directUpdate(s, h.state, key, 0, *now)
+	r := addDirectPath(t, s, h.state.peer.ID, h.state.identity)
+	if h.HoldsOwnedRoute() || r.HoldsOwnedRoute() {
+		t.Fatal("a session change left a route behind")
+	}
+	directUpdate(s, r.state, key, 0, *now)
+	if h.HoldsOwnedRoute() || !r.HoldsOwnedRoute() {
+		t.Fatal("counted a route for the session that did not bring it")
+	}
+}
+
+func TestDirectStatFollowsLinkAndRoutes(t *testing.T) {
+	now := directClock(t)
+	start := *now
+	s, h, transit := directSpeaker(t)
+	first, second := clockReadKey(1), clockReadKey(3)
+	directUpdate(s, transit, first, 96, *now)
+	directUpdate(s, h.state, first, 0, *now)
+	for _, step := range []struct {
+		name   string
+		at     time.Duration
+		change func()
+		want   DirectStat
+	}{
+		{"one host", 0, func() {}, DirectStat{Hosts: 1, InUse: 1}},
+		{"two hosts", 0, func() { directUpdate(s, h.state, second, 0, *now) }, DirectStat{Hosts: 2, InUse: 2}},
+		{"one retracted", 0, func() { directUpdate(s, h.state, second, MetricInfinity, *now) }, DirectStat{Hosts: 1, InUse: 1}},
+		{"link down", 0, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 10 * time.Second, Waiting: true}},
+		{"link up", 4 * time.Second, h.MarkLinkUp, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 6 * time.Second, Waiting: true}},
+		{"proved", 11 * time.Second, h.Ready, DirectStat{Hosts: 1, InUse: 1, Hold: 10 * time.Second}},
+		{"second loss", 20 * time.Second, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 20 * time.Second, Left: 20 * time.Second, Waiting: true}},
+		{"ten minutes without another", 20*time.Second + directReset, func() {
+			directUpdate(s, h.state, first, 0, *now)
+			h.MarkLinkUp()
+			h.Ready()
+		}, DirectStat{Hosts: 1, InUse: 1}},
+		{"closed", 20*time.Second + directReset, h.Close, DirectStat{}},
+	} {
+		*now = start.Add(step.at)
+		step.change()
+		if got := h.DirectStat(); got != step.want {
+			t.Errorf("%s: %+v, want %+v", step.name, got, step.want)
+		}
+	}
+}
+
+// fullDirectNeighbor has as many hosts as one neighbor can, none with a finite route, in a table as full as it gets. The routes are retracted, or gone with flushed.
+func fullDirectNeighbor(tb testing.TB, flushed bool) *PeerHandle {
+	tb.Helper()
+	s := fillRouteTable(tb, 8, maxRouteKeys-maxDirectRoutes)
+	s.SetDirectOwners(directIdentity(0), signedOwners(tb, 1))
+	h := s.AddDirectPeer(newHeldPeer(tb, "direct", nil).Peer, directIdentity(1))
+	tb.Cleanup(h.Close)
+	now := s.clock.now()
+	for i := range maxDirectRoutes {
+		key := clockReadKey(3 + i)
+		directUpdate(s, h.state, key, 0, now)
+		directUpdate(s, h.state, key, MetricInfinity, now)
+		if s.routes.route(h.state, key) == nil {
+			tb.Fatal("host has no route")
+		}
+		if flushed {
+			s.routes.dropRoute(h.state, key, s.routes.entries[key], now)
+		}
+	}
+	if got := len(h.state.direct.keys); got != maxDirectRoutes {
+		tb.Fatalf("neighbor has %d hosts, want %d", got, maxDirectRoutes)
+	}
+	return h
+}
+
+func TestDirectHandleHoldsOneOwnedRouteAmongItsHosts(t *testing.T) {
+	for _, flushed := range []bool{false, true} {
+		h := fullDirectNeighbor(t, flushed)
+		if h.HoldsOwnedRoute() {
+			t.Fatal("found a finite route")
+		}
+		directUpdate(h.speaker, h.state, clockReadKey(30), 0, h.speaker.clock.now())
+		if !h.HoldsOwnedRoute() {
+			t.Fatal("missed the one finite route")
+		}
 	}
 }
 

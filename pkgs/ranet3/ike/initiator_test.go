@@ -1240,7 +1240,7 @@ func testIKEAuthAuthenticatesBeforeChildFailure(t *testing.T, remoteOrganization
 		}()
 	}()
 
-	err = s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], nil, realMessage1, realMessage2, ni, nr, intAuth{})
+	err = s.completeIKEAuth(cfg, signedBy(cfg), nil, realMessage1, realMessage2, ni, nr, intAuth{})
 	if err == nil || err.Error() != "ike: Child SA rejected: notify type 14" {
 		t.Fatalf("completeIKEAuth error = %v, want authenticated Child SA rejection", err)
 	}
@@ -1369,7 +1369,7 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 		}()
 	}()
 
-	if err := s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], nil, realMessage1, realMessage2, ni, nr, intAuth{}); err == nil {
+	if err := s.completeIKEAuth(cfg, signedBy(cfg), nil, realMessage1, realMessage2, ni, nr, intAuth{}); err == nil {
 		t.Fatal("completeIKEAuth took an authenticated Child SA rejection")
 	}
 	if err := <-peerDone; err != nil {
@@ -1626,7 +1626,7 @@ func TestInitiatorRefusesWrongIKEAuthAnswers(t *testing.T) {
 				}()
 			}()
 
-			err = s.completeIKEAuth(cfg, cfg.LocalPrivateKeys[0], nil, []byte("test IKE_SA_INIT request"), realMessage2, ni, nr, intAuth{})
+			err = s.completeIKEAuth(cfg, signedBy(cfg), nil, []byte("test IKE_SA_INIT request"), realMessage2, ni, nr, intAuth{})
 			if err == nil {
 				t.Fatal("the initiator took an IKE_AUTH answer it should have refused")
 			}
@@ -2089,7 +2089,7 @@ func testSendRecvIgnoresUnauthenticatedErrorNotify(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		raw, _, err := sendRecv(mux, req, accept)
+		raw, _, err := sendRecv(mux, nil, req, accept)
 		done <- result{raw, err}
 	}()
 
@@ -2156,7 +2156,7 @@ func testSendRecvAcceptsNilAsAlwaysTrue(t *testing.T) {
 
 	done := make(chan []byte, 1)
 	go func() {
-		raw, _, err := sendRecv(mux, req, nil)
+		raw, _, err := sendRecv(mux, nil, req, nil)
 		if err != nil {
 			t.Errorf("sendRecv: %v", err)
 			return

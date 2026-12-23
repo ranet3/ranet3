@@ -251,7 +251,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	// or one stale entry would block every later reload
 	peers := effectivePeers(cfg, x)
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
-	c.sessions.publishAndRevoke(func() {
+	c.sessions.publishAndRevoke(x, func() {
 		if tun.tables {
 			c.republishMu.Lock()
 			defer c.republishMu.Unlock()

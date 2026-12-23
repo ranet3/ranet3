@@ -40,7 +40,7 @@ the recorded events and then with each later event as the node records it. No
 answer of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 16 debug paths:
+The daemon serves 17 debug paths:
 
 | Path                  | Commands                     |
 | --------------------- | ---------------------------- |
@@ -48,6 +48,7 @@ The daemon serves 16 debug paths:
 | `/v0/debug/events`    | `debug events`, `debug wait` |
 | `/v0/debug/exit`      | `debug exit`                 |
 | `/v0/debug/discovery` | `debug discovery`            |
+| `/v0/debug/handoff`   | `debug handoff`              |
 | `/v0/debug/netmon`    | `debug netmon`               |
 | `/v0/debug/pmtu`      | `debug pmtu`                 |
 | `/v0/debug/probe`     | `debug probe`                |
@@ -154,6 +155,23 @@ The duration flags take the
   eligible link's ordinary or sparse state, next query, sent and answered
   counts, refusal counts by reason, suppressed refusal events and live entries.
   No expired entry is shown.
+- `debug handoff` has a row for each
+  [direct session](../routing.md#direct-sessions) and each attempt at one, and
+  one for every other node that traffic of this host went to in the last minute
+  or that this node still waits to ask again, and for one with a failure or a
+  lost address of this host in the last hour. A session's row shows its
+  interface and this host's address there, its age, how many of the other node's
+  addresses this node sends to over it out of those it has a route for, what is
+  left of a [hold](../routing.md#direct-neighbors), and `link not proved` while
+  selection waits for evidence. An attempt's row names this node's role in it,
+  `initiator` where it asked, and its stage. `proof` is the handshake between
+  the two overlay addresses, `question` the time from there until the two agree
+  on a link, `link` the handshake on it, `refusal` an exchange this node turns
+  away and `closing` an attempt that is over while its exchange closes.
+  `Asks again in` is how long this node still asks the other one nothing. A
+  change of its network can end the wait after a failure, but not the one after
+  a refusal or an exchange. The JSON adds the address its traffic last went to
+  and the overlay addresses of each exchange.
 - `debug netmon` is the host's network as the node's watch last read it: for
   each family the default route, its interface and gateway, and the global
   unicast addresses of the interfaces that are up, the mesh's own device left
@@ -719,7 +737,10 @@ connections to the reads.
 | `ike.message.fragmented`                  | a session cut an IKE message into the fragments of RFC 7383                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `babel.neighbor.up`, `.down`              | a neighbor's Hellos started arriving, or stopped or its session ended                                                                                                                                                                                                                                                                                                                                                                                             |
 | `babel.neighbor.timeout`                  | a neighbor registered with the speaker timed out. A Hello arriving after the hold but before the sweep records the timeout without a `.down` or `.up` event or a status warning. A departing session can remain registered after leaving the live set and before detaching its handle, unless a new registration replaces it first. This can be its last event after it has left. [The status warning](../routing.md#the-babel-speaker) names only live sessions. |
-| `handoff.unselected`                      | a local loss notice on a [direct link](../routing.md#direct-neighbors), with its cause                                                                                                                                                                                                                                                                                                                                                                            |
+| `handoff.attempt.started`                 | an attempt at a [direct session](../routing.md#direct-sessions) began, at the end that asks as its first message goes out and at the one that answers once the other proved itself                                                                                                                                                                                                                                                                                |
+| `handoff.attempt.ended`                   | the attempt ended, with its [result](../metrics.md#direct-sessions)                                                                                                                                                                                                                                                                                                                                                                                               |
+| `handoff.session.ended`                   | a direct session ended, with its [cause](../metrics.md#direct-sessions)                                                                                                                                                                                                                                                                                                                                                                                           |
+| `handoff.unselected`                      | a local loss notice on a [direct link](../routing.md#direct-neighbors), with its cause. `session_forbidden` starts no hold and leaves one that runs as it is. The routes of that session stay out of use until it closes.                                                                                                                                                                                                                                         |
 | `handoff.holddown`                        | a direct neighbor's hold started, with its duration. One that a new session inherits records no event of its own.                                                                                                                                                                                                                                                                                                                                                 |
 | `handoff.ready`                           | evidence arrived after link-up, `ike_answer` or `babel_echo`                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `handoff.unbound`                         | a signed allocation change withdrew a direct route or offer                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -866,7 +887,10 @@ Each kind carries these attributes:
 | `ike.notify.invalid_spi`                      | `spi`                                                                                                                                                                                                                                                                                                         |
 | `ike.message.fragmented`                      | `exchange`, `message_id`, `fragments`, `threshold`                                                                                                                                                                                                                                                            |
 | `babel.neighbor.up`, `.down`                  | none                                                                                                                                                                                                                                                                                                          |
-| `handoff.unselected`                          | `cause`, which is `link_down` or `address_removed`                                                                                                                                                                                                                                                            |
+| `handoff.attempt.started`                     | `role`, which is `initiator` or `responder`                                                                                                                                                                                                                                                                   |
+| `handoff.attempt.ended`                       | `role`, `result`                                                                                                                                                                                                                                                                                              |
+| `handoff.session.ended`                       | `cause`, which is `dropped`, `unused` or `used`                                                                                                                                                                                                                                                               |
+| `handoff.unselected`                          | `cause`, which is `link_down`, `address_removed` or `session_forbidden`                                                                                                                                                                                                                                       |
 | `handoff.holddown`                            | `duration`                                                                                                                                                                                                                                                                                                    |
 | `handoff.ready`                               | `evidence`, which is `ike_answer` or `babel_echo`                                                                                                                                                                                                                                                             |
 | `handoff.unbound`                             | `trigger`, which is always `allocation`, `route`                                                                                                                                                                                                                                                              |

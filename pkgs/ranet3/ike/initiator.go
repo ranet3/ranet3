@@ -35,12 +35,19 @@ type PeerConfig struct {
 	// RemotePublicKeys is every key the peer's record enrolls, of which the one of the algorithm its AUTH names must verify it
 	RemotePublicKeys []trust.DeviceVerifier
 
+	// Authority stands in for LocalPrivateKeys and RemotePublicKeys, asked before the dial and again as its AUTH is made
+	// nil uses the two as they are here
+	Authority Authority
+
 	// Aliases gives the ID this node sends as IDi and the one it asks for in IDr
 	// and the endpoint each ID the responder may send as IDr names, which has to be Remote
 	Aliases Aliases
 
 	RemoteAddr net.IP
 	RemotePort int // the peer's one port, which IKE and ESP alike use
+	// Pair names the address of this host the session sends from for as long as it lives, and the peer's address and port in place of RemoteAddr and RemotePort
+	// the zero Pair leaves the source of each send to the kernel
+	Pair transport.Pair
 	// Hub is required, and the session's mux is made on it
 	Hub *transport.Hub
 
@@ -58,6 +65,20 @@ type PeerConfig struct {
 	// InitialContact decides whether the IKE_AUTH request carries INITIAL_CONTACT, asked once as it is built, with the session and Remote
 	// nil sends none
 	InitialContact func(*Session, identity.Identity) bool
+
+	// SourceHeld reports whether the interface of the address the session keeps to holds it still, asked on the goroutine of Run once a send answers transport.ErrSourceRefused, and the session ends where it does not
+	// nil leaves such a send lost, as any other that fails at this host
+	SourceHeld func() bool
+
+	// Tag makes the dial one of an attempt on the link: its IKE_SA_INIT is tagged, and it takes no answer without a tag of the same key
+	Tag *TagKey
+
+	// LinkExchange makes the session one that asks the peer for a link address with AskLink and does nothing else
+	LinkExchange bool
+
+	// Budget bounds the error notifies the session sends in the clear, together with whoever else has it
+	// nil leaves them the limit of the process
+	Budget *Budget
 
 	// pathMTU stands in for the mux's PathMTU, and nil reads the mux
 	pathMTU func() (int, error)
@@ -141,10 +162,14 @@ type trafficProof struct {
 type Session struct {
 	mux *transport.Mux
 	// hub is the hub mux is on, which carries what the session sends on purpose once mux closed
-	hub     *transport.Hub
-	stateMu sync.RWMutex
-	current *ikeContext
-	old     *ikeContext
+	hub *transport.Hub
+	// budget is the Budget of the configuration the session came from
+	budget *Budget
+	// sourceHeld is SourceHeld of the configuration the session came from
+	sourceHeld func() bool
+	stateMu    sync.RWMutex
+	current    *ikeContext
+	old        *ikeContext
 	// localSPIMu guards ownership against closure without Run and rekeys in flight
 	localSPIMu        sync.Mutex
 	localSPIs         []*localIKESPI
@@ -287,6 +312,12 @@ type Session struct {
 	initialContact bool
 	// announced is whether both ends announced peerAddressVendor in IKE_AUTH, which they do only with IKE fragmentation, written before the session is handed out
 	announced bool
+	// link is set for a link exchange, before its IKE_AUTH
+	link *linkExchange
+	// attempt is the tag of the request that opened a handshake on the link, and nil once endsAttempt let the answer with this end's AUTH go
+	attempt *requestTag
+	// authority is that of the HalfOpen of a handshake answered, until its AUTH is made
+	authority Authority
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
@@ -302,6 +333,8 @@ type Session struct {
 	seenGen   uint64
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
+	// sourceLost holds at most the one ending EndAtLostSource asked for that Run has not acted on
+	sourceLost chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
 	// it, and an answering end writes it again with the instant before its
 	// IKE_SA_INIT response left, both before the session is handed to anyone.
@@ -680,6 +713,7 @@ func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, tim
 		suites:            suites,
 		rechecks:          make(chan struct{}, 1),
 		contacted:         make(chan struct{}, 1),
+		sourceLost:        make(chan struct{}, 1),
 		fragments:         fragments,
 		pathMTU:           pathMTU,
 		timing:            timing,
@@ -856,12 +890,21 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	}
 	lists := current(cfg.Suites)
 	// a dial no AUTH this node may send can authenticate goes no further than its configuration
-	if _, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, nil, true); err != nil {
+	if err := cfg.Authority.with(cfg.Remote, cfg.LocalPrivateKeys, cfg.RemotePublicKeys, func(local []trust.DeviceSigner, remote []trust.DeviceVerifier) error {
+		_, err := lists.signer(local, remote, nil, true)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	// read before IKE_SA_INIT so NAT reads report unknown if the hub count has changed since the handshake began
 	network := cfg.Hub.Network()
-	mux, err := cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
+	var mux *transport.Mux
+	if cfg.Pair == (transport.Pair{}) {
+		mux, err = cfg.Hub.NewMux(cfg.RemoteAddr, cfg.RemotePort)
+	} else {
+		cfg.RemoteAddr, cfg.RemotePort = cfg.Pair.Remote.Addr().AsSlice(), int(cfg.Pair.Remote.Port())
+		mux, err = cfg.Hub.NewMuxFrom(cfg.Pair)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -952,10 +995,18 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 
 		m := &Message{Header: hdr, Payloads: payloads}
 		req = m.Encode()
+		if cfg.Tag != nil {
+			req = cfg.Tag.tagged(req, nil)
+		}
 
-		haveCookie, haveGroup := cookieForGroup, groupRetried
+		// RFC 7296 section 2.6 wants "all other payloads unchanged" beside a cookie, which a tag over the whole message cannot be, so a tagged dial takes none
+		haveCookie, haveGroup := cookieForGroup || cfg.Tag != nil, groupRetried
 		refused := false
-		respRaw, respFrom, err = sendRecv(mux, req, func(raw []byte) bool {
+		respRaw, respFrom, err = sendRecv(mux, cfg.Budget, req, func(raw []byte) bool {
+			// IKE_AUTH tells this end's identity, so an answer the attempt's peer did not make for this request leads nowhere
+			if cfg.Tag != nil && cfg.Tag.read(raw, cfg.Tag.macIn(req)) != transport.TagValid {
+				return false
+			}
 			m, err := DecodeMessage(raw)
 			if err != nil {
 				return false
@@ -1072,6 +1123,10 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
+	sess.budget, sess.sourceHeld = cfg.Budget, cfg.SourceHeld
+	if cfg.LinkExchange {
+		sess.asLinkExchange()
+	}
 	sess.nat = natOf(resp.Payloads, spiI, spiR, arrivedAt(mux, respFrom))
 	sess.natGen = network
 	certificates := resp.find(PayloadCERTREQ) != nil
@@ -1083,10 +1138,8 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		return nil, err
 	}
 	lists = sess.lists()
-	signer, err := lists.signer(cfg.LocalPrivateKeys, cfg.RemotePublicKeys, announced, sess.fragments)
-	if err != nil {
-		mux.Close()
-		return nil, err
+	sign := func(octets []byte) (signedAuth, error) {
+		return cfg.Authority.sign(cfg.Remote, cfg.LocalPrivateKeys, cfg.RemotePublicKeys, lists, announced, sess.fragments, octets)
 	}
 	// from IKE_AUTH on the responder may hold the SA
 	// so a cancel no longer closes the mux under the answer
@@ -1098,7 +1151,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	endWait := sync.OnceFunc(func() { time.AfterFunc(canceledAuthWait, func() { _ = mux.Close() }) })
 	stopWait := context.AfterFunc(ctx, endWait)
 	defer stopWait()
-	if err := sess.completeIKEAuth(cfg, signer, lists.Sig(), req, respRaw, ni, nr, chain); err != nil {
+	if err := sess.completeIKEAuth(cfg, sign, lists.Sig(), req, respRaw, ni, nr, chain); err != nil {
 		mux.Close()
 		return nil, err
 	}
@@ -1199,9 +1252,9 @@ func transformsOf(proposals []Proposal) []Transform {
 	return transforms
 }
 
-// methods is the list this end announces, of the configuration read that chose signer
-func (s *Session) completeIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
-	authenticated, err := s.doIKEAuth(cfg, signer, methods, realMessage1, realMessage2, ni, nr, chain)
+// sign makes this end's AUTH, and methods is the list this end announces, of the configuration read sign chooses by
+func (s *Session) completeIKEAuth(cfg PeerConfig, sign func(octets []byte) (signedAuth, error), methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) error {
+	authenticated, err := s.doIKEAuth(cfg, sign, methods, realMessage1, realMessage2, ni, nr, chain)
 	if err == nil {
 		return nil
 	}
@@ -1386,7 +1439,7 @@ func (s *Session) answerAgain(ctx *ikeContext, hdr *Header, raw []byte, m *Messa
 }
 
 // doIKEAuth reports true once it accepts the responder's AUTH and IDr in an answer carrying none of the notifies that leave the IKE SA uncreated, and returns an *authRefusal for a decrypted answer it refuses before then, other than one failed at the responder
-func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
+func (s *Session) doIKEAuth(cfg PeerConfig, sign func(octets []byte) (signedAuth, error), methods []trust.DeviceAlgorithm, realMessage1, realMessage2, ni, nr []byte, chain intAuth) (bool, error) {
 	mySPI := newChildSPI(0)
 	spiBuf := make([]byte, 4)
 	binary.BigEndian.PutUint32(spiBuf, mySPI)
@@ -1410,6 +1463,11 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		if idiBody, err = encodeID(cfg.Local); err != nil {
 			return false, err
 		}
+	}
+	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
+	signed, err := sign(slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID)))
+	if err != nil {
+		return false, err
 	}
 	inner := []RawPayload{{Type: PayloadIDi, Body: idiBody}}
 	// RFC 7296 section 1.2: "The optional payload IDr enables the initiator to specify to which of the responder's identities it wants to talk."
@@ -1437,17 +1495,10 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	// SUPPORTED_AUTH_METHODS goes here, after INITIAL_CONTACT
 	at := len(inner)
 
-	macedIDForI := prf(s.current.suite.PRFID, s.current.skpi, idiBody)
-	signedOctets := slices.Concat(realMessage1, nr, macedIDForI, chain.octets(s.current.authMID))
-	authBody, err := BuildAuth(signer, signedOctets)
-	if err != nil {
-		return false, err
-	}
-
 	offer := s.lists().espProposal(spiBuf)
 	tsv4, tsv6 := FullRangeV4(), FullRangeV6()
 	inner = append(inner,
-		RawPayload{Type: PayloadAUTH, Body: authBody},
+		RawPayload{Type: PayloadAUTH, Body: signed.body},
 		RawPayload{Type: PayloadSA, Body: EncodeSA([]Proposal{offer})},
 		RawPayload{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
 		RawPayload{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
@@ -1479,7 +1530,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	if failure, found := authFailure(respInner); found {
 		// the notify does not say what the responder refused, and the algorithm this end signed under may be it, so every AUTHENTICATION_FAILED names that
 		if failure == N_AUTHENTICATION_FAILED {
-			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signer.Algorithm))
+			return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d, answering this end's AUTH signed under %s", failure, algorithmName(signed.algorithm))
 		}
 		return false, fmt.Errorf("ike: IKE_AUTH rejected inside SK: notify type %d", failure)
 	}
@@ -1499,7 +1550,7 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 	}
 	macedIDForR := prf(s.current.suite.PRFID, s.current.skpr, idrRecv.Body)
 	responderSigned := slices.Concat(realMessage2, ni, macedIDForR, chain.octets(s.current.authMID))
-	peerKey, err := s.lists().verifier(cfg.RemotePublicKeys, authRecv.Body)
+	peerKey, err := s.lists().verifier(signed.remote, authRecv.Body)
 	if err != nil {
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, err)
 	}
@@ -1515,9 +1566,9 @@ func (s *Session) doIKEAuth(cfg PeerConfig, signer trust.DeviceSigner, methods [
 		return false, refuse(N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: the responder's IDr names %s, and this node dialed %s", responder.endpoint, cfg.Remote))
 	}
 	s.emit("ike.id.resolved", responder.attrs(idiBody)...)
-	s.authLocal, s.peerKey = signer.Algorithm, peerKey
+	s.authLocal, s.peerKey = signed.algorithm, peerKey
 	_, s.initialContact = findNotify(respInner, N_INITIAL_CONTACT)
-	s.announced = s.announcedIn(respInner)
+	s.noteAnnounced(respInner)
 
 	// RFC 7296 section 2.21.2: "a responder may include all the payloads associated with authentication (IDr, CERT, and AUTH) while sending error notifications for the piggybacked exchanges (FAILED_CP_REQUIRED, NO_PROPOSAL_CHOSEN, and so on), and the initiator MUST NOT fail the authentication because of this."
 	// section 3.10.1: "An implementation receiving a Notify payload with one of these types that it does not recognize in a response MUST assume that the corresponding request has failed entirely."
@@ -1731,4 +1782,9 @@ func allowPeerRekey(last *atomic.Int64, started time.Time, interval time.Duratio
 }
 
 // noteEstablished starts the liveness clock at the end of the handshake.
-func (s *Session) noteEstablished() { s.noteActive() }
+func (s *Session) noteEstablished() {
+	s.noteActive()
+	if s.link != nil {
+		s.link.began = time.Now()
+	}
+}

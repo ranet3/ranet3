@@ -21,6 +21,7 @@ import (
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/srv6"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -36,19 +37,41 @@ import (
 // and that is not a failure
 // any other end it returns as a *servedEnd
 func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.ChildSA, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool) error {
+	path := identity.Path(remote, local)
+	return c.serve(ctx, sess, child, served{
+		path: path, dialed: dialed,
+		adopt: func(pmtu *pathDriver, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+			return c.sessions.adopt(path, sess, local, remote, key, dialed, pmtu, receiveDone, attach)
+		},
+		register: func(peer *netstack.Peer) func() { return c.speaker.AddPeer(peer, remote).Close },
+	})
+}
+
+// served has the path and role of a session serve runs, and how the set and the speaker take it
+type served struct {
+	path   string
+	dialed bool
+	// adopt offers the session to the set, which runs attach under its lock where it takes it
+	adopt func(pmtu *pathDriver, receiveDone <-chan struct{}, attach func() func()) (release func(), adopted bool)
+	// register makes the session's peer a neighbor of the speaker under that lock and returns what ends that
+	register func(*netstack.Peer) func()
+}
+
+// serve is serveSession for a session the set and the speaker take as its caller says
+func (c *Client) serve(ctx context.Context, sess *ike.Session, child ike.ChildSA, as served) error {
 	// a session's ESP keys live in its tunnel alone, which reads only from this mux
 	// so once the mux closed no key under its SPIs is reachable, and the hub may give each to another session
 	defer func() {
 		_ = sess.Mux().Close()
 		sess.Mux().ReleaseESP()
 	}()
-	sessionName := identity.Path(remote, local)
+	sessionName := as.path
 	sess.Mux().SetPeer(sessionName)
 	// read before adopt publishes the session
 	// after that a rekey may replace the Child SA
 	suite := sess.Suite()
 	slog.Info(fmt.Sprintf("peer %s: connected (SPI %08x/%08x)", sessionName, child.LocalSPI, child.RemoteSPI))
-	established := []slog.Attr{slog.String("role", ikeRole(dialed)),
+	established := []slog.Attr{slog.String("role", ikeRole(as.dialed)),
 		slog.String("spi_in", fmt.Sprintf("%08x", child.LocalSPI)), slog.String("spi_out", fmt.Sprintf("%08x", child.RemoteSPI)),
 		slog.String("ike", suite.IKE()), slog.String("esp", suite.ESP())}
 
@@ -65,7 +88,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	peer := netstack.NewPeer(sessionName, tunnel.reserve, pmtu.transmit, c.events.Emit)
 	pmtu.peer = peer
 	// the mux closes before Peer.Close
-	// Peer.Close waits with no deadline for a sender that may be inside SendESPBatch on it
+	// Peer.Close waits its grace alone for a sender that may be inside SendESPBatch on it
 	defer func() {
 		_ = sess.Mux().Close()
 		peer.Close()
@@ -79,7 +102,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// dropped is whether tellDropped ended the session, set before told closes
 	var dropped bool
 	var stopTell func() bool
-	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, receiveDone, func() func() {
+	release, adopted := as.adopt(pmtu, receiveDone, func() func() {
 		// under the set's lock
 		// so a reload's sweep of the set either finds this session or stored the link.mtu and the steering table read here
 		pmtu.start(c.config().Link.SessionMTU(), c.sessions.steering, route)
@@ -88,7 +111,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 			defer close(told)
 			dropped = c.tellDropped(ctx, sessionName, sess)
 		})
-		return c.speaker.AddPeer(peer, remote).Close
+		return as.register(peer)
 	})
 	if !adopted {
 		release()
@@ -148,6 +171,8 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 	if tunnel.replayWindow == 0 {
 		noteTraffic = func() {}
 	}
+	direct := c.sessions.direct
+	over := direct.receives(peer)
 	var frames [][]byte
 	var ecn sessionECN
 	return func(results []inboundDecrypted, outer []inboundECN, hold netstack.Hold) {
@@ -176,7 +201,11 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 				drops.note(i, &result, errECNDropped)
 				continue
 			}
-			if deliver && !c.speaker.Receive(peer, inner) {
+			if deliver && !c.speaker.Receive(peer, inner) && !direct.deliver(inner) {
+				if over != nil && !over.carries.Load() {
+					drops.note(i, &result, errUnregistered)
+					continue
+				}
 				// a SYN from the peer has its MSS lowered to what this session carries back to it
 				c.Mesh.ClampMSS(inner, mtu)
 				end := netstack.TUNHeadroom + len(inner)
@@ -193,6 +222,9 @@ func (c *Client) inboundEmit(path string, noteTraffic func(), tunnel *tunnel, pe
 		}
 		c.countInbound(len(results) - drops.count)
 		c.settleECN(&ecn, path)
+		if over != nil && len(frames) > 0 {
+			over.received.Store(true)
+		}
 		c.Mesh.DeliverInboundBatch(frames, mtu, peer, hold)
 		clear(frames)
 	}
@@ -281,6 +313,10 @@ type sessionSet struct {
 	// contact is initialContact in production, the decision both ike configs ask, replaced the same way
 	contact func(*ike.Session, identity.Identity) bool
 
+	// direct makes the sessions over a link with nodes this one reaches through others, and nil makes none
+	// it is set before the first session
+	direct *direct
+
 	// handshakes holds the peer's node of each handshake past its IKE_AUTH decision that adopt has not taken, under mu
 	handshakes map[*ike.Session]identity.Identity
 
@@ -313,6 +349,8 @@ type liveSession struct {
 	closed chan struct{}
 	// unwound is whether serveSession has ended the session, under the set's mu
 	unwound bool
+	// direct is nil for a session of a configured dial, at either end
+	direct *directSession
 }
 
 // keptAgainst reports whether adopt keeps l against a session for its path that preferred tells whether both ends prefer
@@ -403,6 +441,33 @@ func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identit
 
 // adoptFor is adopt with the rule applied, and contact, where it is not zero, the start of sess, whose IKE_AUTH carried the peer's INITIAL_CONTACT
 func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+	return s.take(path, &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone}, contact, attach)
+}
+
+// configured reports whether a session with node that has not ended is held which is no direct one, on any path
+// mu is held
+func (s *sessionSet) configured(node identity.Identity) bool {
+	for _, live := range s.live {
+		if live.direct == nil && live.peer.Node() == node && !s.ended(live.session) {
+			return true
+		}
+	}
+	return false
+}
+
+// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer
+func (s *sessionSet) unfit(live *liveSession) error {
+	if err := s.refuses(live.session, live.peer, live.key); err != nil || live.direct == nil {
+		return err
+	}
+	a := live.direct.attempt
+	return s.direct.stands(s.direct.client.index(), live.session, live.peer.Node(), a.own, a.other)
+}
+
+// take is adoptFor for next, whose fields say what the set holds the session as
+// a direct session is refused beside a configured one with its node, and a configured one ends it, with any attempt at another
+func (s *sessionSet) take(path string, next *liveSession, contact time.Time, attach func() func()) (func(), bool) {
+	sess := next.session
 	s.mu.Lock()
 	delete(s.handshakes, sess)
 	if s.shut {
@@ -413,18 +478,29 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		s.close(sess)
 		return func() {}, false
 	}
-	if err := s.refuses(sess, remote, key); err != nil {
+	if err := s.unfit(next); err != nil {
+		if next.direct != nil {
+			s.direct.stop(next.direct.attempt, byForbidden)
+		}
 		s.mu.Unlock()
-		s.revoked(path, "handshake", sess, remote, err)
+		s.revoked(path, "handshake", sess, next.peer, err)
 		s.close(sess)
 		return func() {}, false
+	}
+	if next.direct != nil {
+		if err := s.direct.admit(next); err != nil {
+			s.mu.Unlock()
+			slog.Info(fmt.Sprintf("peer %s: %v, closing the session", path, err))
+			s.close(sess)
+			return func() {}, false
+		}
 	}
 	previous := s.live[path]
 	// contacted is whether sess's IKE_AUTH carried the peer's INITIAL_CONTACT and previous was adopted before sess started
 	// sess started here before the peer could decide the notice, and the peer decided it before any SA it still holds to this node passed its own IKE_AUTH, so such an SA was adopted here after sess started
 	// so previous is one the peer no longer holds, while a session adopted since comes from a dial that crossed the notice's and goes to the rule below
 	contacted := previous != nil && previous.session != sess && !contact.IsZero() && previous.adopted.Before(contact)
-	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(preferred) && !s.ended(previous.session) {
+	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(next.preferred) && !s.ended(previous.session) {
 		s.mu.Unlock()
 		slog.Info(fmt.Sprintf("peer %s: keeping the session the other end also prefers", path))
 		s.events.Emit("ike.session.resolved", path, slog.String("kept", "the session already held"))
@@ -445,9 +521,16 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	if replaces {
 		s.retire(path, previous)
 	}
-	adopted := &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, adopted: time.Now()}
-	s.live[path] = adopted
+	next.adopted = time.Now()
+	s.live[path] = next
+	var beside *liveSession
+	if s.direct != nil && next.direct == nil {
+		beside = s.direct.yield(next.peer.Node())
+	}
 	s.mu.Unlock()
+	if beside != nil {
+		s.finish(beside, s.close)
+	}
 	switch {
 	case !replaces:
 	case contacted:
@@ -463,8 +546,11 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		if current := s.live[path]; current != nil && current.session == sess {
 			delete(s.live, path)
 		}
-		adopted.unwound = true
-		s.forget(adopted)
+		if next.direct != nil {
+			s.direct.ended(next, s.direct.alone(next))
+		}
+		next.unwound = true
+		s.forget(next)
 		s.mu.Unlock()
 		if detach != nil {
 			detach()
@@ -474,6 +560,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 
 // retire moves live, which holds path, from live to closing, under mu, and its caller lets go of mu and then has finish end it
 func (s *sessionSet) retire(path string, live *liveSession) {
+	s.direct.ended(live, handoff.Dropped)
 	delete(s.live, path)
 	live.closed = make(chan struct{})
 	s.closing[live] = path
@@ -481,6 +568,7 @@ func (s *sessionSet) retire(path string, live *liveSession) {
 
 // finish ends a session retire moved, by end
 func (s *sessionSet) finish(live *liveSession, end func(*ike.Session)) {
+	s.direct.parts(live)
 	end(live.session)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -584,6 +672,7 @@ func waitDelete(del func() error, closed <-chan struct{}, next func(until time.T
 // it without holding the lock every handshake and every teardown needs.
 type liveSessionView struct {
 	path        string
+	direct      bool
 	session     *ike.Session
 	preferred   bool
 	dialed      bool
@@ -599,7 +688,7 @@ func (s *sessionSet) snapshot() []liveSessionView {
 	defer s.mu.Unlock()
 	out := make([]liveSessionView, 0, len(s.live))
 	for path, live := range s.live {
-		out = append(out, liveSessionView{path: path, session: live.session, preferred: live.preferred, dialed: live.dialed, peer: live.peer, local: live.local, pmtu: live.pmtu})
+		out = append(out, liveSessionView{path: path, direct: live.direct != nil, session: live.session, preferred: live.preferred, dialed: live.dialed, peer: live.peer, local: live.local, pmtu: live.pmtu})
 	}
 	return out
 }
@@ -696,32 +785,38 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 	return sess.AuthUnmet()
 }
 
-// revoke closes every session refuses turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
+// revoke closes every session unfit turns away, one naming no peer, whose peer's node the trust in force no longer admits under the key that verified it, or holding an SA pq required refuses
 // a live one closes as closeSession gives, and one whose close is under way already ends at once
 // a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
-func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
+func (s *sessionSet) revoke() { s.publishAndRevoke(nil, nil) }
 
 // publishAndRevoke excludes adoption between publication and the revocation sweep
+// x is the trust document publish puts in force, and nil where that stays
 // closes run after the lock is released because they may block on peer I/O
-func (s *sessionSet) publishAndRevoke(publish func()) {
+func (s *sessionSet) publishAndRevoke(x *trustdoc.Index, publish func()) {
 	type refused struct {
 		path string
 		live *liveSession
 		err  error
 	}
 	s.mu.Lock()
+	s.direct.setOwners(x)
+	s.direct.silences(x)
 	if publish != nil {
 		publish()
 	}
+	s.direct.published()
 	var leaving, gone []refused
 	for live, path := range s.closing {
-		if err := s.refuses(live.session, live.peer, live.key); err != nil {
+		if err := s.unfit(live); err != nil {
 			leaving = append(leaving, refused{path, live, err})
+			s.direct.revokes(live)
 		}
 	}
 	for path, live := range s.live {
-		if err := s.refuses(live.session, live.peer, live.key); err != nil {
+		if err := s.unfit(live); err != nil {
 			gone = append(gone, refused{path, live, err})
+			s.direct.revokes(live)
 			s.retire(path, live)
 		}
 	}
@@ -876,8 +971,10 @@ func (s *sessionSet) closeAll() []string {
 	for path, live := range s.live {
 		paths = append(paths, path)
 		sessions = append(sessions, live.session)
+		s.direct.ended(live, handoff.Dropped)
 	}
 	leaving := slices.Collect(maps.Keys(s.closing))
+	s.direct.shut()
 	s.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, sess := range sessions {

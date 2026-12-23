@@ -48,11 +48,6 @@ func TestSeenEntryReadsBackWhatItHolds(t *testing.T) {
 	})
 }
 
-// mapped reports whether the 16 octets of an entry's address are an IPv4 address in RFC 4291 section 2.5.5.2's mapped form
-func mapped(address []byte) bool {
-	return bytes.Equal(address[:12], []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff})
-}
-
 // Accepted entries must encode back to the same bytes.
 // Explicit address draws exercise the IPv4-mapped prefix that arbitrary bytes can miss.
 func TestSeenEntryRefusesAllElse(t *testing.T) {

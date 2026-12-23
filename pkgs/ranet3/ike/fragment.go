@@ -156,7 +156,7 @@ type transmission struct {
 	to        netip.AddrPort
 }
 
-// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole, and the address it came from, zero for one ahead of Run
+// form is how a request came, the Total Fragments of its fragments and the octets of IKE message of the largest of their datagrams, both zero where it came whole, and the address it came from
 type form struct {
 	total   uint16
 	largest int
@@ -402,7 +402,11 @@ func (s *Session) sendTo(datagrams [][]byte, endpoint transport.Endpoint) error 
 }
 
 func (s *Session) to(endpoint transport.Endpoint) func([]byte) error {
-	return func(datagram []byte) error { return s.mux.SendIKETo(datagram, endpoint) }
+	return func(datagram []byte) error { return s.sendIKETo(datagram, endpoint) }
+}
+
+func (s *Session) sendIKETo(datagram []byte, endpoint transport.Endpoint) error {
+	return s.attempt.send(func() error { return s.mux.SendIKETo(datagram, endpoint) })
 }
 
 // sendEach sends every datagram whatever fails, since each fragment the peer gets is one it keeps

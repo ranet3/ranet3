@@ -51,6 +51,8 @@ type directLink struct {
 	keys     map[routeKey]struct{}
 	until    time.Time
 	timedOut bool
+	// forbidden lasts until this registration ends, and the next one at the path does not inherit it.
+	forbidden bool
 }
 
 type HandoffStats struct {
@@ -254,7 +256,7 @@ func (s *Speaker) attachDirect(n *neighborState, now time.Time) {
 	}
 }
 
-// LinkLoss identifies a confirmed local loss on the session's interface.
+// LinkLoss is the reason for Unselect, a confirmed local loss on the session's interface or a trust document or configuration that forbids the session.
 type LinkLoss uint8
 
 func (s *Speaker) holdDirect(n *neighborState, now time.Time) {
@@ -289,6 +291,7 @@ func (h *PeerHandle) directLocked() *directLink {
 
 // Unselect withdraws this end's direct routes immediately. Further notices
 // before readiness invalidate any echo evidence but share the same hold.
+// SessionForbidden is no loss of the link. The link's hold and evidence stay as they are, and this handle's routes stay out of use until it closes.
 func (h *PeerHandle) Unselect(loss LinkLoss) {
 	s, n := h.speaker, h.state
 	s.mu.Lock()
@@ -297,7 +300,7 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 	if d == nil {
 		return
 	}
-	causes := [...]string{"link_down", "address_removed"}
+	causes := [...]string{"link_down", "address_removed", "session_forbidden"}
 	if int(loss) >= len(causes) {
 		return
 	}
@@ -306,11 +309,58 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 	s.events.Emit("handoff.unselected", n.peer.ID, slog.String("cause", cause))
 	now, clock := s.clock.read()
 	defer s.routes.at(clock)()
-	s.holdDirect(n, now)
-	d.waiting = true
-	d.echoWindow = echoWindow{}
+	if loss == SessionForbidden {
+		d.forbidden = true
+	} else {
+		s.holdDirect(n, now)
+		d.waiting = true
+		d.echoWindow = echoWindow{}
+	}
 	s.routes.recomputeNeighbor(n, now)
 	s.wake()
+}
+
+// HoldsOwnedRoute reports whether the neighbor's session brought a finite, unexpired route to a host its node owns, or an offer of one.
+// One that a hold or its cost keeps out of use counts, and a closed or replaced handle has none.
+func (h *PeerHandle) HoldsOwnedRoute() bool { return h.DirectStat().Hosts > 0 }
+
+// DirectStat counts the hosts of a direct neighbor and tells how the last loss of its link holds them back.
+type DirectStat struct {
+	// Hosts counts the hosts HoldsOwnedRoute looks for, and InUse those this node sends to over the link.
+	Hosts, InUse int
+	// Hold is the length the next loss doubles, and Left what remains of it.
+	Hold, Left time.Duration
+	// Waiting is whether the link has yet to prove itself since a signaled loss.
+	Waiting bool
+}
+
+// DirectStat is empty for a closed or replaced handle.
+func (h *PeerHandle) DirectStat() (stat DirectStat) {
+	s, n := h.speaker, h.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := h.directLocked()
+	if d == nil {
+		return stat
+	}
+	now := s.clock.now()
+	stat.Waiting, stat.Left = d.waiting, max(0, d.until.Sub(now))
+	if now.Sub(d.last) < directReset {
+		stat.Hold = d.duration
+	}
+	for key := range d.keys {
+		route := s.routes.route(n, key)
+		if route == nil {
+			route = s.routes.offers[key][n]
+		}
+		if route != nil && route.rxMetric != MetricInfinity && now.Before(route.expiresAt) {
+			stat.Hosts++
+		}
+		if entry := s.routes.entries[key]; entry != nil && s.routes.forwarding(entry).neighbor == n {
+			stat.InUse++
+		}
+	}
+	return stat
 }
 
 // MarkLinkUp starts a fresh window of queued Hellos for this outage and has no effect outside a signaled wait.

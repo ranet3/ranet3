@@ -34,7 +34,7 @@ func TestSessionBeingReplacedIsJudgedAndWaitedFor(t *testing.T) {
 		ended, refused bool
 	}{
 		{"a sweep that refuses it", func(set *sessionSet) {
-			set.publishAndRevoke(func() { set.trust = refuseAll })
+			set.publishAndRevoke(nil, func() { set.trust = refuseAll })
 		}, 0, true, true},
 		{"a sweep that admits it", func(set *sessionSet) { set.revoke() }, 0, false, false},
 		{"a stop or down", func(set *sessionSet) { set.closeAll() }, deleteGrace / 2, true, false},
@@ -142,7 +142,7 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 			answered := make(chan struct{})
 			running.Go(func() {
 				defer close(answered)
-				set.publishAndRevoke(func() { set.trust = refuseAll })
+				set.publishAndRevoke(nil, func() { set.trust = refuseAll })
 			})
 			ends := []struct {
 				name string

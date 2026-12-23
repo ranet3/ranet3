@@ -51,10 +51,10 @@ unconditional admission time bound.
 `inputs` is the inputs of the host's own flake, as
 [the host's flake](#the-hosts-flake) shows.
 
-A node answers a dial only with `link.listen` on, so a session forms only where
-one end dials and the other listens. The example sets it, as every node that
-other nodes dial does. A leaf, which has no address another node could dial, may
-leave it off and dial out alone.
+A node answers a configured dial only with `link.listen` on, so such a session
+forms only where one end dials and the other listens. The example sets it, as
+every node that other nodes dial does. A leaf, which has no address another node
+could dial, may leave it off and dial out alone.
 
 A node that other nodes dial takes their IKE and ESP on UDP `link.port`, which
 `openFirewall` lets in through `networking.firewall`.
