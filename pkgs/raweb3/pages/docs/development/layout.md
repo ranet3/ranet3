@@ -28,7 +28,8 @@ readme.md               the front page of the repository
                         benchmarks of a pull request with its base and every night, in a sweep,
                         those of the default branch, and comment.yaml writes a pull request's
                         comparison on it, and every night bump.yaml opens a pull request for a
-                        new release of Go. actions.lock, which gh actions-lock writes, holds the
+                        new release of Go. repeat.yaml repeats chosen tests on macOS for a
+                        branch test-repeat-*. actions.lock, which gh actions-lock writes, holds the
                         commit of each action they name and of the actions those use, with its
                         license in actions.lock.license, and ci.yaml names the atelier workflow
                         it calls by commit, which the lock does not cover

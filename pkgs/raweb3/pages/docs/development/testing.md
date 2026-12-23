@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-23
 order: 20
 ---
 
@@ -503,6 +503,29 @@ go test -run '^FuzzDecodeMessage$' ./ike
 
 If they pass, fuzz the target again at that commit as above.
 
+## Repeats on macOS
+
+A test that fails on macOS in some runs alone can be repeated there without the
+rest of CI. On a branch whose name begins with `test-repeat-`, name the package
+and the tests in the matrix of `.github/workflows/repeat.yaml` and push. The
+push starts that workflow, from the branch's own copy of the file, and CI leaves
+the branch out. Each package has a job of its own, in which `checks/repeat.nu`
+runs the named tests 20 times under the race detector:
+
+```sh
+nu checks/repeat.nu events.json statefile 20 'TestPublishNewRace TestPublishNewFaults'
+```
+
+A subtest is named by its whole path, as `go test` prints it, and all of its
+test runs with it. The summary says how often each named test passed, failed and
+skipped. The run fails if a test failed, and also if one did not pass or fail 20
+times, since `go test` passes over a name no test has. The events of
+`go test -json`, which hold what each test printed, are the run's artifact.
+
+The tests run in the `ranet3` shell, outside the build sandbox the `go-test`
+check uses and without the other packages beside them. A test that fails only in
+the check may therefore pass all 20 times.
+
 ## Nix checks
 
 Every check builds from the root of the repository:
@@ -545,11 +568,12 @@ of the host's system. The VM tests below have commands of their own.
 
 The 3 systems are `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. CI
 builds through atelier, and `atelier.toml` sets what it skips. It runs on a push
-to any branch, and on a pull request from a fork, whose results stay out of the
-binary cache. The `aarch64-linux` runner has no KVM, so CI runs the VM tests on
-`x86_64-linux` alone. CI also builds every dev shell and the formatter on all 3
-systems, and every package on all 3 but `ranet3-benchmarks`, which builds for
-`x86_64-linux` alone. It never builds `legacyPackages.*.profile`.
+to any branch whose name begins with neither `test-repeat-` nor `test-race-`,
+and on a pull request from a fork, whose results stay out of the binary cache.
+The `aarch64-linux` runner has no KVM, so CI runs the VM tests on `x86_64-linux`
+alone. CI also builds every dev shell and the formatter on all 3 systems, and
+every package on all 3 but `ranet3-benchmarks`, which builds for `x86_64-linux`
+alone. It never builds `legacyPackages.*.profile`.
 
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
