@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-20
+updated: 2026-12-23
 order: 100
 ---
 
@@ -450,6 +450,14 @@ A socket connected to 1 peer closes:
   than once for an ICMP error, as below, or for a refusal of its segments, as
   [path MTU](#path-mtu) describes. Its datagrams then leave the shared socket,
   and the pair waits for the next sweep before it connects again.
+
+Unless it failed or the transport closed, such a socket is read empty before it
+closes, so no datagram the kernel already queued in it is lost. Nothing is sent
+on it by then. On Linux the daemon first connects it to its own address, so what
+the peer sends from then on goes to another socket. macOS would take the address
+from the socket with that, so there a datagram that comes between the last read
+and the close is lost. The reading takes at most 100 milliseconds, and until the
+socket closes it counts toward the 256.
 
 The kernel hands a connected socket the ICMP errors its datagrams draw, such as
 a port unreachable from a peer that restarted or a smaller path MTU from a hop
