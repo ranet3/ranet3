@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -149,5 +150,40 @@ func TestDebugTrustWithoutDebugViewShowsOnlyThePath(t *testing.T) {
 	}()
 	if want := (control.TrustDebug{Path: cfg.Auth.Trust}); got != want {
 		t.Fatalf("debug view %+v, want %+v", got, want)
+	}
+}
+
+// A reload refused before it looks at any trust state changes nothing of what a reset waits for, so the status keeps it
+func TestTrustStatusKeepsTheResetFactsOverAReloadThatReadsNoTrust(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+	f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+	f.cfg.Auth.Revoked = []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(f.oldKey.DER), Height: 3}}
+	if err := os.Remove(f.cfg.Auth.Trust); err != nil {
+		t.Fatal(err)
+	}
+	start, keys, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+	if err != nil || start.Row != trustdoc.D24 || !start.Applies {
+		t.Fatalf("start under a compromised signer: row %s, applies %t, %v", start.Row, start.Applies, err)
+	}
+	c := testClientOf(t, f.cfg, keys[0].Key.(ed25519.PrivateKey), start.Held.Verified.Payload.Document)
+	setSignedServing(c, f.cfg, f.dir, start)
+	before := c.Status().Trust
+	if before == nil || before.Reset == nil || before.Reset.Ready != keyFingerprint(f.oldKey.DER) || before.FloorStatus == "" {
+		t.Fatalf("status before the reload: %+v", before)
+	}
+	if err := os.WriteFile(f.configPath, []byte("unexpected: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReloadFrom(f.configPath); err == nil {
+		t.Fatal("a reload of an unreadable configuration passed")
+	}
+	after := c.Status().Trust
+	if after == nil || after.Refused == nil || after.Refused.Reason != "config error" {
+		t.Fatalf("status after the reload: %+v", after)
+	}
+	if after.Reset == nil || *after.Reset != *before.Reset || after.FloorStatus != before.FloorStatus ||
+		after.StoredHeightStatus != before.StoredHeightStatus || after.FileMeshStatus != before.FileMeshStatus {
+		t.Fatalf("reset facts went from %+v to %+v", before, after)
 	}
 }
