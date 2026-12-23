@@ -589,9 +589,9 @@ type backend interface {
 	// table holding them, keyed by family, each chain's lines against desired
 	// by their comments and their expressions.
 	Rules(desired []Rule) (map[uint8]chainReadback, error)
-	// Read is Rules with desired naming the chains alone, through a socket of
-	// its own, for a reader off the run goroutine, which owns the backend's
-	// socket
+	// Read is Rules with desired naming the chains alone and without the source
+	// guard, through a socket of its own, for a reader off the run goroutine,
+	// which owns the backend's sockets
 	Read(desired []Rule) (map[uint8]chainReadback, error)
 	// Apply brings the translator's own chains to rules, deleting first where
 	// remake each chain, set or object that cannot change in place, and on
