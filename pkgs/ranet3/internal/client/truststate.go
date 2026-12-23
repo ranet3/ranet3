@@ -144,6 +144,14 @@ func readTrustStore(path string) (trustdoc.StoreImage, []byte, bool, error) {
 	return image, raw, true, err
 }
 
+// DecidesFromStore reports whether a start without a signed file has its answer
+// in the trust store at path: it serves the snapshot the store holds, and it
+// refuses a store it cannot read. Compromised keys alone leave nothing to serve.
+func DecidesFromStore(path string) bool {
+	image, _, present, err := readTrustStore(path)
+	return err != nil || present && image.Verified != nil
+}
+
 func authorityKeys(cfg *config.Config) ([]trustdoc.AuthorityKey, error) {
 	keys := make([]trustdoc.AuthorityKey, 0, len(cfg.Auth.Authority))
 	for _, text := range cfg.Auth.Authority {

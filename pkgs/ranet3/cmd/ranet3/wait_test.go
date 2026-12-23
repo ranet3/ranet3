@@ -27,6 +27,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/client"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/trust"
 )
 
 // daemonSettle bounds a wait for what the daemon does once asked, and for the goroutines of a start to end
@@ -274,6 +275,70 @@ func TestDaemonWaitsForAMissingKeyOrTrustDocument(t *testing.T) {
 			}
 			if began, ended := waitLines(logged, field); began != 1 || ended != 1 {
 				t.Errorf("the wait for %s logged its start %d times and its end %d times, want once each:\n%s", field, began, ended, logged.String())
+			}
+		})
+	}
+}
+
+// A start whose trust document is missing waits for it over a store that holds only compromised keys, as it does without a
+// store, and builds the node at once over a store it can serve from or has to refuse
+func TestDaemonWaitsForATrustDocumentUnlessTheStoreHoldsASnapshot(t *testing.T) {
+	private, public := writeTrustTestKey(t, filepath.Join(t.TempDir(), "authority.pem"), 0x42)
+	key, err := trust.ParseAuthorityKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh, err := trust.NewMeshID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := trust.SignPayload(trust.Payload{Height: 1, Mesh: mesh, Document: trust.Document{Nodes: []trust.Node{}}}, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := trust.VerifySignedFile(signed, []trust.AuthorityKey{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := func(image trust.StoreImage) []byte {
+		body, err := trust.EncodeStore(image)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, test := range []struct {
+		name  string
+		store []byte
+		waits bool
+	}{
+		{"compromised keys alone", encoded(trust.StoreImage{Compromised: []trust.CompromisedKey{{Key: key}}}), true},
+		{"snapshot", encoded(trust.StoreImage{Signed: signed, Signer: key, Verified: &verified}), false},
+		{"not a store", []byte("not a store"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := logTo(t)
+			opts, missing, s, reached := waitingStart(t, "auth.trust")
+			if err := os.Mkdir(opts.stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(opts.stateDir, "trust.store"), test.store, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code := make(chan int, 1)
+			go func() { code <- startDaemon(opts, s) }()
+			if test.waits {
+				waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.trust"); return began != 0 })
+				time.Sleep(waitHeld)
+				notBuilt(t, reached, "auth.trust missing and no snapshot stored")
+				if err := os.WriteFile(missing, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			built(t, reached, "it had what it waits for")
+			<-code
+			if began, _ := waitLines(logged, "auth.trust"); began != 0 && !test.waits {
+				t.Errorf("the start waited for auth.trust:\n%s", logged.String())
 			}
 		})
 	}
