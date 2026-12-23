@@ -1530,7 +1530,9 @@ func (r *Reconciler) adopt() bool {
 		}
 		return false
 	}
-	// A new kill switch must stand before its table takes effect.
+	// A new kill switch must stand before its table takes effect. Only darwin
+	// writes one here and only linux removes a key above, so no refusal here
+	// follows a removal that it would have to undo.
 	if err := r.standSwitch(next.table); err != nil {
 		if !r.notTaken(next, err) {
 			r.unstood = err

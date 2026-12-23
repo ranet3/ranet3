@@ -31,11 +31,16 @@ func (r *reader) writeCommands() []*cobra.Command {
 restarts, and a reload does not start it. A node refuses the command for
 a subsystem it does not run.
 
-A disable of the reconciler waits for no pass. The exception is a daemon
-that stops after a failure of the mesh. A disable that finds the
-reconciler's last withdrawal begun waits for it, and fails if that
-withdrawal failed or left the kill switch, or if the command's wait
-ends first.`, false),
+A disable of the reconciler can cut short the pass wait of a reload,
+an up or an enable. It waits for no pass and does not report a later
+withdrawal failure. The exception is a daemon that stops after a
+failure of the mesh. A disable that finds the reconciler's last
+withdrawal begun waits for it, and fails if that withdrawal failed or
+left the kill switch, or if the command's wait ends first.
+
+The daemon can drop the reply while work continues.
+
+See "A pending reload" on the reloading page for pass waits.`, false),
 		r.subsystemCommand("enable", "Enable a subsystem", `This starts a disabled subsystem. The node must be up and configured
 to run that subsystem. A node that is stopping does not start the
 reconciler.

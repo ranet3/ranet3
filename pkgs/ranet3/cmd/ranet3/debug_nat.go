@@ -24,10 +24,10 @@ says whether this node is behind a NAT. The comparison cannot rule out
 a NAT on the peer's side. Both ends announce only where
 both support IKE fragmentation, so a peer without it is never asked. A
 session asks at most once in 30 seconds and never while a request is
-outstanding. Handing off questions and waiting for replies share a
-deadline of 3 seconds from the call. The command can take longer. Name
-a peer to ask its sessions, or pass --all to ask every session this node
-holds.`),
+outstanding or its liveness checks are held back. Handing off
+questions and waiting for replies share a deadline of 3 seconds from
+the call. The command can take longer. Name a peer to ask its
+sessions, or pass --all to ask every session this node holds.`),
 		Args: peerOrAll(&all),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 			if all {

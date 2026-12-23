@@ -502,11 +502,12 @@ Each verb acts as follows:
   [the rejects](routing.md#the-kill-switch-on-macos). Once withdrawn the switch
   no longer keeps the host's traffic off the uplink. The command waits for no
   pass, but behind a failure of the mesh it answers as
-  [`down`](#taking-a-node-off-the-mesh) does. It asks the reconciler to remove
-  the standing protection of
-  [sourced routing](routing.md#sourced-routing-on-linux) too. See that section
-  for guards that can block removal. A failed withdrawal is retried on the
-  backoff of a failed pass. `Kernel` reads `not ready` while disabled. See
+  [`down`](#taking-a-node-off-the-mesh) does. It can cut short the
+  [pass wait](reloading.md#a-pending-reload) of a `reload`, an `up` or an
+  `enable reconciler`. It asks the reconciler to remove the standing protection
+  of [sourced routing](routing.md#sourced-routing-on-linux) too. See that
+  section for guards that can block removal. A failed withdrawal is retried on
+  the backoff of a failed pass. `Kernel` reads `not ready` while disabled. See
   [events](development/debug.md#events) for withdrawal failures. `status --long`
   and JSON retain the last-pass detail.
 - `disable steering` leaves the steer policies loaded and stops acting on them,
