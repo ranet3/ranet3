@@ -143,6 +143,12 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, ent
 			r.Events[len(r.Events)-1].Attrs["stored_signer_status"] = signerNotListed
 		}
 	}
+	if r.Failure == "" && r.Refused != nil {
+		r.Failure = r.Refused.Reason
+		if r.FileMeshStatus != "" {
+			r.Failure += ", " + r.FileMeshStatus
+		}
+	}
 	if r.FailureStage != "" && r.Row != trustdoc.D15 && r.Refused == nil {
 		r.Refused = &TrustRefusal{Reason: r.Failure, At: time.Now().UTC()}
 	}
