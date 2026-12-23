@@ -176,14 +176,19 @@ func ownerTaken(answer error) (bool, error) {
 }
 
 // ownTable asks the kernel for the table that stands as this socket's own, by a
-// write of its flag, which changes nothing there and is refused to any other
-// socket. The refusal is in the error as text alone, so that it is not read as
-// one of the rules' write (natTables.refused).
+// write of its flag, which changes nothing there, is refused to any other socket
+// with EPERM, and makes an empty table where the one listed went since. The
+// refusal is in the error as text alone, so that it is not read as one of the
+// rules' write (natTables.refused).
 func (g *sourceGuard) ownTable() error {
-	if err := g.conn.Batch([]nftables.Request{guardTableRequest(true)}); err != nil {
+	err := g.conn.Batch([]nftables.Request{guardTableRequest(true)})
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, unix.EPERM) {
 		return fmt.Errorf("egress: source guard table belongs to another socket: %v", err)
 	}
-	return nil
+	return fmt.Errorf("egress: set the owner flag of the source guard table: %v", err)
 }
 
 // landed is whether the host holds the write of rules whose answer was lost. A
