@@ -275,6 +275,8 @@ func TestMetricsCountTheSocketsConnectedToOnePeer(t *testing.T) {
 		"# TYPE ranet3_transport_pair_fallbacks_total counter", "ranet3_transport_pair_fallbacks_total 0",
 		"# TYPE ranet3_transport_pair_connects_failed_total counter", "ranet3_transport_pair_connects_failed_total 0")
 	hub.NetworkChanged()
+	// the socket is read empty before it closes
+	waitFor(t, networkChangeBudget, "the socket to close", func() bool { return hub.PairSockets() == 0 })
 	scrape("ranet3_transport_pair_sockets 0", "# TYPE ranet3_transport_pair_fallbacks_total counter", "ranet3_transport_pair_fallbacks_total 0")
 }
 

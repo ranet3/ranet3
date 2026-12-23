@@ -288,12 +288,13 @@ func TestKernelDropsAreCounted(t *testing.T) {
 				counted("after a burst at the shared socket")
 			}
 			for _, scraped := range []bool{true, false} {
-				socket, receive, err := bind.connectPair(pairKey{remote: peer.LocalAddr().(*net.UDPAddr).AddrPort()})
+				socket, _, err := bind.connectPair(pairKey{remote: peer.LocalAddr().(*net.UDPAddr).AddrPort()})
 				if err != nil {
 					t.Fatal(err)
 				}
 				pair := socket.(*udpPair).socket
-				want.Pair += probe(pair, receive).burst()
+				// the pair's own reader has the socket leave its peer at a deadline, and what linux delivers later goes to the listener
+				want.Pair += probe(pair, pair.receiver(pairReadMessages)).burst()
 				if scraped {
 					counted("after a burst at a connected socket")
 				}

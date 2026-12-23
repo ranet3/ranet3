@@ -547,7 +547,7 @@ func (c *Client) renderPairSockets(w io.Writer) {
 	fmt.Fprint(w, "# TYPE ranet3_transport_pair_sockets gauge\n")
 	fmt.Fprintf(w, "ranet3_transport_pair_sockets %d\n", sockets)
 
-	fmt.Fprint(w, "# HELP ranet3_transport_pair_fallbacks_total Sockets connected to one peer that a send or a read failed on, whose pairs went back to the shared socket.\n")
+	fmt.Fprint(w, "# HELP ranet3_transport_pair_fallbacks_total Sockets connected to one peer that closed because a send or a read on them failed.\n")
 	fmt.Fprint(w, "# TYPE ranet3_transport_pair_fallbacks_total counter\n")
 	fmt.Fprintf(w, "ranet3_transport_pair_fallbacks_total %d\n", fallbacks)
 

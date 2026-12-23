@@ -65,6 +65,9 @@ const (
 	// pairIdle is how often the pairs are swept, which closes a socket that carried nothing since the sweep before
 	// and starts every count toward a socket over, so only a pair busy within one sweep opens one
 	pairIdle = 30 * time.Second
+	// pairEmptying is the most time a socket its pair let go of takes for what is queued in it, which a peer that goes on sending would otherwise hold open
+	// a full pairBuffer takes a fraction of it
+	pairEmptying = 100 * time.Millisecond
 	// pairBuffer is the bytes asked for as the send and receive buffer of a socket connected to one peer
 	// a smaller one slows a peer's upload over Wi-Fi
 	pairBuffer = 4 << 20
