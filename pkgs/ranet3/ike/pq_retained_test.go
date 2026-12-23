@@ -32,10 +32,10 @@ func TestPQRequiredJudgesAChildSAThatDrainsAfterItsDelete(t *testing.T) {
 			withdrawn := false
 			s.SetChildRetireHandler(func(uint32) error { withdrawn = true; return nil })
 			drained := ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256, LocalSPI: 41, RemoteSPI: 42}
-			if err := s.replaceKeyedChild(drained, row.keyed, kexEntry{}, false); err != nil {
+			if err := s.replaceKeyedChild(drained, row.keyed, kexEntry{}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.replaceKeyedChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256, LocalSPI: 43, RemoteSPI: 44}, p384WithMLKEM1024, kexEntry{}, false); err != nil {
+			if err := s.replaceKeyedChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256, LocalSPI: 43, RemoteSPI: 44}, p384WithMLKEM1024, kexEntry{}, nil); err != nil {
 				t.Fatal(err)
 			}
 			var err error

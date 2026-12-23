@@ -68,9 +68,12 @@ func readOwnRequest(t *testing.T, s *Session, peer *transport.MemoryConn) ([]byt
 // answerOwnRequest has peer answer the request s sent at msgID with inner
 func answerOwnRequest(t *testing.T, s *Session, peer *transport.MemoryConn, request Header, inner []RawPayload) {
 	t.Helper()
-	held := s.current
+	held, flags := s.current, uint8(FlagResponse)
+	if held.responder {
+		flags |= FlagInitiator
+	}
 	answer, err := EncryptMessage(held.suite, held.sker, Header{SPIInitiator: held.spiI, SPIResponder: held.spiR,
-		ExchangeType: request.ExchangeType, Flags: FlagResponse, MessageID: request.MessageID}, nil, inner)
+		ExchangeType: request.ExchangeType, Flags: flags, MessageID: request.MessageID}, nil, inner)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -115,7 +115,11 @@ func TestPendingChildSPICollisionKeepsPeerRoute(t *testing.T) {
 	}
 	bubble.Run(func(t *testing.T) {
 		s, peer, hub, other := spiSession(t)
-		s.current.answeredAuth = true
+		// the original responder answers the peer's creation while its own runs
+		s.current.responder, s.current.answeredAuth = true, true
+		if err := s.mux.RegisterIKE(s.current.spiR); err != nil {
+			t.Fatal(err)
+		}
 		// the retry delay's jitter would take a 4-byte draw too, and the count below is of SPI draws
 		s.rekeyJitterSource = unjittered
 		original := rand.Reader
@@ -130,14 +134,7 @@ func TestPendingChildSPICollisionKeepsPeerRoute(t *testing.T) {
 		pending := offeredSPI(t, inner)
 
 		p := &closingPeer{conn: peer, held: s.current, to: muxLoopback(s.mux)}
-		p.send(t, Header{ExchangeType: CREATE_CHILD_SA}, []RawPayload{
-			{Type: PayloadSA, Body: EncodeSA([]Proposal{{Number: 1, Protocol: ProtoESP,
-				SPI:        binary.BigEndian.AppendUint32(nil, 0x50607080),
-				Transforms: []Transform{{Type: TransEncr, ID: ENCR_AES_GCM_16, KeyLengthBits: 128}, {Type: TransESN, ID: ESN_NO}}}})},
-			{Type: PayloadNonce, Body: EncodeNonce(make([]byte, 32))},
-			{Type: PayloadTSi, Body: fullRangeSelectors()},
-			{Type: PayloadTSr, Body: fullRangeSelectors()},
-		})
+		p.send(t, Header{ExchangeType: CREATE_CHILD_SA, Flags: FlagInitiator}, childCreation(0x50607080))
 		answer := p.answer(t)
 		peerSPI := offeredSPI(t, answer.inner)
 		answerOwnRequest(t, s, peer, header, []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_TEMPORARY_FAILURE})}})
