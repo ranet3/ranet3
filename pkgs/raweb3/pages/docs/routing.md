@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-23
 order: 45
 ---
 
@@ -500,14 +500,14 @@ the reason the row on RFC 4443 section 3.1 code 2 of
 next segment that is a group or one of these addresses before it looks its route
 up, counted `martian`, with no answer, as
 [segment routing](segment-routing.md#local-segments) says.
-[`cap.segment`](configuration-reference.md#capsegment) and the paths of
-[`cap.exit`](configuration-reference.md#capexit) refuse one of these addresses
-as a segment, a tunnel source or a local SID. Outside the rule: a packet carried
-inside another, judged by the outer packet's addresses at the read and going on
-inside it where the unowned-source check passes its own source, as below,
-Babel's own packets on a session, the code 2 answer on the session a packet came
-by, answers into the tun, and the entries of a segment list `End` has not
-reached yet.
+[`cap.segment`](configuration-reference.md#capsegment), the paths of
+[`cap.exit`](configuration-reference.md#capexit) and `ranet3 exit use --sids`
+refuse one of these addresses as a segment, a tunnel source or a local SID.
+Outside the rule: a packet carried inside another, judged by the outer packet's
+addresses at the read and going on inside it where the unowned-source check
+passes its own source, as below, Babel's own packets on a session, the code 2
+answer on the session a packet came by, answers into the tun, and the entries of
+a segment list `End` has not reached yet.
 
 A read off the tun is also checked at the mesh's edge before it enters, since a
 node that forwards for others can put a packet into the tun with a source or a
@@ -557,9 +557,12 @@ nothing to is answered too, unless the check above drops the read as
 It draws on the same rate limits. In [mode 3](#mode-3-on-linux), a read that no
 steering policy takes, whose destination lies outside `overlay` and that the
 table answers through an entry that counts as a default or through none, is
-steered along the chosen path instead. Under direct egress and while a choice is
-[held](#a-choice-that-is-held), such a read is counted `exit_declined` and
-answered as prohibited, with ICMPv6 type 1 code 1 or ICMP type 3 code 13. A
+steered along the chosen path instead. While the tun refuses a default, such a
+read is counted `exit_declined` and answered as prohibited, with ICMPv6 type 1
+code 1 or ICMP type 3 code 13. It refuses one under direct egress, while a
+choice is [held](#a-choice-that-is-held), and on any node with `cap.table`,
+`cap.exit` written or not, while
+[a start, a stop or a change of exit](#how-a-change-goes-in) is not in yet. A
 steered packet goes by its first segment, and one whose first segment has no
 route, or, along a chosen path, has no route of its own as
 [mode 3](#mode-3-on-linux) gives, is counted and answered as one whose
@@ -755,29 +758,36 @@ once until one answers.
 ### Choosing the exit
 
 A node with a [`cap.exit`](configuration-reference.md#capexit) block chooses
-where its host's traffic that only a default would carry leaves. The block's
-`paths` names paths, each a list of SIDs in the order the packets visit them
-with an exit's egress segment last. Its `default` makes the choice:
+while it runs where its host's traffic that only a default would carry leaves.
+The block's `paths` names paths, each a list of SIDs in the order the packets
+visit them with an exit's egress segment last. Its `default` names the choice in
+force until a command makes another, a path or `auto`.
 
-| `default`     | Where that traffic leaves                              |
-| ------------- | ------------------------------------------------------ |
-| a path's name | through the path of that name, which is mode 3         |
-| `"auto"`      | by the default route the mesh selects, which is mode 2 |
-| not written   | by the host's own uplink, which is direct egress       |
+| Command                              | Where that traffic leaves                                                |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| `ranet3 exit use <path>`             | through the path of that name, which is mode 3                           |
+| `ranet3 exit use --sids <SID>,<SID>` | through those segments, in mode 3 too, whether or not `paths` holds them |
+| `ranet3 exit use auto`               | by the default route the mesh selects, which is mode 2                   |
+| `ranet3 exit use default`            | where `default` says, since this removes the saved choice                |
+| `ranet3 exit clear`                  | by the host's own uplink, which is direct egress                         |
 
 Direct egress keeps the rules and routes of a node without the block, called
 mode off, but the reconciler installs no learned route that
 [counts as a default](#routes-that-count-as-a-default). It has no kill switch,
-whatever `fallback` says. The daemon then warns at each start and each reload
-that `fallback` holds nothing, unless `fallback = "uplink"` is written. Where
-these pages describe a node under `cap.exit`, they mean one in mode 2 or mode 3,
-or one that holds a choice.
+whatever `fallback` says. A block with no `default` and no saved choice is
+direct egress as well. The daemon then warns at each start and each reload that
+`fallback` holds nothing, unless `fallback = "uplink"` is written. On a block
+with no `default`, `ranet3 exit use default` is refused. Where these pages
+describe a node under `cap.exit`, they mean one in mode 2 or mode 3, or one that
+holds a choice. Under `fallback = "none"` they mean such a node whose block
+writes `"none"` or no `fallback`, which asks for
+[the kill switch](#the-kill-switchs-state).
 
-A choice saved in the file `exit` of
-[its state directory](service.md#the-state-directory) outranks `default`, so a
-reload that writes another `default` changes the exit only where no choice is
-saved. A reload to a file without `cap.exit`, or a start on one, removes it. No
-command of this version saves one.
+The daemon saves the choice in the file `exit` of
+[its state directory](service.md#the-state-directory). It lasts through restarts
+and reboots and outranks `default`, so a reload that writes another `default`
+changes the exit only where no choice is saved. A reload to a file without
+`cap.exit`, or a start on one, removes it.
 
 A path's name is 1 to 64 letters, digits, `.`, `_` and `-`, starts with a letter
 or a digit, and is not `auto`, `default`, `direct` or `none`.
@@ -804,18 +814,27 @@ These changes interrupt the traffic of a chosen exit:
   the first IPv6 address of `cap.table.addresses` inside `overlay`
 
 Any other reload interrupts nothing, even one that hands the reconciler a new
-table. With `cap.table`, a start of the daemon, `ranet3 up` and
+table, unless it is refused and the daemon
+[cannot put back](reloading.md#prepublication-failures) what was there before.
+Neither does asking for the exit in force in another form, as with `--sids` and
+the segments of the chosen path, or with a path that lists those of the list in
+force. The daemon saves the choice in its new form, and `ranet3 exit list` and
+`ranet3 status` show that one.
+
+With `cap.table`, a start of the daemon, `ranet3 up` and
 `ranet3 enable reconciler` interrupt the traffic in the same way, until the
-first pass has put in what the node asks for. A second change before the first
-is in makes the interruption longer.
+first pass has put in what the node asks for. On a node without `cap.exit` they
+interrupt the traffic the host sends from an overlay address by the mesh's own
+default, for as long as the passes fail there too. A second change before the
+first is in makes the interruption longer.
 
 An old exit carries on in one case: the daemon has read that it is in, and the
-change is to direct egress. That is a file without `default` or without
-`cap.exit`, or [a choice that is held](#a-choice-that-is-held) under
-`fallback = "uplink"`. The tun then steers to the old exit until the change is
-in. The next change, `ranet3 down` or a stop of the daemon ends that too. A
-reload that also lowers `link.mtu` below what the old path needs refuses the
-traffic at once.
+change is to direct egress. That is `ranet3 exit clear`, a file without
+`default` where no choice is saved, a file without `cap.exit`, or
+[a choice that is held](#a-choice-that-is-held) under `fallback = "uplink"`. The
+tun then steers to the old exit until the change is in. The next change,
+`ranet3 down` or a stop of the daemon ends that too. A reload that also lowers
+`link.mtu` below what the old path needs refuses the traffic at once.
 
 Direct egress and a file without `cap.exit` have no exit in the tun. On a change
 from either the host's own uplink carries, in each family, until a pass puts in
@@ -827,15 +846,16 @@ interrupts that too.
 1. The tun refuses the traffic, but for the old exit in that one case. Where the
    new path has more segments than the old one, it also takes the smaller MTU
    the new one needs.
-2. A pass of the reconciler writes the routes, the rules and the kill switch of
+2. The daemon saves the choice.
+3. A pass of the reconciler writes the routes, the rules and the kill switch of
    the new exit, and reads the switch back.
-3. On a change to a file without `cap.exit`, the daemon waits for the link's
+4. On a change to a file without `cap.exit`, the daemon waits for the link's
    queue discipline to run empty and reads out the tun's queues. So no packet
    that waited there for the old exit leaves by the mesh's own default. It does
    the same behind a start on such a file that finds the tun there, or the rules
    of an exit that a crash left, since it cannot tell what they led there. A
    node that had no exit, on a tun the daemon makes, waits for nothing here.
-4. The tun steers to the new exit. Where that one has fewer segments, the tun
+5. The tun steers to the new exit. Where that one has fewer segments, the tun
    then takes the larger MTU.
 
 While passes keep failing the tun keeps refusing. That ends once the cause is
@@ -849,9 +869,9 @@ once for each cause. In mode 3 the `state` of `kernel.exit_path` is then
   of a [member of the cover](#the-zero-free-cover-on-macos) or of a route of the
   mesh at a key of the [kill switch](#the-kill-switch-on-macos). The reconciler
   retries with the backoff of a failed pass until that route goes. Any other
-  route of the mesh whose key another program holds stays out, as
-  [sharing a host](coexistence.md#routes-on-linux) gives, and holds no change
-  back
+  route of the mesh that a pass leaves out, such as one whose key another
+  program holds, as [sharing a host](coexistence.md#routes-on-linux) gives,
+  holds no change back
 - while the kill switch cannot be written or does not read back as written.
   `kernel.exit.fallback` then gives the switch as `not holding` with the reason
 - after an answer that the state before a refused reload
@@ -863,19 +883,23 @@ once for each cause. In mode 3 the `state` of `kernel.exit_path` is then
   keeps full it takes until the upload pauses, since the queue discipline does
   not run empty before. Traffic within the mesh goes on meanwhile. What goes to
   the internet from an overlay address leaves by the old exit where that carries
-  on, and is refused otherwise. The daemon logs the wait after a second. Pausing
-  the upload or taking the shaper off the tun ends it
+  on, and is refused otherwise. The daemon logs the wait after a second, and
+  `ranet3 status` then gives the same reason. Pausing the upload or taking the
+  shaper off the tun ends it
 - on such a change, while the kernel does not say how much the queue discipline
   holds, or the daemon cannot wait for a packet that a core is just moving. The
-  log names the error as `waiting`. Where that lasts, as on a kernel without
-  `CONFIG_NET_SCHED`, stop the daemon and start it again. That ends it once the
-  stop has taken the rules of the exit out and the start makes a new tun. Delete
-  a tun that was there before the daemon in between
+  log names the error as `waiting`, and `ranet3 status` gives it too. Where that
+  lasts, as on a kernel without `CONFIG_NET_SCHED`, stop the daemon and start it
+  again. That ends it once the stop has taken the rules of the exit out and the
+  start makes a new tun. Delete a tun that was there before the daemon in
+  between. An error reading the queue length of the tun is named the same way,
+  and that wait ends without a restart, once each of its queues was found empty
 - after a refused reload took the place of the change. With `cap.table.sourced`
   the reconciler can refuse a reload whose table it took, and that costs an
   earlier change its table if no pass had started on it. No pass can put that
   change in any more. The log and `ranet3 status` name the refused reload. The
-  next reload hands the table over again, even if the file is unchanged
+  next reload hands the table over again, even if the file is unchanged, and a
+  command that changes the exit hands over its own
 
 The wait for the queues has these limits:
 
@@ -904,14 +928,21 @@ reload that hands it a table while a lookup is taken.
 Once an exit is in, another program that removes its kill switch does not
 interrupt it. The next pass writes the switch again, and the tun steers to the
 exit meanwhile. If that pass cannot write it, the daemon no longer takes the
-exit as in, and a change to direct egress refuses the traffic.
+exit as in, and a change to direct egress refuses the traffic. The exit carries
+on, and `ranet3 status` and `ranet3 exit list` then say that its kill switch is
+not confirmed, and why. Of an exit in use under `fallback = "uplink"`, both say
+that it has no kill switch.
 
 If the device refuses the larger MTU, the new exit stays in force on the smaller
 one, and the daemon asks the device again after each pass. While the node is
 down or `ranet3 disable reconciler` has stopped the reconciler, no pass applies
-the change. The tun refuses from that command on, until the reconciler has taken
-out all it wrote, and then follows the exit asked for. The routes, rules and
-kill switch go in when the reconciler runs again.
+the change. The daemon saves the choice all the same. The tun refuses from the
+command that stopped the reconciler on, and again from each change on, until the
+reconciler has taken out all it wrote, and then follows the exit asked for. The
+routes, rules and kill switch go in when the reconciler runs again.
+
+[The control socket](control-socket.md#changing-the-exit) says how long the
+command waits, what it answers and what it refuses.
 
 #### A choice that is held
 
@@ -920,8 +951,22 @@ follow: a path `paths` no longer names, a list that the file's other keys no
 longer allow, or a file `exit` it cannot read. The node then takes no exit, and
 the kill switch stands as it does in mode 2 and mode 3. So the host's internet
 traffic is refused, or with `fallback = "uplink"` leaves by the uplink, until a
-reload allows the choice. The daemon logs `exit choice held` with the `reason`
-at each start and each reload.
+command chooses again or a reload allows the choice. The daemon reads the file
+`exit` at its start alone. So a hold for a file it cannot read ends with a
+command, with a reload to a file without `cap.exit`, or with a restart once the
+file can be read, and no other reload ends it. Both `ranet3 exit list` and
+`ranet3 status` name the choice, why it is held and where that traffic goes. The
+daemon logs `exit choice held` with the `reason` at each start and each reload.
+
+#### The exit under `cap.table.sourced`
+
+A node with [`cap.table.sourced`](#sourced-routing-on-linux) refuses `exit use`
+and `exit clear`. It changes its exit with another `default` and a reload. A
+choice saved before the key was written still outranks `default`, held or not.
+Two reloads end it: one of the file without the `cap.exit` block, which removes
+the choice, and one with the block written again and the `default` to take.
+Between them the node is one [without `cap.exit`](#how-a-change-goes-in), and
+with no kill switch its host's internet traffic leaves by the uplink.
 
 ### Sourced routing on Linux
 
@@ -1519,9 +1564,9 @@ before it reaches the switch.
   [the supervisor's restart](service.md#restarts-and-the-network). Chains left
   by an earlier instance are taken over: a pass that reads them back as written
   keeps them, with their drop's count, and one that does not rewrites them.
-- A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
-  `"uplink"`, to direct egress or without `cap.exit` withdraw its chains and
-  sets with the rules, and the table as
+- A clean stop, `ranet3 down`, `ranet3 disable reconciler`, `ranet3 exit clear`
+  and a reload to `"uplink"`, to direct egress or without `cap.exit` withdraw
+  its chains and sets with the rules, and the table as
   [sharing a host](coexistence.md#the-nftables-table) gives. A start or a reload
   that asks for no switch deletes those an earlier instance left. A start that
   comes up [down](control-socket.md#taking-a-node-off-the-mesh) deletes them
@@ -1879,7 +1924,8 @@ rules and its own lookups.
   `cap.table.grace` after the most recent pass that found a session live, so
   those routes leave on time once no session is live.
 - An accepted [table change](reloading.md#captable) wakes the reconciler. So
-  does a start or stop of the reconciler. For repeated commands see
+  does a command that [changes the exit](#choosing-the-exit), and a start or
+  stop of the reconciler. For repeated commands see
   [`down`](control-socket.md#taking-a-node-off-the-mesh) and
   [`disable reconciler`](control-socket.md#acting-on-a-running-node).
 - A change of a default or an address the network watch reads starts a pass.
@@ -2769,20 +2815,20 @@ Mac is shorter than the overlay prefix, as row L4 of
 
 The switch's lifetime:
 
-- A reload that asks for it where the table in force does not takes effect only
-  once each key holds a reject or a route of the mesh's, read back from a dump,
-  so another program's route or a loopback route of another shape at a key holds
-  it back. Until then the table in force stays, and the reload is tried again on
-  the retry's backoff.
-- The rejects already written for a reload that is held back stay, so the host's
+- A reload or an `exit use` that asks for it where the table in force does not
+  takes effect only once each key holds a reject or a route of the mesh's, read
+  back from a dump, so another program's route or a loopback route of another
+  shape at a key holds it back. Until then the table in force stays, and the
+  change is tried again on the retry's backoff.
+- The rejects already written for a change that is held back stay, so the host's
   unbound traffic is refused under their keys before the table that asks for
   them is in force. The log warns of it at each try, and the `Kernel` row of
   `ranet3 status` reads `not ready` with a note that says why the table waits.
-  The rejects leave with `ranet3 down`, `ranet3 disable reconciler` or a reload
-  that asks for no switch, even while the other route still holds its key. The
-  stop a failed tun causes meanwhile leaves them, as it does those of a table in
-  force, unless `ranet3 down` or `ranet3 disable reconciler` came before it
-  withdraws.
+  The rejects leave with `ranet3 down`, `ranet3 disable reconciler`,
+  `ranet3 exit clear` or a reload that asks for no switch, even while the other
+  route still holds its key. The stop a failed tun causes meanwhile leaves them,
+  as it does those of a table in force, unless `ranet3 down` or
+  `ranet3 disable reconciler` came before it withdraws.
 - Every pass that asks for it, the reconciler's first among them, which the
   start waits up to 10 s for before it dials a session, writes a reject at each
   key no route holds ahead of its route writes and keeps any route of the mesh's
@@ -2792,9 +2838,9 @@ The switch's lifetime:
   for it deletes it before the routes. A route of the mesh's never meets a
   reject at its key. A pass that finds the rejects an earlier instance left
   takes them over with no warning.
-- A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
-  `"uplink"`, to direct egress or without `cap.exit` delete the rejects, and
-  every stop deletes the holds. Where
+- A clean stop, `ranet3 down`, `ranet3 disable reconciler`, `ranet3 exit clear`
+  and a reload to `"uplink"`, to direct egress or without `cap.exit` delete the
+  rejects, and every stop deletes the holds. Where
   [the dump of the routing table they read](design/limits.md#dataplane-and-sockets)
   fails, `ranet3 down`, `ranet3 disable reconciler` and the reload try again
   later, and a stop leaves the rejects and the holds as `SIGKILL` does below.
@@ -2930,6 +2976,11 @@ These commands show the routes. [Command line](cli.md) lists their flags.
   `DNS server 203.0.113.53 on eth0 lies beyond the LAN`. In mode 3 it names the
   path, its state and its counts, as [the command line](cli.md#reading-state)
   gives.
+- The exit this node takes, the ones it can choose and the defaults the mesh
+  offers are in `ranet3 exit list`, as
+  [reading a node](control-socket.md#questions) gives. The `Exit` row of
+  `ranet3 status` has one state and four fixed counts, and `ranet3 debug exit`
+  adds the reconciler's last report on the change.
 - `ranet3 debug netmon` lists each family's links outside the mesh with their
   networks and point-to-point far ends. On Linux exit mode derives its rules
   from them.
@@ -2977,23 +3028,25 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel no longer leaves a family out of the exit mode`                                                                                         | info  | the tun holds one again, `cap.exit` was removed or the reconciler withdrew                                                                                                                                                                                                                                      |
 | `kernel is withdrawing the steered defaults`                                                                                                    | warn  | in mode 3, a pass found a segment of the path unresolved, with `segment` and `verdict`, once until that changes                                                                                                                                                                                                 |
 | `kernel resolved every segment of the selected exit path`                                                                                       | info  | in mode 3, a pass found every segment resolved, with `installed`, the families whose steered default, or on macOS its zero-free cover, it left in the table, once until that changes                                                                                                                            |
-| `the tun waits for the reconciler to apply the exit asked for`                                                                                  | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason                                                                                                                                          |
+| `the tun waits for the reconciler to apply the exit asked for`                                                                                  | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason. A larger MTU that alone still waits gives no such line                                                                                  |
 | `the tun does not follow the exit asked for yet`                                                                                                | warn  | a change to a file without `cap.exit` waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                          |
-| `the tun follows the requested exit at mtu <bytes>`                                                                                             | info  | the tun took the requested exit or a larger MTU, which waited for the pass that put the change in on a node whose reconciler runs                                                                                                                                                                               |
+| `the tun follows the requested exit at mtu <bytes>`                                                                                             | info  | the tun took the requested exit or a larger MTU, which waited for the pass that put the change in on a node whose reconciler runs. A node that had no `cap.exit` and gets none logs it only for a larger MTU                                                                                                    |
+| `the tun keeps its smaller mtu, retrying at the next pass`                                                                                      | warn  | the device refused the larger MTU the exit in force allows, with the tun's `mtu`, the larger one as `waiting` and `err`, once for each answer of the device                                                                                                                                                     |
+| `control: the exit choice is <outcome>`                                                                                                         | info  | `ranet3 exit use` or `ranet3 exit clear` saved a choice or ended the saved one, with the choice as `exit`. At `warn`, with `err`, where that may not survive a crash                                                                                                                                            |
 | `exit choice held`                                                                                                                              | warn  | at each start and each reload under [a choice that is held](#a-choice-that-is-held), with the `reason`                                                                                                                                                                                                          |
 | `cannot read exit choice`                                                                                                                       | error | at a start, the file `exit` could not be read or holds no choice, with `err`                                                                                                                                                                                                                                    |
 | `cannot end exit choice`                                                                                                                        | error | at a start without `cap.exit`, the file `exit` could not be removed, or the removal may not survive a crash, with `err`                                                                                                                                                                                         |
 | `kernel's kill switch holds the host's traffic that no route of the mesh takes`                                                                 | info  | the switch came to [hold](#the-kill-switchs-state), or holds again once it reads back, with `where`, the chains or the rejects on `lo0`, and `note`                                                                                                                                                             |
 | `kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun`                                                    | info  | the switch came to [pass](#the-kill-switchs-state), with `where` and `note`                                                                                                                                                                                                                                     |
-| `kernel keeps the cap.table in force until the kill switch of the changed one stands`                                                           | warn  | on macOS, a change into the kill switch is [held back](#the-kill-switch-on-macos), with the reason as `err`, at each try. Where rejects are already in, the line goes on `, and the rejects already written for it refuse the host's unbound traffic`                                                           |
-| `kernel's kill switch is no longer asked for`                                                                                                   | info  | a reload or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                                         |
+| `kernel keeps the cap.table in force until the kill switch of the changed one stands`                                                           | warn  | on macOS, a reload or an `exit use` into the kill switch is [held back](#the-kill-switch-on-macos), with the reason as `err`, at each try. Where rejects are already in, the line goes on `, and the rejects already written for it refuse the host's unbound traffic`                                          |
+| `kernel's kill switch is no longer asked for`                                                                                                   | info  | a reload, `ranet3 exit clear` or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                    |
 | `kernel is leaving its kill switch after the mesh failed`                                                                                       | warn  | where the kill switch is asked for, the stop of a failed tun or an unread request left the one it found, with `where` and the last pass's `state`, empty before one                                                                                                                                             |
 | `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                        | warn  | where the kill switch is asked for, the stop of a failed tun or an unread request found none, with `where` and the last pass's `state`, empty before one                                                                                                                                                        |
 | `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                        | warn  | where the kill switch is asked for, the stop of a failed tun or an unread request could not list it and deleted none, with `where`, `state` and `err`                                                                                                                                                           |
 | `kernel's kill switch does not read back as written`                                                                                            | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                  | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
-| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`    | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
-| `kernel's first pass has not ended within the wait`                                                                                             | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
+| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`    | warn  | a start, a reload or a [change of exit](#how-a-change-goes-in) asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`    |
+| `kernel's first pass has not ended within the wait`                                                                                             | warn  | where the kill switch is asked for or with a sourced key, the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                         |
 | `kernel could not put back the cap.table before a refused reload`                                                                               | warn  | [restoration](#sourced-routing-on-linux) failed or could not be verified, with the answer as `err`                                                                                                                                                                                                              |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                              | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |
 | `nf_tables notification read failed, reconnecting`                                                                                              | warn  | a read of the switch's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, every pass reading the switch until it has, and its rejoin wakes a pass                                                                                                                  |

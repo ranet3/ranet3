@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -91,6 +91,7 @@ is this program's own. Go commands run from `pkgs/ranet3`.
 | `internal/egress/kernel`     | the kernel exit, which translates the source of what exit nodes and subnet routers carry with nftables, and the antispoof filter                                                                              |
 | `internal/egress/userspace`  | the userspace exit macOS carries, ending each TCP connection in gVisor's stack and relaying UDP and echo through the host's sockets, with its raw sockets in `raw`                                            |
 | `internal/events`            | the event recorder behind `debug events`                                                                                                                                                                      |
+| `internal/exitchoice`        | the choice of exit: what `ranet3 exit use` can ask for, the paths and `default` of `cap.exit` it is held against, and the file `exit` it is saved in                                                          |
 | `internal/goldentest`        | holds a test's output to its golden file, which `-update` rewrites, imported by test files alone                                                                                                              |
 | `internal/kernel`            | the route reconciler, the host network watch, and on macOS the selection that names each underlay datagram's interface                                                                                        |
 | `internal/kubetest`          | the rules, routes and nat chain Cilium and kube-proxy write on a Kubernetes node, which the root tests put beside the daemon's own, imported by test files alone                                              |
@@ -103,7 +104,7 @@ is this program's own. Go commands run from `pkgs/ranet3`.
 | `internal/packet`            | checks and edits the IP packets the dataplane forwards: the IP envelope, an IPv4 header's checks, TTL and options, ECN fields, fragments of either family, ICMPv4 errors and the addresses no router forwards |
 | `internal/pbt`               | the settings every property test runs under                                                                                                                                                                   |
 | `internal/pf`                | writes and reads back, through `pfctl`, the antispoof filter's rules and table in a pf anchor on macOS, and holds the reference that keeps pf on                                                              |
-| `internal/statefile`         | the file lock and the whole-file write of the daemon's state files: the record of the pf reference, the control socket's lock, the down flag and the Babel state                                              |
+| `internal/statefile`         | the file lock and the whole-file write of the daemon's state files: the record of the pf reference, the control socket's lock, the down flag, the exit choice and the Babel state                             |
 | `internal/underlay`          | the one way each platform keeps a socket out of the mesh, and the endpoint resolver beside the `Prepare` transport and userspace exit take from their caller                                                  |
 | `internal/version`           | the build's version and revision                                                                                                                                                                              |
 

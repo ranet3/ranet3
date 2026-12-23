@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-22
+updated: 2026-12-23
 order: 30
 ---
 
@@ -40,12 +40,13 @@ the recorded events and then with each later event as the node records it. No
 answer of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 15 debug paths:
+The daemon serves 16 debug paths:
 
 | Path                  | Commands                     |
 | --------------------- | ---------------------------- |
 | `/v0/debug/egress`    | `debug egress`               |
 | `/v0/debug/events`    | `debug events`, `debug wait` |
+| `/v0/debug/exit`      | `debug exit`                 |
 | `/v0/debug/discovery` | `debug discovery`            |
 | `/v0/debug/netmon`    | `debug netmon`               |
 | `/v0/debug/pmtu`      | `debug pmtu`                 |
@@ -347,6 +348,14 @@ The duration flags take the
   A setting it cannot read is shown unread. macOS looks up this host's own
   packets only, with no policy rules and without the source, which its lookup
   does not take, so its `ENETUNREACH` is no route alone.
+- `debug exit` is the exit this node chose: the lines `ranet3 exit list` opens
+  with, the exit asked for and the one the tun steers to, the number of the
+  change that asked for it and of the last one a pass applied, whether the tun
+  still has to follow the exit, the MTU it runs and the larger one that waits,
+  which leaves the exit followed, the reconciler's last report on the change
+  with the error of each step, whether one leaves the change itself in doubt,
+  and whether a default route and the rule to it lead the host's traffic of each
+  family into the tun, and each path of `cap.exit.paths`.
 - `debug egress` is the exit: on Linux its status line as `ranet3 status` gives
   it, a `Labels` row reading `none` and the cause where the kernel refused the
   exit's connection label, which holds until the daemon restarts, as
@@ -727,7 +736,7 @@ connections to the reads.
 | `kernel.exit`                             | under `cap.exit`, the tun came to hold no overlay address of a family, or the state ended                                                                                                                                                                                                                                                                                                                                                                         |
 | `kernel.fallback`                         | the kill switch, on macOS its rejects, began holding, passing or not holding, or ended                                                                                                                                                                                                                                                                                                                                                                            |
 | `kernel.path`                             | in mode 3, the path went up or down, or the steered defaults installed changed                                                                                                                                                                                                                                                                                                                                                                                    |
-| `exit.forwarding`                         | under `cap.exit` on macOS, the start or a reload read the host forwarding a family                                                                                                                                                                                                                                                                                                                                                                                |
+| `exit.forwarding`                         | under `cap.exit` on macOS, the start, a reload or `exit use` read the host forwarding a family                                                                                                                                                                                                                                                                                                                                                                    |
 | `exit.published`                          | the tun took the exit or the MTU that [waited for the reconciler](../reloading.md#capsegment-and-linkmtu), or its device refused that MTU                                                                                                                                                                                                                                                                                                                         |
 | `egress.pass`                             | an exit's pass that moved its prefixes, and on Linux also one that rewrote its rules or failed, and a stop whose write of the stopped rules the host took or that failed, at the translator's first turn after `ranet3 down` wakes it, at the first turn of a node that starts down, at a later turn while down or at a shutdown that leaves them                                                                                                                 |
 | `egress.ready`                            | the exit's readiness, its SIDs or its skipped lookups moved, or the exit's first pass judged them                                                                                                                                                                                                                                                                                                                                                                 |
@@ -815,7 +824,7 @@ Each kind carries these attributes:
 | `node.down`                                   | `cause`, `since`, `closed`                                                                                                                                                                                                                                                                                    |
 | `node.up`                                     | `cause`                                                                                                                                                                                                                                                                                                       |
 | `responder.changed`                           | `listen`, `closed`                                                                                                                                                                                                                                                                                            |
-| `control.verb`                                | `verb`, `all` or `subsystem` for a verb that takes one, `peer` where named, `uid` and `pid` where the caller is known, `err` on failure or for a session missed                                                                                                                                               |
+| `control.verb`                                | `verb`, `all` or `subsystem` for a verb that takes one, `exit` for `exit use` and `exit clear`, with `state` and `record` as [their answer](../control-socket.md#changing-the-exit) gives them, `peer` where named, `uid` and `pid` where the caller is known, `err` on failure or for a session missed       |
 | `control.trace.started`                       | `filter`, `rate`, `payload`, `uid`, `pid`                                                                                                                                                                                                                                                                     |
 | `control.trace.ended`                         | `reason`, `recorded`, `refused_rate`, `refused_queue`                                                                                                                                                                                                                                                         |
 | `dial.attempt`                                | `remote`                                                                                                                                                                                                                                                                                                      |
@@ -1188,9 +1197,10 @@ woken.
 A `daemon.reload` names the configuration file in `path`. A socket request
 without a configured path records none. Neither does a reload refused because
 the node is stopping or another reload is outstanding. A refusal for lack of
-time to start records `path` and `err`. See [Reloading](../reloading.md) for
-what the daemon can apply and
-[A pending reload](../reloading.md#a-pending-reload) for the request checks.
+time to start, or because a `down`, a `disable reconciler` or the daemon's stop
+came first, records `path` and `err`. See [Reloading](../reloading.md) for what
+the daemon can apply and [A pending reload](../reloading.md#a-pending-reload)
+for the request checks.
 
 For a pending reload the node sets the status first, then emits the deferred
 `daemon.reload` before releasing the lock. The initial event names the file in

@@ -470,7 +470,8 @@ out, including own-prefix sources on links outside `forward`, and gives the
 chains' lifetime.
 [The kill switch on macOS](routing.md#the-kill-switch-on-macos) gives the Mac's
 reject routes. An exit installs no default for its own traffic and refuses
-`cap.exit`, so no exit's egress meets the switch's chains.
+`cap.exit`, and `ranet3 exit use` with it, so no exit's egress meets the
+switch's chains.
 
 Application DNS is not yet kept on the exit, on Linux or macOS, as
 [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) gives.
@@ -1198,11 +1199,12 @@ exit by its segment list rather than by the default route Babel selects.
 its `allow` list. This page covers what the exit does with the inner packet.
 
 A leaf names this exit as a path of its `cap.exit.paths`: the SIDs of any
-waypoints and then this exit's egress segment. It takes the path as its
-`default`, as [choosing the exit](routing.md#choosing-the-exit) describes. For a
-leaf to use the exit, the exit writes the segment with `deliver = "egress"` and
-an `allow` that holds the leaf's outer source and every inner source it sends,
-and originates the SID's `/128` while it is ready, as below. A LAN reaches the
+waypoints and then this exit's egress segment. It takes the path with
+`ranet3 exit use` or as its `default`, as
+[choosing the exit](routing.md#choosing-the-exit) describes. For a leaf to use
+the exit, the exit writes the segment with `deliver = "egress"` and an `allow`
+that holds the leaf's outer source and every inner source it sends, and
+originates the SID's `/128` while it is ready, as below. A LAN reaches the
 internet through the exit by a subnet router that announces the LAN and names
 its link in `forward`, and the exit's `allow` lists the LAN beside the router's
 overlay address, as

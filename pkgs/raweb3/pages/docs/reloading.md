@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-22
+updated: 2026-12-23
 order: 70
 ---
 
@@ -30,7 +30,9 @@ requests differ during startup.
 If the reload returns an error to the `SIGHUP` handler, the daemon logs
 `reload failed` at `warn` with the reason in `err`. This includes a refusal for
 lack of time to start, a refusal because another reload is outstanding and a
-refusal returned with the reload already `restoring`. If the wait for the
+refusal returned with the reload already `restoring`. A reload that went in, but
+left behind the [saved exit choice](routing.md#choosing-the-exit) it was to
+remove, logs `reload applied with an error` instead. If the wait for the
 proposed table expires and leaves the [reload pending](#a-pending-reload), the
 handler gets no error. A pending reload skips that warning even if the reload
 later fails.
@@ -154,8 +156,9 @@ need a state directory. The node makes the following checks under the lock.
   `pending` or `restoring`, then for time left, then for a `down`, a
   `disable reconciler` or the daemon's stop that waits for the lock. The last
   check refuses the reload with
-  `a down, a disable of the reconciler or the daemon's stop came first` and
-  records no `daemon.reload`.
+  `config: the reload of <path> was not started: a down, a disable of the reconciler or the daemon's stop came first`.
+  The last 2 checks record the refusal as a `daemon.reload`, and the first 2
+  record none.
 - For `up` it checks for shutdown first. If the node is already up, the command
   then succeeds. A node that is down checks for an outstanding reload and then
   for time left, even if the reconciler is disabled.
@@ -254,7 +257,10 @@ is then.
 When a reload that outlasted either wait ends, the daemon logs
 `reload of <path> that outlasted its wait for the reconciler is applied` at
 `info` or `reload that outlasted its wait for the reconciler is refused` at
-`warn` with `path` and `err`. See
+`warn` with `path` and `err`. Where the reload went in and left behind the
+[saved exit choice](routing.md#choosing-the-exit) it was to remove, the line is
+`reload that outlasted its wait for the reconciler is applied with an error`, at
+`warn` with the same two. See
 [the control socket](control-socket.md#acting-on-a-running-node) for the reply,
 the `Reload` row of `ranet3 status` and the JSON. See also [events](#events).
 
@@ -878,6 +884,11 @@ startup, the advertised ones and both beside an egress segment. A new block
 applied here would leave the host holding rules from a configuration nothing is
 running.
 
+A reload that writes `cap.exit` again is refused while the
+[saved choice](routing.md#choosing-the-exit) that ended with the block cannot be
+removed, or its removal may not survive a crash. Each such reload tries the
+removal first, and the refusal gives its error.
+
 `overlay` appearing or going is refused, and a changed `overlay` list and
 `cap.antispoof` reload in place, as [the antispoof filter](antispoof.md#reloads)
 gives. The reload also hands the new overlay to the
@@ -988,6 +999,13 @@ reconciler did not take the previous table back, the tun refuses until a later
 reload has applied its own. A refused table can also
 [take the place](routing.md#how-a-change-goes-in) of an earlier change that no
 pass had put in.
+
+A refused reload that keeps the exit leaves the tun as it is, also while the
+return of the previous table is outstanding. Where the refused table
+`could not be restored`, or a step of the way back fails, the tun refuses a
+default from then on, on a node without `cap.exit` too. That ends as after a
+refused change of the exit: with a pass that applies the previous table again
+and finds nothing of the refused one left, or with a later reload.
 
 Where the reconciler refuses the [second table](#a-pending-reload) of a reload,
 the stage is `retable`. The daemon first puts back the tun MTU and the steering

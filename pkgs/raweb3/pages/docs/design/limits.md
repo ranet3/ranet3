@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-23
 order: 10
 ---
 
@@ -514,6 +514,12 @@ such as Tailscale's at 5270 while it uses an exit node, takes the host's traffic
 first, as [sharing a host](../coexistence.md#exit-mode-beside-other-programs)
 measures.
 
+Another program's default route in the mesh's table is unknown to
+`ranet3 status` and `ranet3 exit list`, since the reconciler lists its own
+routes alone. Under `fallback = "uplink"` such a route into the tun takes the
+host's traffic of its family while the exit carries nothing, and the tun refuses
+it, yet both name the uplink.
+
 On macOS exit mode is the routes of
 [the zero-free cover](../routing.md#the-zero-free-cover-on-macos). Under
 `fallback = "uplink"`, wherever the mesh's table holds no default, the host's
@@ -546,13 +552,13 @@ the cover into the utun as the host's own does, and the tun read drops it, since
 its source is not this node's, so a host the Mac forwards for loses what it
 sends toward an exit. This build has no rule that picks a forwarded packet's
 route by the link it arrived on, and
-[refuses `forward`](../platforms.md#gaps-on-macos). At the start and at each
-reload, where `net.inet.ip.forwarding` or `net.inet6.ip6.forwarding` reads 1
-under `cap.exit`, the daemon warns
+[refuses `forward`](../platforms.md#gaps-on-macos). At the start, at each reload
+and at each `ranet3 exit use`, where `net.inet.ip.forwarding` or
+`net.inet6.ip6.forwarding` reads 1 under `cap.exit`, the daemon warns
 `config: this node forwards IPv4 under cap.exit, and on macOS a forwarded packet toward an exit in a family the mode covers follows the mode into the tun, which drops a source this node does not own`,
 naming each family it forwards, and records an `exit.forwarding` event for each,
 as [debugging](../development/debug.md#events) lists. Forwarding switched on
-later is read at the next reload.
+later is read at the next of these.
 
 [The kill switch on Linux](../routing.md#the-kill-switch-on-linux),
 `fallback = "none"`, whose section lists the lines that let that traffic leave
