@@ -6,14 +6,14 @@ workflows:
     '.github/workflows/benchmark.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'stepbrobd/atelier@2026.1221.0'
+        - 'stepbrobd/atelier@2026.1223.0'
     '.github/workflows/bump.yaml':
         - 'actions/checkout@v7.0.1'
         - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/ci.yaml': []
     '.github/workflows/comment.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'stepbrobd/atelier@2026.1221.0'
+        - 'stepbrobd/atelier@2026.1223.0'
     '.github/workflows/fuzz.yaml':
         - 'actions/checkout@v7.0.1'
         - 'nixos/nix-installer-action@v1.1.1'
@@ -75,9 +75,9 @@ dependencies:
         commit: 'sha1-42756f7452b9439d0365b7e087b2c364f54209c6'
         owner_id: 1439172
         repo_id: 757239631
-    'stepbrobd/atelier@2026.1221.0':
-        ref: '2026.1221.0'
-        commit: 'sha1-c422861025fe46291cf609915affc1d969c937a5'
+    'stepbrobd/atelier@2026.1223.0':
+        ref: '2026.1223.0'
+        commit: 'sha1-7aff4e8555c581b37fe79c804c9df3347c608a8d'
         owner_id: 81826728
         repo_id: 1253750210
         uses:

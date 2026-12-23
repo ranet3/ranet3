@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -14,7 +14,8 @@ with the Nix that builds and deploys them beside it.
 ```text
 flake.nix               the flake, loaded by directory through autopilot
 flake.lock              the pinned flake inputs
-atelier.toml            the systems and outputs CI builds, and the ones it skips
+atelier.toml            the systems and outputs CI builds, the ones it skips, and
+                        how its jobs make space for /nix
 license.txt             which license covers what
 REUSE.toml              the licenses of flake.lock and the test keys, which carry no comment
 readme.md               the front page of the repository
