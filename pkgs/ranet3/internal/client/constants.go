@@ -90,6 +90,13 @@ const (
 	trustConflictName = "trust.conflict"
 )
 
+// how the last write or removal of the saved exit choice ended where a crash can undo it
+const (
+	notRemoved        = "not removed"
+	durabilityUnknown = "removed, durability unknown"
+	savedUnknown      = "saved, durability unknown"
+)
+
 // signerNotListed is the status of a held snapshot whose signer neither auth.authority nor the compromised keys name, which
 // only the store vouches for, since the store verifies its snapshot under the signer it records
 const signerNotListed = "signer not listed"

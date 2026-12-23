@@ -1135,8 +1135,8 @@ func TestReloadStopsTheNodeOnAFilterRequestItsHostDidNotReadBack(t *testing.T) {
 
 // a node that stopped itself on a request its host did not read back refuses each command that would start it, though the
 // daemon's own stop has yet to begin: a reload over the socket or by signal, whether or not the filter holds what its file asks
-// for, an up of a node that is down and a start of the reconciler. None asks the filter, hands over a table or enables the
-// reconciler, and the state on disk stays. down goes on
+// for, an up of a node that is down, a start of the reconciler and a change of its exit. None asks the filter, hands over a
+// table or enables the reconciler, and the state on disk stays. down goes on
 func TestNodeStoppedOnAnUnreadFilterRequestRefusesWhatWouldStartIt(t *testing.T) {
 	ctx := context.Background()
 	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
@@ -1165,6 +1165,11 @@ func TestNodeStoppedOnAnUnreadFilterRequestRefusesWhatWouldStartIt(t *testing.T)
 					return err
 				},
 			},
+			"exit use": {ask: func(c *Client, _ string) error {
+				_, err := c.UseExit(ctx, &control.ExitChoice{Kind: control.ExitKindAuto})
+				return err
+			}},
+			"exit clear": {ask: func(c *Client, _ string) error { _, err := c.ClearExit(ctx); return err }},
 		} {
 			t.Run(moved+", "+verb, func(t *testing.T) {
 				c, path, _, filter := stepNode(t, &kernel.Table{}, before)

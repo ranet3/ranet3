@@ -224,11 +224,13 @@ func (c *Client) growTUN(mtu int, steering *srv6.SteerTable) error {
 }
 
 // followExit finishes each publication a reload left waiting for the
-// reconciler, and notes when nothing of an exit is left, until ctx ends.
+// reconciler, ends the choice a start without cap.exit found, and notes when
+// nothing of an exit is left, until ctx ends.
 func (c *Client) followExit(ctx context.Context) {
 	for {
 		c.reloadMu.Lock()
 		read := c.readExit()
+		c.endChoice(read)
 		var drained <-chan struct{}
 		var late <-chan time.Time
 		// A pending reload planned its own move from the committed MTU.
@@ -237,7 +239,7 @@ func (c *Client) followExit(ctx context.Context) {
 			drained, late = c.drain.signals()
 		}
 		// The log tells of a request without cap.exit until that is settled, and a refused reload ends what the one before it was settled for.
-		if (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone() {
+		if (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone() && !c.owesChoiceEnd() {
 			// Only a new request can owe from here, and a stop that finds the lock taken hurries the sessions.
 			read.changed = nil
 		}

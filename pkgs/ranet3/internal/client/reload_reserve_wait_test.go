@@ -125,9 +125,9 @@ func TestReloadReserveWaitDeadline(t *testing.T) {
 		reloadReserveWaitCheck(t, call, 2, false)
 		select {
 		case err := <-call.returned:
-			want := fmt.Sprintf("config: the reload of %s was not started: %s", reloadReserveWaitPath, errAskedLate)
-			if errors.Unwrap(err) != errAskedLate || err.Error() != want {
-				t.Errorf("the expired reload returned %v, want %q wrapping errAskedLate", err, want)
+			want := fmt.Sprintf("config: the reload of %s was not started: %s", reloadReserveWaitPath, errClearLate)
+			if errors.Unwrap(err) != errClearLate || err.Error() != want {
+				t.Errorf("the expired reload returned %v, want %q wrapping errClearLate", err, want)
 			}
 			if !unlocked || len(call.events) != 1 {
 				t.Errorf("got %d reload events, reloadMu free at emission %t, want one event outside the lock", len(call.events), unlocked)

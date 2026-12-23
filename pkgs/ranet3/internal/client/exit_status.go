@@ -31,6 +31,8 @@ type exitView struct {
 	mtu  int
 	// steersFor is the state of the exit the tun steers to while it refuses no default
 	steersFor string
+	// goesOn is the name of the exit that goes on under a request for direct egress, and else empty
+	goesOn string
 	// exitLeft is the client's own, and not set on a node without cap.table, whose stop withdraws nothing
 	exitLeft bool
 	// superseded closes once a later view stands in place of this one
@@ -41,6 +43,9 @@ type exitView struct {
 func (c *Client) noteExit() {
 	view := &exitView{cfg: c.config(), requested: c.requested, record: c.record, owed: c.steeringPending && !c.owesGrowth(), mtu: c.tunBudget,
 		steersFor: cmp.Or(c.carries, c.requested.resolution.State), exitLeft: c.exitLeft && c.requested.table != nil, superseded: make(chan struct{})}
+	if c.carries != "" {
+		view.goesOn = c.carriedAs
+	}
 	if old := c.exitNow.Swap(view); old != nil {
 		close(old.superseded)
 	}
@@ -181,7 +186,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	steered := seen.steered()
 	out.Switch = string(report.Switch)
 	unread := report.Leads.Any(kernel.ExitLeadUnread)
-	out.Applied = appliedChoice(steering, file, view.steersFor == control.ExitKindAuto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
+	out.Applied = appliedChoice(steering, file, view.goesOn, view.steersFor == control.ExitKindAuto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
 	if named := out.Requested.Kind == control.ExitKindPath || out.Requested.Kind == control.ExitKindList; steered && named && out.Held == "" {
 		out.Applied = out.Requested
 	}
@@ -269,11 +274,12 @@ func requestedChoice(resolution exitchoice.Resolution, saved *exitchoice.Choice)
 // appliedChoice names what steering does with a packet no entry selects. The
 // segments of a path that the file has changed since are a list. A tun that
 // follows the mesh is auto only where the host's traffic is meant to reach it.
-func appliedChoice(steering *srv6.SteerTable, file *exitchoice.File, reached bool) control.ExitChoice {
+// Of the paths with the same segments, goesOn is named ahead of the others.
+func appliedChoice(steering *srv6.SteerTable, file *exitchoice.File, goesOn string, reached bool) control.ExitChoice {
 	path := steering.Default()
 	switch {
 	case path != nil && file != nil:
-		for _, name := range slices.Sorted(maps.Keys(file.Paths)) {
+		for _, name := range slices.Insert(slices.Sorted(maps.Keys(file.Paths)), 0, goesOn) {
 			if sids := addresses(file.Paths[name]); slices.Equal(sids, path.Path) {
 				return control.ExitChoice{Kind: control.ExitKindPath, Name: name, SIDs: sids}
 			}
@@ -313,8 +319,11 @@ func (c *Client) waitsFor(seen exitReading) *control.ExitPending {
 		case !report.InPlace(change, switched):
 			return &control.ExitPending{Step: "kill switch", Error: cmp.Or(report.SwitchError, string(report.Switch))}
 		}
-		// Only a reload moves the tun off an exit that is in.
-		return &control.ExitPending{Step: "reload"}
+		// Only a reload or a command moves the tun off an exit that is in, and a pending reload alone is told apart.
+		if reloading {
+			return &control.ExitPending{Step: "reload"}
+		}
+		return &control.ExitPending{Step: "reload or command"}
 	}
 	cause := exitCause(exitRead{change: change, report: report}, switched)
 	if unstood, ok := strings.CutPrefix(cause, switchUnstood); ok {
@@ -327,8 +336,8 @@ func (c *Client) waitsFor(seen exitReading) *control.ExitPending {
 	case cause == "" && waits != nil && waits.change == change && strings.HasPrefix(waits.cause, tableLost):
 		pending.Step, pending.Error = "next reload", waits.cause
 	case cause == "" && !report.Outdated && report.Change > change:
-		// The pass of a reload is over, and the reload still waits for the filter or the sessions it ends.
-		pending.Step = "reload"
+		// The pass is over, and what handed its table over is not, as a reload that still waits for the filter or the sessions it ends.
+		pending.Step = "reload or command"
 	case cause == "":
 	case report.Blocked == change:
 		pending.Step = "table"

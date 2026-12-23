@@ -32,7 +32,6 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	kernelexit "ranet3.com/pkgs/ranet3/internal/egress/kernel"
 	"ranet3.com/pkgs/ranet3/internal/events"
-	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
@@ -196,6 +195,9 @@ type Client struct {
 	carries   string
 	noted     uint64
 	refollows bool
+	// carriedAs is the name of the exit carries gives the state of, since the file can give its segments a second name. It counts only
+	// where carries is not empty. reloadMu guards it.
+	carriedAs string
 	// led says that the kernel can have sent the host's default into the tun since that last followed the mesh, by a table handed over or by
 	// what an earlier process left (ledBefore). drain is the tun's drain requested waits for once it is settled, nil where none is under
 	// way. reloadMu guards both.
@@ -400,8 +402,8 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	c.setInitialTrust(cfg, dir, result)
 	warnKeyless(cfg, result.Index)
 	emitTrustEvents(bus, result)
+	// the start can still be refused, so a saved choice that has to go stays until endChoice
 	c.record = record
-	c.record.finishStart(requested, exitchoice.End)
 	c.noteExit()
 	return c, nil
 }

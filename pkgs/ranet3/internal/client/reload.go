@@ -89,7 +89,7 @@ func (c *Client) ReloadFrom(path string) error {
 func (c *Client) reloadFrom(path string, origin TrustOrigin, asked time.Time) (err error) {
 	release, err := c.admitTable(context.Background(), asked.Add(control.PassWait), "reload", "reload again", errAskedLate)
 	if err != nil {
-		if err == errAskedLate || err == errYielded {
+		if err == errAskedLate || err == errClearLate || err == errYielded {
 			err = fmt.Errorf("config: the reload of %s was not started: %w", path, err)
 			run := reloadRun{path: path, asked: asked.UTC()}
 			run.emit(c.events, err)
@@ -323,9 +323,11 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	}
 	warnForwardedUnderExit(mode, hostForwarding, c.events)
 	warnCountedAdvertisements(cfg)
+	chosen := c.record.holds()
 	if _, err := c.record.afterFile(old, cfg, exitchoice.End); err != nil {
 		return fmt.Errorf("config: %w: %w", ErrChoiceEnd, err)
 	}
+	c.record.noteEnd(chosen)
 	return nil
 }
 
@@ -379,10 +381,12 @@ func (c *Client) resyncPeers(run *reloadRun) {
 func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
 	defer c.noteExit()
 	old, next := run.oldView.cfg, run.cfg
+	chosen := c.record.holds()
 	var err error
 	if c.tableApart && old.Cap.Table == nil {
 		err = errors.New("client: table divergence without a served cap.table")
 	} else if err = c.record.beforeBlock(old, next, exitchoice.End); err == nil {
+		c.record.noteEnd(chosen)
 		run.table, err = c.planReloadTable(old, next, selected, c.tableApart)
 	}
 	if err != nil {

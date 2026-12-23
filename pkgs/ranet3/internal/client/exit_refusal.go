@@ -96,6 +96,9 @@ func (c *Client) planMove(old, next *config.Config, selected exitSelection, from
 // and calls it ahead of the table's hand-over and of the device's move.
 func (c *Client) refuseAhead(run *reloadRun) {
 	run.handed, run.followed, run.carried = true, c.Mesh.Steering(), c.carries
+	if c.carries == "" {
+		c.carriedAs = c.requested.resolution.Name
+	}
 	c.settled, c.carries = false, run.tun.carries
 	c.led = c.led || run.table.selected.catches()
 	c.exitLeft = c.exitLeft || c.led

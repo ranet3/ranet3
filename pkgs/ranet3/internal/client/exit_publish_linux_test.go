@@ -52,6 +52,15 @@ func publishExitOf(selected, fallback string, names ...string) *exitchoice.File 
 // leaves the tun 1336 and 1320.
 func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	t.Helper()
+	p := publishStarted(t, exit)
+	p.settle(1, nil)
+	p.publish()
+	return p
+}
+
+// publishStarted is publishOf ahead of the first pass.
+func publishStarted(t *testing.T, exit *exitchoice.File) *publishCase {
+	t.Helper()
 	c, path, leaf, _ := exitLeafReload(t, func(old *config.Config) {
 		exitLeafStart(old)
 		old.Cap.Table.Addresses = []schema.Prefix{schema.MustPrefix("192.0.2.2/24"), schema.MustPrefix("3fff::2/20")}
@@ -80,8 +89,6 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	// A start refuses a default until a report settles it.
 	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
-	p.settle(1, nil)
-	p.publish()
 	return p
 }
 

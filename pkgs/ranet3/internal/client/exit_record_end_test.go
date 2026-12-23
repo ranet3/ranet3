@@ -182,8 +182,11 @@ func startRecordEndOff(t *testing.T, want exitRecord, end func(string) (bool, er
 		t.Errorf("record after finishStart = %+v, want %+v", record, want)
 	}
 	var lines []string
-	if outcome != "" {
+	switch {
+	case outcome != "":
 		lines = []string{fmt.Sprintf(`level=ERROR msg="cannot end exit choice" err=%q`, "exit choice "+outcome+": "+cause.Error())}
+	case removed:
+		lines = []string{`level=INFO msg="a start without cap.exit ended the saved exit choice"`}
 	}
 	if got := written.lines("level="); !slices.Equal(got, lines) {
 		t.Errorf("finishStart logs = %q, want %q", got, lines)
