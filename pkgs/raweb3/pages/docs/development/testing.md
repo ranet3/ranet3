@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-23
 order: 20
 ---
 
@@ -550,6 +550,20 @@ binary cache. The `aarch64-linux` runner has no KVM, so CI runs the VM tests on
 `x86_64-linux` alone. CI also builds every dev shell and the formatter on all 3
 systems, and every package on all 3 but `ranet3-benchmarks`, which builds for
 `x86_64-linux` alone. It never builds `legacyPackages.*.profile`.
+
+Pushes to one branch run in turn. The atelier workflow called in
+[`ci.yaml`](https://github.com/ranet3/ranet3/blob/master/.github/workflows/ci.yaml)
+sets that order, and CI adds none of its own. When another push follows, the run
+that still waits is canceled before a check starts.
+
+On a push CI skips a check whose result the binary cache holds. A green check
+may have fetched its result, or the run whose log it reads, as
+`start-bound-teardown` can. What shows that a check ran is therefore the output
+of the derivation that does the run, which the job's log prints behind that
+derivation's name, `vm-test-run-ranet3-netlink>` for the `netlink` check. On a
+pull request from a fork it is a run of the merge with the base, not of the pull
+request's head. A green job does not show that its result reached the binary
+cache, since a failed upload is only a warning.
 
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
