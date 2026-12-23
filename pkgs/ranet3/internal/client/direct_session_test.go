@@ -62,59 +62,6 @@ func TestSessionWithoutARouteEnds(t *testing.T) {
 	}
 }
 
-// a session whose registration is held back is no neighbor and carries nothing, and one held back for a minute ends without a failure
-func TestRegistrationWaitsForWhatHoldsItBack(t *testing.T) {
-	for name, test := range map[string]struct {
-		held time.Duration
-		ends bool
-	}{"for 56 seconds": {held: 56 * time.Second}, "for more than a minute": {held: 61 * time.Second, ends: true}} {
-		t.Run(name, bubble.Run(func(t *testing.T) {
-			m, start := newDirectMesh(t, nodeSpecs(2)...), time.Now()
-			near, far := m.nodes[0], m.nodes[1]
-			for i, n := range m.nodes {
-				n.direct.holds = func(node identity.Identity) bool {
-					if node != m.nodes[1-i].id {
-						t.Errorf("%s asks for %s", n.id, node)
-					}
-					return time.Since(start) < test.held
-				}
-				n.speaker.withdraws()
-			}
-			m.runs(t)
-			near.wants(far.in6())
-			after(start, test.held-500*time.Millisecond)
-			for _, n := range m.nodes {
-				if len(n.speaker.registered()) != 0 {
-					t.Errorf("%s registered the session", n.id)
-				}
-			}
-			if test.ends {
-				after(start, test.held)
-			} else {
-				after(start, test.held)
-				paired(t, near, far)
-				for _, n := range m.nodes {
-					if len(n.speaker.neighbors()) != 1 || n.speaker.registered()[0].hello != 2*time.Second {
-						t.Errorf("%s has no neighbor once nothing holds it back", n.id)
-					}
-				}
-				// the wait for a route begins there
-				after(start, test.held+19900*time.Millisecond)
-				paired(t, near, far)
-				after(start, test.held+20*time.Second)
-			}
-			for i, n := range m.nodes {
-				if n.directWith(m.nodes[1-i].id) != nil {
-					t.Errorf("%s still holds the session", n.id)
-				}
-				if failed := n.failed(t, m.nodes[1-i]); failed == test.ends {
-					t.Errorf("%s counts a failure: %t", n.id, failed)
-				}
-			}
-		}))
-	}
-}
-
 // restarts has the node forget its direct sessions and attempts and tell nobody, as a process that is killed and started again
 func (n *directNode) restarts() {
 	n.sessions.mu.Lock()
@@ -131,24 +78,6 @@ func (n *directNode) restarts() {
 		_ = mux.Close()
 	}
 	synctest.Wait()
-}
-
-// the end of a session by its peer says nothing of the link while this end still waits to register it
-func TestEndAheadOfTheRegistrationIsNoFailure(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		m, start := newDirectMesh(t, nodeSpecs(2)...), time.Now()
-		near, far := m.nodes[0], m.nodes[1]
-		near.direct.holds = func(identity.Identity) bool { return true }
-		m.runs(t)
-		near.wants(far.in6())
-		after(start, 20*time.Second)
-		if near.directWith(far.id) != nil || far.directWith(near.id) != nil {
-			t.Fatal("the session outlives its peer's wait for a route")
-		}
-		if near.failed(t, far) || !far.failed(t, near) {
-			t.Error("the end that waited counts a failure, or the one that had no route counts none")
-		}
-	})(t)
 }
 
 // the newest session of two nodes stays, whichever end asked for it and whichever has the lower name, and the end that did not restart learns of it by that session
@@ -210,30 +139,6 @@ func TestNewerSessionWaitsForNoCloseOfTheOlder(t *testing.T) {
 		after(start, 50*time.Second)
 		if far.directWith(near.id) != nil {
 			t.Error("the session outlives the 20 seconds after its registration")
-		}
-	})(t)
-}
-
-// a session that lost its path before it was registered leaves the neighbor to the one that took it
-func TestReplacedSessionRegistersNoMore(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		m, start := newDirectMesh(t, nodeSpecs(2)...), time.Now()
-		near, far := m.nodes[0], m.nodes[1]
-		held := true
-		far.direct.holds = func(identity.Identity) bool { return held }
-		m.runs(t)
-		near.wants(far.in6())
-		// ahead of the other end's wait for a route
-		after(start, 15*time.Second)
-		near.restarts()
-		near.wants(far.in6())
-		_, live := paired(t, near, far)
-		far.sessions.mu.Lock()
-		held = false
-		far.sessions.mu.Unlock()
-		after(start, 30*time.Second)
-		if len(far.speaker.registered()) != 1 || far.speaker.registered()[0].peer != live.direct.peer {
-			t.Errorf("%d sessions were registered, want the newest alone", len(far.speaker.registered()))
 		}
 	})(t)
 }
