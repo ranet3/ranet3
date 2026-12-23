@@ -58,15 +58,8 @@ func loadPrivateKey(path string) (DeviceSigner, error) {
 	case ed25519.PrivateKey:
 		return DeviceSigner{Algorithm: Ed25519, Key: key}, nil
 	case *mldsa.PrivateKey:
-		var algorithm DeviceAlgorithm
-		switch key.PublicKey().Parameters() {
-		case mldsa.MLDSA44():
-			algorithm = MLDSA44
-		case mldsa.MLDSA65():
-			algorithm = MLDSA65
-		case mldsa.MLDSA87():
-			algorithm = MLDSA87
-		default:
+		algorithm, ok := mldsaDevice(key.PublicKey().Parameters())
+		if !ok {
 			return DeviceSigner{}, errors.New("trust: unsupported ML-DSA parameter set")
 		}
 		canonical, err := x509.MarshalPKCS8PrivateKey(key)

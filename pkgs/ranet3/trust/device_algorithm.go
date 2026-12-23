@@ -43,6 +43,16 @@ func (a DeviceAlgorithm) Info() (DeviceAlgorithmInfo, error) {
 	}
 }
 
+// mldsaDevice finds the device algorithm of an ML-DSA parameter set
+func mldsaDevice(parameters mldsa.Parameters) (DeviceAlgorithm, bool) {
+	for algorithm := MLDSA44; algorithm <= MLDSA87; algorithm++ {
+		if info, err := algorithm.Info(); err == nil && info.Parameters == parameters {
+			return algorithm, true
+		}
+	}
+	return 0, false
+}
+
 func mustDeviceName(algorithm DeviceAlgorithm) string {
 	info, _ := algorithm.Info()
 	return info.Name

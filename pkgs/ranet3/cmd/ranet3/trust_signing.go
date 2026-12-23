@@ -612,8 +612,8 @@ func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, docume
 	if !bytes.Equal(key.DER, state.authorities[0].DER) {
 		return fmt.Errorf("%s: admin state exists with another signer", dir)
 	}
-	if create.keyType != "" && keyTypeName(key) != create.keyType {
-		return fmt.Errorf("%s: admin state exists with signer type %s", dir, keyTypeName(key))
+	if create.keyType != "" && key.Type() != create.keyType {
+		return fmt.Errorf("%s: admin state exists with signer type %s", dir, key.Type())
 	}
 	requested := []trust.AuthorityKey{key}
 	for _, text := range create.authorities {
@@ -631,25 +631,6 @@ func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, docume
 		return err
 	}
 	return initNotice(stdout, stderr, dir, backup, create.keyPath, key)
-}
-
-func keyTypeName(key trust.AuthorityKey) string {
-	switch key.Algorithm {
-	case -19:
-		return "ed25519"
-	case -9:
-		return "p256"
-	case -51:
-		return "p384"
-	case -48:
-		return "mldsa44"
-	case -49:
-		return "mldsa65"
-	case -50:
-		return "mldsa87"
-	default:
-		panic("unrecognized authority algorithm")
-	}
 }
 
 // initNotice prints the authority value for auth.authority on stdout and the

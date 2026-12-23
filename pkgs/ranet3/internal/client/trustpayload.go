@@ -293,20 +293,7 @@ func (r TrustResult) Debug(cfg *config.Config) *control.TrustDebug {
 		Family: status.Family, Floor: status.Floor,
 	}
 	if held != nil {
-		switch held.Verified.Key.Algorithm {
-		case -19:
-			debug.Algorithm = "Ed25519"
-		case -9:
-			debug.Algorithm = "ESP256"
-		case -51:
-			debug.Algorithm = "ESP384"
-		case -48:
-			debug.Algorithm = "ML-DSA-44"
-		case -49:
-			debug.Algorithm = "ML-DSA-65"
-		case -50:
-			debug.Algorithm = "ML-DSA-87"
-		}
+		debug.Algorithm = held.Verified.Key.Algorithm.String()
 		debug.Key = keyFingerprint(held.Verified.Key.DER)
 		debug.Document = &held.Verified.Payload.Document
 		if debug.Refused != nil {

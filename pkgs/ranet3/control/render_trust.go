@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
 
 func trustLine(t *TrustStatus) string {
@@ -96,26 +98,11 @@ func RenderTrustDebug(w io.Writer, d TrustDebug) {
 	if d.Height == nil {
 		rows = append(rows, []string{"Held", "no snapshot"})
 	} else {
-		algorithm := 0
-		switch d.Algorithm {
-		case "Ed25519":
-			algorithm = -19
-		case "ESP256":
-			algorithm = -9
-		case "ESP384":
-			algorithm = -51
-		case "ML-DSA-44":
-			algorithm = -48
-		case "ML-DSA-65":
-			algorithm = -49
-		case "ML-DSA-87":
-			algorithm = -50
-		}
 		rows = append(rows,
 			[]string{"Height", fmt.Sprint(*d.Height)},
 			[]string{"Previous", d.Previous},
 			[]string{"Digest", d.Digest},
-			[]string{"Algorithm", fmt.Sprintf("%s (%d)", d.Algorithm, algorithm)},
+			[]string{"Algorithm", fmt.Sprintf("%s (%d)", d.Algorithm, trustdoc.COSEAlgorithmNamed(d.Algorithm))},
 			[]string{"Key", d.Key},
 			[]string{"Read at", d.ReadAt})
 		if d.Floor != "" {
