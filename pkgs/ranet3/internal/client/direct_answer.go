@@ -74,7 +74,11 @@ func (d *direct) exchanges(ctx context.Context, from, to netip.Addr, end context
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	owner, _ := ownerOf(d.client.index(), from)
-	if set.shut || !d.owns(to) || !d.answers(from) || !d.limit.Take(owner, d.now()) {
+	if set.shut || !d.owns(to) || !d.answers(from) {
+		return nil
+	}
+	if !d.limit.Take(owner, d.now()) {
+		d.counted.limited++
 		return nil
 	}
 	a := &directAttempt{Attempt: &handoff.Attempt{Node: owner, Answer: handoff.Busy}, end: end, own: to, other: from}
@@ -113,6 +117,9 @@ func (d *direct) arrived(ctx context.Context, a *directAttempt, sess *ike.Sessio
 		}
 		attempt, a.end = context.WithCancel(context.WithoutCancel(ctx))
 		a.Attempt, d.attempts[taken] = taken, a
+		if taken.Answer == handoff.Addresses {
+			d.starts(a)
+		}
 	}
 	set.mu.Unlock()
 	if taken == nil {

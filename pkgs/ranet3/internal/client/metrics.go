@@ -88,7 +88,7 @@ func (c *Client) Metrics(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_handoff_holddowns_total Holds started on direct links.\n")
 	fmt.Fprint(w, "# TYPE ranet3_handoff_holddowns_total counter\n")
 	fmt.Fprintf(w, "ranet3_handoff_holddowns_total %d\n", stats.Handoff.Holddowns)
-	fmt.Fprint(w, "# HELP ranet3_handoff_signaled_total Local loss notices on direct links.\n")
+	fmt.Fprint(w, "# HELP ranet3_handoff_signaled_total Local loss notices on direct links, and notices of a session that a trust document or the configuration forbids.\n")
 	fmt.Fprint(w, "# TYPE ranet3_handoff_signaled_total counter\n")
 	for _, cause := range []string{"link_down", "address_removed", "session_forbidden"} {
 		fmt.Fprintf(w, "ranet3_handoff_signaled_total{cause=%q} %d\n", cause, stats.Handoff.Signaled[cause])
@@ -98,6 +98,7 @@ func (c *Client) Metrics(w io.Writer) {
 	for _, reason := range []string{"source_specific", "default", "exit", "outside", "covering", "third_party", "unbound", "limit"} {
 		fmt.Fprintf(w, "ranet3_handoff_routes_refused_total{reason=%q} %d\n", reason, stats.Handoff.RoutesRefused[reason])
 	}
+	c.sessions.direct.render(w)
 
 	fmt.Fprint(w, "# HELP ranet3_session_up Whether an IKE session is established for one path.\n")
 	fmt.Fprint(w, "# TYPE ranet3_session_up gauge\n")
