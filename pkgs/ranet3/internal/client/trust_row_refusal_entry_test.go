@@ -135,7 +135,7 @@ func TestTrustRefusedStartTellsOfItsConflictEvidence(t *testing.T) {
 	f.offer(t, conflict)
 	path := filepath.Join(f.dir, trustConflictName)
 	wantRefusedStart(t, f, conflict.refusal("start", f.dir))
-	wantRefusedStart(t, f, "trust: start refused: D5: conflict, evidence at this height already in "+path)
+	wantRefusedStart(t, f, "trust: start refused: D5: conflict, evidence already in "+path)
 
 	f = localTrustFixtureOf(t)
 	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
@@ -166,7 +166,7 @@ func TestTrustRefusedReloadTellsOfItsConflictEvidence(t *testing.T) {
 	setSignedServing(node, f.cfg, f.dir, first)
 	f.offer(t, conflict)
 	path := filepath.Join(f.dir, trustConflictName)
-	for _, want := range []string{conflict.refusal("reload", f.dir), "trust: reload refused: D5: conflict, evidence at this height already in " + path} {
+	for _, want := range []string{conflict.refusal("reload", f.dir), "trust: reload refused: D5: conflict, evidence already in " + path} {
 		if err := node.ReloadFrom(f.configPath); err == nil || err.Error() != want {
 			t.Fatalf("reload returned %v, want %q", err, want)
 		}

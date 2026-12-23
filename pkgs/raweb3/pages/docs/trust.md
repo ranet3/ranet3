@@ -614,8 +614,9 @@ For D5 (verified same-height conflict) or D6 (wrong-parent successor), the
 daemon attempts to keep both signed snapshots and their verifying keys in
 `trust.conflict` under its state directory. Other refusals, including D23, do
 not write conflict evidence. This is one bounded evidence pair in total, at most
-128 MiB plus 384 KiB and 16 bytes. A repeated refusal at the same offered height
-keeps the first pair. A refusal at a different height replaces it. The error of
+128 MiB plus 384 KiB and 16 bytes. A repeated refusal keeps the pair where both
+snapshots have the digest and the signer of those in it. Any other D5 or D6
+replaces it. Copy `trust.conflict` before another file is offered. The error of
 the refused start or reload says whether the pair was written, was there
 already, is not known durable or could not be kept, with the path. For a reload,
 the `trust.evidence` event reports the path and offered height, and
