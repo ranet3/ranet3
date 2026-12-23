@@ -58,6 +58,7 @@ func natOf(payloads []RawPayload, spiI, spiR uint64, local netip.AddrPort) NAT {
 }
 
 // NAT returns NATUnknown as soon as the hub counts a change
+// the IKE_SA_INIT hashes and an answer describe only the path before it (RFC 7296 section 2.23)
 func (s *Session) NAT() NAT {
 	s.seenMu.Lock()
 	defer s.seenMu.Unlock()
