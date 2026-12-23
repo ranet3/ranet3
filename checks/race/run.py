@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
-# run.py plan TABLE OUT: gives each run in TABLE the tests it takes, and fails unless every test a binary lists is in
-# exactly one run of one suite, and every package with root tests has a binary or a reason in TABLE.
+# run.py plan TABLE WORKFLOW OUT: gives each run in TABLE the tests it takes, and fails unless every test a binary lists
+# is in exactly one run of one suite, every package with root tests has a binary or a reason in TABLE, and WORKFLOW, which
+# is race.yaml, runs the suites of TABLE and no other.
 #
 # run.py run PLAN SUITE DIRECTORY [--count N] [--only PATTERN] [--shuffle]: as root, checks what the tests need of the
 # machine and fails where it is missing, then runs the suite N times. Each pass starts every binary anew, so nothing of
@@ -60,6 +61,9 @@ ENDS = ("pass", "fail", "skip")
 # what a file with a root test holds: an import of the helpers that run one, a look at this process's capabilities, or a
 # skip without root
 ROOTED = re.compile(r'"ranet3\.com/pkgs/ranet3/internal/(?:dnstest|egress/egresstest|kubetest|netnstest)"|\bCapEff\b|\bGete?uid\(\) != 0 \{\s*\w+\.Skip')
+# where race.yaml chooses its suites: the list of the night comes last, and only a list for a push may stand before the
+# suite picked by hand, since any other would run at night too
+CHOICE = re.compile(r"fromJSON\((?:github\.event_name == 'push' && '\[[^']*\]'\s+\|\|\s+)?inputs\.suite && [^|]*\|\| '(\[[^']*\])'\)")
 
 
 def listed(path, pattern="."):
@@ -86,7 +90,16 @@ def rooted(source):
     }
 
 
-def plan(table_path, out_path):
+def started(workflow):
+    """the suites race.yaml runs at night and those it offers by hand, each as the one list it should be"""
+    text = Path(workflow).read_text()
+    return {
+        "runs at night": [sorted(json.loads(names)) for names in CHOICE.findall(text)],
+        "offers by hand": [sorted(names.split(", ")) for names in re.findall(r"options: \[all, (.*)\]", text)],
+    }
+
+
+def plan(table_path, workflow, out_path):
     table = json.loads(Path(table_path).read_text())
     binaries, excepted = table["binaries"], table["excepted"]
     runs = [(suite, run) for suite, suite_runs in table["suites"].items() for run in suite_runs]
@@ -96,6 +109,8 @@ def plan(table_path, out_path):
     left = {package for source in table["sources"] for package in rooted(source) if f"{source}/{package}" not in built}
     errors += [f"{package} has root tests, and neither a binary nor a reason in excepted" for package in sorted(left - excepted.keys())]
     errors += [f"excepted holds {package}, which has a binary or no root test" for package in sorted(excepted.keys() - left)]
+    suites = sorted(table["suites"])
+    errors += [f"race.yaml {what} {lists}, and the suites are {suites}" for what, lists in started(workflow).items() if lists != [suites]]
     for binary, where in binaries.items():
         own = [run for _, run in runs if run["binary"] == binary]
         whole = listed(where["path"])
@@ -352,6 +367,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     planned = commands.add_parser("plan")
     planned.add_argument("table")
+    planned.add_argument("workflow")
     planned.add_argument("out")
     running = commands.add_parser("run")
     running.add_argument("plan")
@@ -362,7 +378,7 @@ def main():
     running.add_argument("--shuffle", action="store_true")
     arguments = parser.parse_args()
     if arguments.command == "plan":
-        plan(arguments.table, arguments.out)
+        plan(arguments.table, arguments.workflow, arguments.out)
     else:
         suite(arguments)
 

@@ -251,7 +251,7 @@ let
         passAsFile = [ "table" ];
       }
       ''
-        python3 ${./run.py} plan "$tablePath" "$out"
+        python3 ${./run.py} plan "$tablePath" ${../../.github/workflows/race.yaml} "$out"
       '';
 in
 testers.runNixOSTest {
