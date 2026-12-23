@@ -261,8 +261,9 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 			}
 			return asked.Load()
 		}
-		out.SetByteRekeyCallback(ask)
-		in.SetByteRekeyCallback(ask)
+		sent, received := byteMarks(child.ByteLimit)
+		out.SetByteRekeyCallback(sent, ask)
+		in.SetByteRekeyCallback(received, ask)
 		// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
 		// an inbound SA past its byte lifetime tells the session as an outbound one does, and the session closes the IKE SA once no rekey runs to replace the SA
 		in.SetByteSpentCallback(func() {
@@ -289,6 +290,15 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 	t.sas.Store(next)
 	t.replacing.Store(false)
 	return nil
+}
+
+// byteMarks draws the bytes past which an SA with a byte lifetime of limit asks for a rekey, as it sends and as it receives
+// an outbound SA and the inbound SA at its peer count the same packets, so with one limit at both ends the sender asks at least a twentieth of it before the receiver, which its request leaves with nothing to ask for
+// RFC 7296 section 2.8.1: "the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
+// the draw makes it unlikely that two ends that send at the same rate ask at once
+func byteMarks(limit uint64) (sent, received uint64) {
+	received = limit - limit/10
+	return received - limit/20 - rand.N(limit/20+1), received
 }
 
 // take moves outbound traffic to the replacement whose inbound SPI is spi, and changes nothing where none waits under it

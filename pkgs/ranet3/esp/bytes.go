@@ -22,7 +22,7 @@ func (o *OutboundSA) countBytes(n uint64) error {
 			return ErrByteLimit
 		}
 		if o.bytes.CompareAndSwap(used, used+n) {
-			if used+n >= o.byteLimit-o.byteLimit/10 {
+			if used+n >= o.byteMark {
 				o.askByteRekey()
 			}
 			return nil
