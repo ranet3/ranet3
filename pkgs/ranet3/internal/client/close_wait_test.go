@@ -282,8 +282,6 @@ const (
 	replacedDeleteEnd = 6 * time.Second
 	// canceledAuth is how long a dial canceled in its IKE_AUTH waits for the answer, ike's canceledAuthWait
 	canceledAuth = 2 * time.Second
-	// earlierStop is the time the service units gave a stop before they gave 30 seconds, which a way back to such a unit leaves
-	earlierStop = 15 * time.Second
 )
 
 // quietSession is a running session whose peer went quiet once its handshake was done, so no request it sends is answered
@@ -592,7 +590,7 @@ func TestWaitForYieldOutwaitsALateCaller(t *testing.T) {
 }
 
 // these cases cover at most one filter request per reload
-// the stop waits for the verb it finds under way, closes the sessions left and waits for a dial canceled in its IKE_AUTH, all inside earlierStop
+// the stop waits for the verb it finds under way, closes the sessions left and waits for a dial canceled in its IKE_AUTH, all inside unitStop
 // behind a verb it closes them at the grace alone, and with nobody before it, it waits for a next send the cap holds
 // each session has a liveness check its quiet peer leaves unanswered, the first's next send the latest the cap holds as the verb begins, and the second's check starts up to 14 seconds after the first's, so its next send falls at any point of the stop
 // the userspace exit's wait for its handshakes begins at the signal, beside all of it
@@ -602,7 +600,7 @@ func TestWaitForYieldOutwaitsALateCaller(t *testing.T) {
 // reconciler confirmed behind that down fits as well
 // what is left of a reload the reconciler confirmed begins once the stop has, and leaves the dialers to the stop, so it fits
 // behind a redial the stop finds under way too
-func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
+func TestStopAndTheVerbBeforeItEndInsideTheUnitsStopTime(t *testing.T) {
 	const (
 		ordinary     = deleteGrace + deleteWaitCap + canceledAuth
 		behindReload = borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth
@@ -685,8 +683,8 @@ func TestStopAndTheVerbBeforeItEndInsideTheEarlierStopTime(t *testing.T) {
 		}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.most >= earlierStop {
-				t.Fatalf("a stop behind %s takes up to %s, not under the %s of the earlier service units", test.name, test.most, earlierStop)
+			if test.most >= unitStop {
+				t.Fatalf("a stop behind %s takes up to %s, not under the %s of the service units", test.name, test.most, unitStop)
 			}
 			var longest time.Duration
 			for apart := time.Duration(0); apart <= fourthSend; apart += time.Second {
@@ -761,7 +759,7 @@ func stopBehind(t *testing.T, verb, waits func(*Client), dials, leaves, down boo
 		downWait = waitForYield(c)
 	}
 	stop := time.Now()
-	limit := time.NewTimer(earlierStop)
+	limit := time.NewTimer(unitStop)
 	defer limit.Stop()
 	begun := make(chan struct{})
 	c.MarkStopping()
@@ -776,7 +774,7 @@ func stopBehind(t *testing.T, verb, waits func(*Client), dials, leaves, down boo
 				t.Errorf("the down before BeginStop answered %v with the node down %t, want success with the node down", err, c.downSince.Load() != nil)
 			}
 		case <-limit.C:
-			t.Fatalf("Down did not return within %s of MarkStopping", earlierStop)
+			t.Fatalf("Down did not return within %s of MarkStopping", unitStop)
 		}
 	}
 	go func() {
