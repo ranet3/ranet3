@@ -565,6 +565,11 @@ pull request from a fork it is a run of the merge with the base, not of the pull
 request's head. A green job does not show that its result reached the binary
 cache, since a failed upload is only a warning.
 
+A Linux job puts `/nix` in the free space of its runner and removes none of the
+runner's software for more, as `[settings]` in `atelier.toml` says. A job that
+needs more space gets a line of its own there under its full name, since 2 globs
+that match one job and disagree fail the run.
+
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
 `exclude` list of `atelier.toml`, when such a line names a check that does not
