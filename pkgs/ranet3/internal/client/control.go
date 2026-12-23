@@ -437,7 +437,7 @@ func sessionEntry(session liveSessionView) control.Session {
 	suite := session.session.Suite()
 	fragments, threshold := session.session.Fragments()
 	local, remote := session.session.Auth()
-	// one reading, so the row never pairs a NAT with an answer other than the one it came from
+	// one reading, so a NAT that an answer gave stands beside that answer, and after a network change an unknown one beside the last answer
 	nat, seen := session.session.SeenState()
 	entry := control.Session{
 		Path:                 session.path,
