@@ -455,18 +455,23 @@ func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, crea
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s: inspect admin state: %w", dir, err)
 	}
+	if err := unusedBackup(backup, dir); err != nil {
+		return err
+	}
 	out := filepath.Join(dir, "snapshots")
 	if create.outDir != "" {
 		if out, err = existingDirectory(create.outDir, "--out-dir"); err != nil {
 			return err
 		}
 	}
-	if create.output != "" {
-		if _, err := os.Lstat(create.output); err == nil {
-			return fmt.Errorf("%s exists, refusing to replace a mesh", create.output)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s: inspect signed output: %w", create.output, err)
-		}
+	output := create.output
+	if output == "" {
+		output = filepath.Join(out, "1.cose")
+	}
+	if _, err := os.Lstat(output); err == nil {
+		return fmt.Errorf("%s exists, refusing to replace a mesh", output)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: inspect signed output: %w", output, err)
 	}
 	var signer crypto.Signer
 	var key trust.AuthorityKey
@@ -497,6 +502,9 @@ func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, crea
 			return errors.New("--authority repeats an authorized key")
 		}
 		keys = append(keys, other)
+	}
+	if err := trust.CheckOverlap(keys, trust.Payload{Document: document}); err != nil {
+		return fmt.Errorf("%s: %w", input, err)
 	}
 	mesh, err := trust.NewMeshID()
 	if err != nil {
@@ -543,6 +551,37 @@ func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, crea
 		return err
 	}
 	return initNotice(stdout, stderr, dir, backup, create.keyPath, key)
+}
+
+// unusedBackup refuses a backup directory that holds a publisher copy before
+// init creates the admin state dir. It names the mesh beside dir whose own copy
+// that one matches, whatever path either is reached by
+func unusedBackup(backup, dir string) error {
+	root := filepath.Dir(dir)
+	meshes, _ := os.ReadDir(root)
+	held, holder := false, "a publisher copy that matches no mesh read in "+root
+	for _, name := range []string{"journal", "head"} {
+		copied, err := readPublisherFile(filepath.Join(backup, name), trust.MaxJSONBytes)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("--backup %s: read %s: %w", backup, name, err)
+		}
+		held = true
+		for _, mesh := range meshes {
+			own, err := readPublisherFile(filepath.Join(root, mesh.Name(), "publisher", name), trust.MaxJSONBytes)
+			// a stopped signing leaves one copy of a journal longer. Less than a whole record, or a part of a head, can be the same in two meshes
+			if err == nil && min(len(own), len(copied)) >= journalRecordBytes &&
+				(bytes.Equal(own, copied) || name == "journal" && (bytes.HasPrefix(own, copied) || bytes.HasPrefix(copied, own))) {
+				holder = "the publisher copy of mesh " + mesh.Name()
+			}
+		}
+	}
+	if !held {
+		return nil
+	}
+	return fmt.Errorf("--backup %s: already holds %s, so mesh %s needs a directory of its own", backup, holder, filepath.Base(dir))
 }
 
 // repeatInit delivers the recorded first snapshot again for an identical
@@ -844,14 +883,13 @@ func readPublisherFile(path string, limit int64) ([]byte, error) {
 
 func parsePublisherJournal(raw []byte) (publisherJournal, error) {
 	var journal publisherJournal
-	// records contain a state byte, a big-endian height and a payload digest
-	if len(raw)%41 != 0 {
+	if len(raw)%journalRecordBytes != 0 {
 		return journal, errors.New("publisher: incomplete issuance journal")
 	}
 	for len(raw) != 0 {
 		state, height := raw[0], binary.BigEndian.Uint64(raw[1:9])
 		var digest [32]byte
-		copy(digest[:], raw[9:41])
+		copy(digest[:], raw[9:journalRecordBytes])
 		if height == 0 || height > trust.MaxHeight {
 			return journal, errors.New("publisher: invalid journal height")
 		}
@@ -881,7 +919,7 @@ func parsePublisherJournal(raw []byte) (publisherJournal, error) {
 			return journal, errors.New("publisher: unknown journal state")
 		}
 		journal.state, journal.height, journal.digest = state, height, digest
-		raw = raw[41:]
+		raw = raw[journalRecordBytes:]
 	}
 	return journal, nil
 }
@@ -1036,7 +1074,7 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 }
 
 func (p *trustPublisher) record(state byte, height uint64, digest [32]byte) error {
-	var raw [41]byte
+	var raw [journalRecordBytes]byte
 	raw[0] = state
 	binary.BigEndian.PutUint64(raw[1:9], height)
 	copy(raw[9:], digest[:])

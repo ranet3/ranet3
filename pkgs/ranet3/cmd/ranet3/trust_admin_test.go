@@ -158,6 +158,102 @@ func TestTrustAdminRepeatInit(t *testing.T) {
 	}
 }
 
+// init refuses what it can tell ahead before it creates the admin state, and leaves another mesh's publisher copy as it was
+func TestTrustAdminInitRefusesBeforeItCreates(t *testing.T) {
+	keyPath, input, public := trustSigningFixture(t)
+	admin, taken := t.TempDir(), t.TempDir()
+	if _, stderr, err := runTrustCommand("trust", "init", "--admin-dir", admin, "--mesh", "first", "--key", keyPath, "--backup", taken, input); err != nil {
+		t.Fatalf("init of the first mesh: %s %v", stderr, err)
+	}
+	copies := map[string][]byte{}
+	for _, name := range []string{"journal", "head"} {
+		raw, err := os.ReadFile(filepath.Join(taken, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies[name] = raw
+	}
+	// inits that stopped behind their own empty journal and in its first record sort behind the mesh that then took their backup
+	for name, size := range map[string]int{"stopped": 0, "torn": 9} {
+		if err := os.MkdirAll(filepath.Join(admin, name, "publisher"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(admin, name, "publisher", "journal"), copies["journal"][:size], 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(taken, link); err != nil {
+		t.Fatal(err)
+	}
+	holding := func(name string, raw []byte) string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	const record = 41
+	journal, head := copies["journal"], copies["head"]
+	headAlone, journalAlone := holding("head", head), holding("journal", journal)
+	shorter, longer := holding("journal", journal[:record]), holding("journal", append(bytes.Clone(journal), journal[:record]...))
+	tornJournal, tornHead := holding("journal", journal[:9]), holding("head", head[:len(head)/2])
+	unreadable := t.TempDir()
+	if err := os.Mkdir(filepath.Join(unreadable, "journal"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ofFirst := func(backup string) string {
+		return "--backup " + backup + ": already holds the publisher copy of mesh first, so mesh %s needs a directory of its own\n"
+	}
+	ofNone := func(backup string) string {
+		return "--backup " + backup + ": already holds a publisher copy that matches no mesh read in " + admin + ", so mesh %s needs a directory of its own\n"
+	}
+	empty, delivered := holding("journal", nil), holding("1.cose", nil)
+	enrolling := filepath.Join(t.TempDir(), "enrolling.json")
+	if err := os.WriteFile(enrolling, []byte(`{"nodes":[{"endpoints":[],"key":"`+public+`","name":"example/gateway"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlap := enrolling + ": trust: authority key also belongs to node \"example/gateway\"\n"
+	for i, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"backup of another mesh", []string{"--key", keyPath, "--backup", taken, input}, ofFirst(taken)},
+		{"backup of another mesh through a link", []string{"--key", keyPath, "--backup", link, input}, ofFirst(link)},
+		{"first copy of another mesh", []string{"--key", keyPath, "--backup", filepath.Join(admin, "first", "publisher"), input}, ofFirst(filepath.Join(admin, "first", "publisher"))},
+		{"backup with a head alone", []string{"--key", keyPath, "--backup", headAlone, input}, ofFirst(headAlone)},
+		{"backup with a journal alone", []string{"--key", keyPath, "--backup", journalAlone, input}, ofFirst(journalAlone)},
+		{"backup with a shorter journal", []string{"--key", keyPath, "--backup", shorter, input}, ofFirst(shorter)},
+		{"backup with a longer journal", []string{"--key", keyPath, "--backup", longer, input}, ofFirst(longer)},
+		{"backup with a torn first record", []string{"--key", keyPath, "--backup", tornJournal, input}, ofNone(tornJournal)},
+		{"backup with a torn head", []string{"--key", keyPath, "--backup", tornHead, input}, ofNone(tornHead)},
+		{"backup with an empty journal", []string{"--key", keyPath, "--backup", empty, input}, ofNone(empty)},
+		{"backup with an unreadable journal", []string{"--key", keyPath, "--backup", unreadable, input},
+			"--backup " + unreadable + ": read journal: publisher: state is not a regular file\n"},
+		{"output directory with a first snapshot", []string{"--key", keyPath, "--backup", t.TempDir(), "--out-dir", delivered, input},
+			filepath.Join(delivered, "1.cose") + " exists, refusing to replace a mesh\n"},
+		{"document enrolling the signer", []string{"--key", keyPath, "--backup", t.TempDir(), enrolling}, overlap},
+		{"document enrolling another authority", []string{"--type", "ed25519", "--authority", public, "--backup", t.TempDir(), enrolling}, overlap},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mesh := fmt.Sprintf("next-%d", i)
+			out, stderr, err := runTrustCommand(append([]string{"trust", "init", "--admin-dir", admin, "--mesh", mesh}, test.args...)...)
+			if want := strings.Replace(test.want, "%s", mesh, 1); err == nil || out != "" || stderr != want {
+				t.Errorf("stdout %q, stderr %q, error %v, want %q", out, stderr, err, want)
+			}
+			if _, err := os.Lstat(filepath.Join(admin, mesh)); !os.IsNotExist(err) {
+				t.Errorf("a refused init left an admin state: %v", err)
+			}
+			for name, raw := range copies {
+				if kept, err := os.ReadFile(filepath.Join(taken, name)); err != nil || !bytes.Equal(kept, raw) {
+					t.Errorf("the first mesh's %s changed: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTrustAdminInitInterrupted(t *testing.T) {
 	_, input, _ := trustSigningFixture(t)
 	// the writes init makes through its writer, in order
