@@ -322,25 +322,45 @@ func (h *PeerHandle) Unselect(loss LinkLoss) {
 
 // HoldsOwnedRoute reports whether the neighbor's session brought a finite, unexpired route to a host its node owns, or an offer of one.
 // One that a hold or its cost keeps out of use counts, and a closed or replaced handle has none.
-func (h *PeerHandle) HoldsOwnedRoute() bool {
+func (h *PeerHandle) HoldsOwnedRoute() bool { return h.DirectStat().Hosts > 0 }
+
+// DirectStat counts the hosts of a direct neighbor and tells how the last loss of its link holds them back.
+type DirectStat struct {
+	// Hosts counts the hosts HoldsOwnedRoute looks for, and InUse those this node sends to over the link.
+	Hosts, InUse int
+	// Hold is the length the next loss doubles, and Left what remains of it.
+	Hold, Left time.Duration
+	// Waiting is whether the link has yet to prove itself since a signaled loss.
+	Waiting bool
+}
+
+// DirectStat is empty for a closed or replaced handle.
+func (h *PeerHandle) DirectStat() (stat DirectStat) {
 	s, n := h.speaker, h.state
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := h.directLocked()
 	if d == nil {
-		return false
+		return stat
 	}
 	now := s.clock.now()
+	stat.Waiting, stat.Left = d.waiting, max(0, d.until.Sub(now))
+	if now.Sub(d.last) < directReset {
+		stat.Hold = d.duration
+	}
 	for key := range d.keys {
 		route := s.routes.route(n, key)
 		if route == nil {
 			route = s.routes.offers[key][n]
 		}
 		if route != nil && route.rxMetric != MetricInfinity && now.Before(route.expiresAt) {
-			return true
+			stat.Hosts++
+		}
+		if entry := s.routes.entries[key]; entry != nil && s.routes.forwarding(entry).neighbor == n {
+			stat.InUse++
 		}
 	}
-	return false
+	return stat
 }
 
 // MarkLinkUp starts a fresh window of queued Hellos for this outage and has no effect outside a signaled wait.
