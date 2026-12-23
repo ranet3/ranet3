@@ -11,6 +11,9 @@ const DefaultSocket = "/var/run/ranet3/control.sock"
 
 const PathDebugNAT = PathDebug + "nat"
 
+// natCompared exceeds the interval between two questions of a session, which can hold back one call's question
+const natCompared = time.Minute
+
 const (
 	// socketMode lets the daemon's group use the socket as well as its owner
 	// so an operator in the group needs no root, and the unit names that group
