@@ -752,6 +752,9 @@ func TestExitStatusRefusesUntilTheKillSwitchStands(t *testing.T) {
 					v.settle(table.ExitChange(), in)
 					v.publish()
 					says("with the routes and rules in", taken, "No kill switch, since the fallback is the uplink.")
+					if text := statusExit(v.c.requestedExit(offered)); !strings.Contains(text, "Exit: no kill switch, since the fallback is the uplink\n") {
+						t.Errorf("with the routes and rules in the status is %q, want it to say that there is no kill switch", text)
+					}
 					return
 				}
 				const cause = "chain output does not read back as written"

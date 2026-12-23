@@ -12,11 +12,13 @@ import (
 func (r *reader) exitCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "exit",
-		Short: "Show the exit",
-		Long:  `The exit is where this host's internet traffic leaves the mesh.`,
+		Short: "Show and choose the exit",
+		Long: `The exit is where this host's internet traffic leaves the mesh. A node
+with a cap.exit block chooses it while it runs, and the choice stays through
+restarts until the next one.`,
 	}
 	refuseUnknownCommands(cmd)
-	cmd.AddCommand(r.exitListCommand())
+	cmd.AddCommand(r.exitListCommand(), r.exitUseCommand(), r.exitClearCommand())
 	return cmd
 }
 
@@ -25,8 +27,8 @@ func (r *reader) exitListCommand() *cobra.Command {
 		Use:   "list",
 		Short: "List the exit in use and those to choose from",
 		Long: `The first lines tell which exit this node takes and why, and what a
-change still waits for. The first table lists the paths of cap.exit and
-auto, with their state.
+change still waits for. The first table is what ranet3 exit use can choose,
+with its state.
 
 The second table has a row for each default route that a node advertises, or
 for each of the two /1 halves of a family that one node advertises together.

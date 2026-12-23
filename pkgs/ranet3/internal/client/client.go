@@ -442,7 +442,7 @@ func warnExit(cfg *config.Config, requested exitSelection, record exitRecord) {
 		record.saved == nil && record.readErr == nil &&
 		(exit.Fallback == nil || *exit.Fallback != string(kernel.FallbackUplink)) {
 		// the tun still refuses traffic that needs a default
-		slog.Warn(`no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit or fallback = "uplink" to allow direct egress without this warning)`)
+		slog.Warn(`no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`)
 	}
 }
 
@@ -633,9 +633,9 @@ func (c *Client) firstDial() {
 	}
 }
 
-// MarkStopping refuses up, reload and redial from here on and returns at
-// once, for the cancel that ends the daemon's run, which must not wait on a
-// verb
+// MarkStopping refuses up, reload, redial and a change of exit from here on and
+// returns at once, for the cancel that ends the daemon's run, which must not
+// wait on a verb
 func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
 // BeginStop interrupts a pass wait on contention and waits for a pending
@@ -662,7 +662,7 @@ func (c *Client) BeginStop() {
 	}
 }
 
-// refuseWhileStopping is the answer up, reload and redial get once the daemon's stop has begun, and nil before
+// refuseWhileStopping is the answer the verbs MarkStopping refuses get once the daemon's stop has begun, and nil before
 // c.reloadMu is held
 func (c *Client) refuseWhileStopping(verb string) error {
 	if !c.stopBegun.Load() {

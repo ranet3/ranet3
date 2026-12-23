@@ -21,7 +21,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	t.Cleanup(func() { hostForwarding = forwarding })
 	hostForwarding = func() (*bool, *bool) { return nil, nil }
 
-	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit or fallback = "uplink" to allow direct egress without this warning)`
+	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`
 	opts := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
 			return slog.Attr{}

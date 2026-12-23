@@ -33,7 +33,7 @@ func serveProbe(d *debugServer, w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if request, ok := readRequest(w, r); ok {
+	if request, ok := readRequest(w, r, decodeRequest); ok {
 		result, err := source.DebugProbe(r.Context(), request.Peer, request.All)
 		answerResult(w, result, err)
 	}

@@ -30,14 +30,14 @@
 // The reads carry the mesh's topology and this node's counters and change
 // nothing at all. The writes in [Sink] stop and start a subsystem, drop the
 // sessions this node holds for one peer so its dialer opens them again,
-// replace a Child SA, re-read the configuration file, and take the node off
-// the mesh and put it back. None of them touches the configuration: the file
-// stays its only entry point. Down is the one verb whose state outlives the
-// process, as a flag in the daemon's state directory, because a node taken off
-// the mesh to be worked on has to stay off through the restarts and reboots
-// the work brings. The flag asks for nothing more than a file without peers,
-// link.listen, cap.table or cap.egress would, and none of the other verbs
-// holds state of its own past the process.
+// replace a Child SA, re-read the configuration file, take the node off the
+// mesh and put it back, and choose the exit this host's traffic leaves by.
+// None of them writes the configuration file. Two leave state that outlives
+// the process, each a file in the daemon's state directory. Down leaves a flag,
+// because a node taken off the mesh to be worked on has to stay off through
+// the restarts and reboots the work brings, and it asks for nothing more than
+// a file without peers, link.listen, cap.table or cap.egress would. The exit
+// verbs leave the choice, which outranks cap.exit default until it is ended.
 //
 // The socket's mode is the only check. Whoever can open the socket reads
 // every path and asks every verb, the paths under [PathDebug] included, so a
@@ -45,9 +45,10 @@
 // may use it" on the control socket page describes.
 //
 // Each verb acts on something the file already decides (cap.table,
-// cap.segment's steering, link.listen, the peers list, and the file itself),
-// and none adds what the file cannot express, such as a peer, a key or an
-// address. [Subsystem] is a closed set for the same reason.
+// cap.segment's steering, link.listen, the peers list, cap.exit, and the file
+// itself), and none adds a peer, a key or an address, with one exception:
+// UseExit takes segments the file does not name, on a node whose file writes
+// cap.exit. [Subsystem] is a closed set for the same reason.
 //
 // The two halves are told apart by method rather than by path. A read answers
 // GET and HEAD and nothing else, so a caller that reaches a write path with a
@@ -227,6 +228,13 @@ type Sink interface {
 	// Up removes the flag and puts the node back on the mesh as a start would
 	// a subsystem somebody disabled stays disabled
 	Up(ctx context.Context) (Result, error)
+	// UseExit saves an exit and moves the node to it, waiting ExitWait at most
+	// from when it is asked. choice is nil for the file's default, and else of
+	// the kind path with a name, auto, or list with segments. It has been checked
+	// as written, not against the node's file.
+	UseExit(ctx context.Context, choice *ExitChoice) (Result, error)
+	// ClearExit does the same for direct egress
+	ClearExit(ctx context.Context) (Result, error)
 }
 
 // Duration is a time.Duration that reads as "4s" in JSON rather than as a
@@ -523,7 +531,7 @@ type KernelStatus struct {
 	// It is absent when no path was selected.
 	ExitPath *KernelExitPath `json:"exit_path,omitempty"`
 	Sourced  *KernelSourced  `json:"sourced,omitempty"`
-	// SwitchWaiting is why a reloaded cap.table is not in force yet while
+	// SwitchWaiting is why a changed cap.table is not in force yet while
 	// rejects of its kill switch already refuse this host's unbound traffic,
 	// on macOS alone. It is absent where none do.
 	SwitchWaiting string `json:"switch_waiting,omitempty"`

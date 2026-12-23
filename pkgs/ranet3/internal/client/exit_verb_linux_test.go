@@ -8,6 +8,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -506,6 +507,58 @@ func TestExitCommandsRefuseAndChangeNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Under cap.table.sourced no command changes the exit, and a saved choice outranks the file's default. What the refusal and the status name instead
+// brings the node to another exit, from a choice in force and from one that is held.
+func TestSourcedNodeChangesItsExitByTwoReloads(t *testing.T) {
+	const way = "take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again"
+	const held = " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice, and the next one can write the block again."
+	for _, hold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held %t", hold), func(t *testing.T) {
+			v := verbOf(t, publishExitOf("near", "none", "near", "far"))
+			v.follow(t)
+			answer := v.use("far")
+			table := v.taken(t)
+			v.settle(table.ExitChange(), verifies(table))
+			v.answered(t, answer, control.ExitApplied, "saved")
+			asked := func() string { return v.c.requestedExit(nil).Requested.Name }
+
+			v.reload(t, func(next *config.Config) {
+				table := *next.Cap.Table
+				table.Sourced = &kernel.Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:99::/96")}}
+				next.Cap.Table = &table
+				if hold {
+					next.Cap.Exit = publishExitOf("near", "none", "near")
+				}
+			})
+			for _, ask := range []func() (control.Result, error){
+				func() (control.Result, error) { return v.c.UseExit(context.Background(), exitNamed("near")) },
+				func() (control.Result, error) { return v.c.UseExit(context.Background(), nil) },
+				func() (control.Result, error) { return v.c.ClearExit(context.Background()) },
+			} {
+				if _, err := ask(); err == nil || !strings.HasSuffix(err.Error(), way) {
+					t.Errorf("a command was answered %v, want a refusal that ends with %q", err, way)
+				}
+			}
+			if exit := v.c.requestedExit(nil); (exit.Held != "") != hold || !exit.Sourced || strings.Contains(v.text(), held) != hold {
+				t.Errorf("the status is %+v and reads %q", exit, v.text())
+			}
+			v.reload(t, func(next *config.Config) { next.Cap.Exit = publishExitOf("near", "none", "near", "far") })
+			if got := asked(); got != "far" {
+				t.Fatalf("a reload that writes the default alone has the node ask for %q, want the saved far", got)
+			}
+
+			v.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+			if got := v.stored(t); got != nil {
+				t.Fatalf("behind a file without cap.exit the choice %+v is still saved", got)
+			}
+			v.reload(t, func(next *config.Config) { next.Cap.Exit = publishExitOf("near", "none", "near", "far") })
+			if exit := v.c.requestedExit(nil); asked() != "near" || exit.By != control.ExitByDefault || exit.Held != "" {
+				t.Errorf("behind the second reload the node asks for %+v, want the default near", exit)
+			}
+		})
 	}
 }
 

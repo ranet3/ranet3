@@ -52,16 +52,21 @@ func exitFixtures() map[string]ExitStatus {
 	const taken, busy = "another route holds the key 0.0.0.0/1", "device or resource busy"
 	const unread = "chain output does not read back as written"
 	return map[string]ExitStatus{
-		"off":                    {Requested: off, Applied: off, Traffic: ExitTrafficUplink, Defaults: 1},
-		"default":                east,
-		"path":                   of(func(e *ExitStatus) { choose(e, exitWest) }),
-		"path the default names": of(func(e *ExitStatus) { choose(e, exitEast) }),
-		"list":                   of(func(e *ExitStatus) { choose(e, exitListed) }),
-		"auto":                   of(func(e *ExitStatus) { choose(e, ExitChoice{Kind: ExitKindAuto}) }),
-		"clear":                  of(func(e *ExitStatus) { choose(e, none); without(e, ExitTrafficUplink, "deleted") }),
-		"uplink":                 of(func(e *ExitStatus) { choose(e, exitWest); e.Fallback, e.Switch = "uplink", "deleted" }),
+		"off":                       {Requested: off, Applied: off, Traffic: ExitTrafficUplink, Defaults: 1},
+		"default":                   east,
+		"path":                      of(func(e *ExitStatus) { choose(e, exitWest) }),
+		"path the default names":    of(func(e *ExitStatus) { choose(e, exitEast) }),
+		"list":                      of(func(e *ExitStatus) { choose(e, exitListed) }),
+		"auto":                      of(func(e *ExitStatus) { choose(e, ExitChoice{Kind: ExitKindAuto}) }),
+		"clear":                     of(func(e *ExitStatus) { choose(e, none); without(e, ExitTrafficUplink, "deleted") }),
+		"uplink":                    of(func(e *ExitStatus) { choose(e, exitWest); e.Fallback, e.Switch = "uplink", "deleted" }),
+		"default beside the uplink": of(func(e *ExitStatus) { e.Fallback, e.Switch = "uplink", "deleted" }),
 		"unchosen": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default = none, "", ""
+			without(e, ExitTrafficUplink, "deleted")
+		}),
+		"unchosen under a sourced key": of(func(e *ExitStatus) {
+			e.Requested, e.By, e.Default, e.Sourced = none, "", "", true
 			without(e, ExitTrafficUplink, "deleted")
 		}),
 		"unchosen beside the uplink": of(func(e *ExitStatus) {
@@ -82,6 +87,11 @@ func exitFixtures() map[string]ExitStatus {
 			choose(e, exitListed)
 			without(e, ExitTrafficRefused, "holding")
 			e.Held = "path no longer valid"
+		}),
+		"held under a sourced key": of(func(e *ExitStatus) {
+			choose(e, north)
+			without(e, ExitTrafficRefused, "holding")
+			e.Held, e.Sourced = "path no longer defined", true
 		}),
 		"held unread": of(func(e *ExitStatus) {
 			choose(e, ExitChoice{Kind: ExitKindUnknown})
@@ -190,6 +200,15 @@ func exitFixtures() map[string]ExitStatus {
 		"one family": of(func(e *ExitStatus) {
 			e.LeftOut = &ExitLeftOut{"ipv4", ExitTrafficRefused, "the tun holds no IPv4 overlay address"}
 		}),
+		"pending clear beside the uplink": of(func(e *ExitStatus) {
+			choose(e, none)
+			e.Applied, e.Fallback, e.Switch = exitWest, "uplink", "deleted"
+			waits(e, "routes", taken)
+		}),
+		"uplink beside a switch that stays": of(func(e *ExitStatus) {
+			e.Fallback, e.Switch = "uplink", "deletion failed"
+			waits(e, "kill switch", busy)
+		}),
 		"one family beside the uplink": of(func(e *ExitStatus) {
 			choose(e, exitWest)
 			e.Fallback, e.Switch = "uplink", "deleted"
@@ -272,6 +291,9 @@ func TestExitTextsNameNoExitThatCarriesNothing(t *testing.T) {
 			}
 			if direct := strings.Contains(text, "sends its internet traffic by its own uplink") || strings.Contains(text, "host traffic leaves by"); direct && exit.Traffic != ExitTrafficUplink {
 				t.Errorf("%s: %q tells of direct egress", name, text)
+			}
+			if open := exit.Traffic == ExitTrafficExit && exit.Fallback == "uplink" && exit.Switch == "deleted"; open != strings.Contains(strings.ToLower(text), "no kill switch, since the fallback is the uplink") {
+				t.Errorf("%s: %q, with an exit in use and no kill switch under fallback uplink %t", name, text, open)
 			}
 			if exit.Pending != nil && !strings.Contains(text, strings.ReplaceAll(exit.Pending.Error, "\n", " ")) {
 				t.Errorf("%s: %q does not say what the change waits for", name, text)

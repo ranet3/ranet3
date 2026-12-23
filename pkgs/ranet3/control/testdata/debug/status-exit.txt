@@ -26,6 +26,9 @@ Exit: direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, o
 Exit: the reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300
 == default
 Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+== default beside the uplink
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: no kill switch, since the fallback is the uplink
 == disabled
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic leaves by its own uplink, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
@@ -69,12 +72,15 @@ Exit: takes no exit, and its internet traffic is refused, holds the segments 200
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic leaves by its own uplink until ranet3 up has it refused again, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
 Exit: it is down, and the kernel holds no exit and no kill switch
+== held under a sourced key
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
 == held unread
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic is refused, holds a choice it cannot read: unreadable choice
 == left over
 Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
-Exit: the choice is not removed, and the next reload or start without cap.exit tries again: remove /var/lib/ranet3/exit: read-only file system
+Exit: the choice is not removed, and the next reload or start without cap.exit tries again, as does a reload that writes it, which is refused while that fails: remove /var/lib/ranet3/exit: read-only file system
 == list
 Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
 Exit: the segments 2001:db8:b:406::4, chosen with ranet3 exit use --sids at 2026-12-14 23:32:00 UTC, over the file's default east
@@ -86,9 +92,11 @@ Exit: the exit does not carry IPv4, which is refused: the tun holds no IPv4 over
 == one family beside the uplink
 Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
 Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: no kill switch, since the fallback is the uplink
 Exit: the exit does not carry IPv4, which leaves by this node's own uplink: the tun holds no IPv4 overlay address
 == one family while the other waits
 Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: no kill switch, since the fallback is the uplink
 Exit: the exit does not carry IPv6, which can go nowhere: no IPv6 default route into the tun is installed
 Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == path
@@ -120,6 +128,11 @@ Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: still takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
 Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending clear beside the uplink
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still takes west, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: no kill switch, since the fallback is the uplink
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == pending clear on the kill switch
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its kill switch can still refuse its internet traffic, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
@@ -143,6 +156,7 @@ Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == pending hold
 Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
 Exit: still takes west, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+Exit: no kill switch, since the fallback is the uplink
 Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == pending on a dead exit
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
@@ -195,6 +209,9 @@ Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: no exit is chosen, so host traffic leaves by the uplink and fallback holds nothing
 == unchosen beside the uplink
 Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+== unchosen under a sourced key
+Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: no exit is chosen, so host traffic leaves by the uplink and fallback holds nothing
 == unsynced
 Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
 Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
@@ -205,3 +222,7 @@ Exit: the choice is removed, durability unknown, so a crash can bring it back: s
 == uplink
 Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
 Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: no kill switch, since the fallback is the uplink
+== uplink beside a switch that stays
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: waiting for the kill switch: device or resource busy

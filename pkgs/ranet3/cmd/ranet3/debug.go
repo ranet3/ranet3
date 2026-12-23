@@ -106,6 +106,7 @@ func completeRaw(_ *cobra.Command, args []string, toComplete string) ([]cobra.Co
 	paths := append([]string{
 		control.PathStatus, control.PathNeighbors, control.PathRoutes, control.PathSessions, control.PathPeers, control.PathExit, control.PathMetrics,
 		control.PathDisable, control.PathEnable, control.PathRedial, control.PathRekey, control.PathReload, control.PathDown, control.PathUp,
+		control.PathExitUse, control.PathExitClear,
 	}, slices.Sorted(control.DebugPaths())...)
 	var offered []string
 	switch {
