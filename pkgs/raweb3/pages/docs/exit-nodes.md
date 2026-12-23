@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-23
 order: 50
 ---
 
@@ -705,9 +705,9 @@ family not ready only where a rule of it goes to or uses a chain, set or object
 of the translator's that reads back otherwise than written in a difference
 nf_tables will not change in place, as
 [sharing a host](coexistence.md#the-packet-filter) gives. The translator's own
-writes wake no pass of its own, and the antispoof filter's and the kill switch's
-writes of their chains, rules and sets in the same table wake none of the
-translator's either. Lost notifications wake passes as
+writes wake no pass of its own, and the antispoof filter's, the kill switch's
+and the sourced filter's writes of their chains, rules and sets in the same
+table wake none of the translator's either. Lost notifications wake passes as
 [sharing a host](coexistence.md#the-nftables-table) gives. Such a pass leaves
 readiness as it was where it reads the rules back as written or finds a change
 alone within a family whose rules the last pass already read back otherwise, and
@@ -1049,13 +1049,14 @@ left by an earlier crash at start. A crash on such a kernel can leave its rules
 installed.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
-[the antispoof filter](antispoof.md#where-it-runs) and
-[the kill switch](routing.md#the-kill-switch-on-linux) write theirs in, for each
-family it translates: each advertised family, and both beside an egress segment,
-whatever `advertise` holds, since an egress segment carries both families. It
-writes 2 base chains, which see both families, the regular chain `forward6`
-whether it translates IPv6 or not, and for each family 2 sets and 3 timeout
-objects. nf_tables
+[the antispoof filter](antispoof.md#where-it-runs),
+[the kill switch](routing.md#the-kill-switch-on-linux) and
+[the sourced filter](routing.md#sourced-routing-on-linux) write theirs in, for
+each family it translates: each advertised family, and both beside an egress
+segment, whatever `advertise` holds, since an egress segment carries both
+families. It writes 2 base chains, which see both families, the regular chain
+`forward6` whether it translates IPv6 or not, and for each family 2 sets and 3
+timeout objects. nf_tables
 [hooks an inet chain at the IPv4 and IPv6 hooks alone](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/core.c?id=940de590b839f71d6dc846160534bf202401b8b7#n554),
 so `forward` meets those two families and no other. Its first line,
 `meta nfproto ipv6 goto forward6`, sends IPv6's packets on to `forward6`, which
@@ -1455,8 +1456,7 @@ chain as it was, and the advertisement follows.
 
 What a run leaves in the table stays until a start with `cap.egress` takes it
 over at that first turn, or until the operator deletes it with
-`nft delete table inet ranet3` while the daemon is stopped, which takes the
-antispoof filter's and the kill switch's chains with it. A start whose
+`nft delete table inet ranet3` while the daemon is stopped. A start whose
 configuration has no `cap.egress` takes no such turn. A daemon killed, or ended
 by a second signal while its shutdown waits for the mesh, leaves its chains as
 they stood. Where the exit was up, those are the running chains, which go on
@@ -1469,6 +1469,18 @@ the bit on as it takes the exit's flows. Either kept translation chain still
 translates the host's own flows from a mesh address under those classes, and
 every connection entry the namespace makes carries the labels extension, as
 above.
+
+`nft delete table inet ranet3` takes everything in the table: the translator's
+chains, sets and timeout objects, the antispoof filter's and the kill switch's
+chains and sets, the sourced filter's chains, which a clean stop keeps, and
+whatever another program put there. What RANet3's chains dropped then goes where
+the host's rules and routes send it, until a start writes them again: forged
+mesh sources, what a down exit does not forward, the host's traffic the kill
+switch held and the protected packets of `cap.table.sourced`. Where the table is
+deleted while the daemon runs, each writer puts its own back at the pass the
+deletion wakes, and until then its chains drop nothing. A packet that would
+leave under a mesh address its class translates, without a translation, is still
+dropped, by `inet ranet3guard`.
 
 At shutdown the translator keeps its chains until the mesh has closed, so each
 packet the mesh wrote to the tun before meets them, and then ends one of 2 ways,

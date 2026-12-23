@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-21
+updated: 2026-12-23
 order: 55
 ---
 
@@ -647,8 +647,8 @@ not ready, as after a write the host refused, reports no change of another
 writer's: its readiness does not move, and status keeps the reason its last pass
 gave until the pass that reads the change ends. Between the change and that
 transaction forged packets may pass. The filter's own writes wake no pass of the
-filter's, nor do the translator's and the kill switch's writes of their chains,
-rules and sets. Lost notifications wake passes as
+filter's, nor do the translator's, the kill switch's and the sourced filter's
+writes of their chains, rules and sets. Lost notifications wake passes as
 [sharing a host](coexistence.md#the-nftables-table) gives. Such a pass leaves
 readiness as it was where it reads the chains back as written, and where it
 finds a change the lost notifications told of, a deletion among them, it reads
@@ -685,8 +685,13 @@ The lifetime of its chains and sets:
   the operator removes the chains, and with them their drops, by
   `nft delete chain inet ranet3 antispoof` and
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
-  start to take over, or everything of the filter's, the kill switch's and the
-  translator's by `nft delete table inet ranet3`.
+  start to take over, or everything of the filter's, the kill switch's, the
+  sourced filter's and the translator's, and whatever another program put in the
+  table, by `nft delete table inet ranet3`. That removes the drops of all four:
+  the host's traffic the kill switch held and the protected packets of
+  `cap.table.sourced` then leave by the host's routes too, until the next start.
+  Where the table is deleted while the daemon runs, each writer puts its own
+  back at the pass the deletion wakes, and until then its chains drop nothing.
 - After `SIGKILL` they stay, since the table carries no owner flag: the tun goes
   with the process, `entry` passes every packet at its first line, and
   `antispoof` keeps dropping forged sources until RANet3 starts again and takes
