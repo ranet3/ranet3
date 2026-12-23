@@ -25,18 +25,21 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
+	"ranet3.com/pkgs/ranet3/internal/nftables/nfttest"
 )
 
 // switchChains and switchSet are the kill switch's chains and one of its sets
 // as internal/kernel names them, which a test here writes from a socket of its
-// own, as the reconciler does, and switchScope what its monitor watches
+// own, as the reconciler does, and switchScope what its monitor watches, its
+// chains and sets and every chain made or deleted in the table
 var (
 	switchChains = []nftables.Chain{
 		{Table: nftables.Table, Name: "fallback", Type: "filter", Hook: unix.NF_INET_POST_ROUTING, Priority: 2147483646},
 		{Table: nftables.Table, Name: "output", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: 2147483646},
+		{Table: nftables.Table, Name: "routed", Type: "filter", Hook: unix.NF_INET_FORWARD, Priority: 2147483646},
 	}
 	switchSet   = nftables.Set{Table: nftables.Table, Name: "lan4", ID: 1, KeyType: nftables.TypeIPv4Addr, KeyLen: 4, Flags: unix.NFT_SET_INTERVAL}
-	switchScope = nftables.Contents{Chains: switchChains, Sets: []nftables.Set{switchSet}}.Scope()
+	switchScope = nftables.Scope{Chains: nfttest.Owners[nfttest.Switch].Chains, Sets: nfttest.Owners[nfttest.Switch].Sets, AnyChain: true}
 )
 
 // writeSwitch writes the kill switch's chains, each with a counted drop under
@@ -214,11 +217,7 @@ func TestEachOwnersRemakeKeepsTheOthers(t *testing.T) {
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
 	tr, _, _, f, switchConn := startOwners(t)
-	objects := slices.Concat(timeoutObjects(egress.FamilyIPv4), timeoutObjects(egress.FamilyIPv6))
-	translates := func(name string) bool {
-		return chainOwner(name) == 0 || setOwner(name) == 0 || slices.ContainsFunc(objects, func(object nftables.Timeout) bool { return object.Name == name })
-	}
-	filters := func(name string) bool { return chainOwner(name) == 1 || setOwner(name) == 1 }
+	translates, filters := nfttest.Owners[nfttest.Translator].Writes, nfttest.Owners[nfttest.Filter].Writes
 	for _, c := range []struct {
 		name   string
 		change string
@@ -1249,9 +1248,10 @@ func woke(changed <-chan struct{}) bool {
 }
 
 // Each owner's routine write, the filter's fill of a set, the translator's
-// apply and the kill switch's rewrite, wakes neither other owner, another
-// writer's rule in one owner's chain wakes that owner alone, and a flush of
-// the whole ruleset wakes all three
+// apply and the kill switch's rewrite, wakes neither other owner, but for the
+// apply, whose chains wake the switch. Another writer's rule in one owner's
+// chain wakes that owner alone, and a flush of the whole ruleset wakes all
+// three.
 func TestOwnersWakeOnTheirOwnChangesAlone(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -1287,7 +1287,7 @@ func TestOwnersWakeOnTheirOwnChangesAlone(t *testing.T) {
 	if err := be.Apply(tr.desired(), false); err != nil {
 		t.Fatalf("the translator's apply: %v", err)
 	}
-	expect("the translator's apply")
+	expect("the translator's apply", "switch")
 	writeSwitch(t, switchConn)
 	expect("the kill switch's rewrite")
 	for chain, owner := range map[string]string{BorderChain: "filter", LimitChain: "translator", familyChain(egress.FamilyIPv6): "translator", "fallback": "switch"} {

@@ -14,47 +14,26 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
+	"ranet3.com/pkgs/ranet3/internal/nftables/nfttest"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
-// chainOwner and setOwner are which writer of the table a chain or a set of
-// the name belongs to, from the owners' constants, the kill switch's by its
-// names in internal/kernel: 0 for the translator, 1 for the antispoof filter,
-// 2 for the kill switch and -1 for another writer
-func chainOwner(name string) int {
-	switch {
-	case name == ChainName || name == LimitChain || name == forward6.Name:
-		return 0
-	case name == BorderChain || name == EntryChain:
-		return 1
-	case name == "fallback" || name == "output":
-		return 2
-	}
-	return -1
-}
-
-func setOwner(name string) int {
-	sets := func(stem string) []string { return []string{stem + "4", stem + "6"} }
-	switch {
-	case slices.Contains(sets(flowsSet), name):
-		return 0
-	case slices.Contains(slices.Concat(sets(carvedSet), sets(ownedSet), sets(noneSet)), name):
-		return 1
-	case slices.Contains([]string{"forwarded", "lan4", "lan6", "self4", "self6", "tcpports", "udpports"}, name):
-		return 2
-	}
-	return -1
+// The scopes of the translator and the antispoof filter hold each name they
+// write in the shared table and no other
+func TestScopesHoldEachNameTheirOwnersWrite(t *testing.T) {
+	nfttest.Holds(t, nfttest.Translator, translatorScope.Chains, translatorScope.Sets, translatorScope.Timeouts)
+	nfttest.Holds(t, nfttest.Filter, borderScope.Chains, borderScope.Sets, borderScope.Timeouts)
 }
 
 // Each owner's monitor wakes on a message exactly where another socket sent
 // it, in the inet table of this tool's name, and it deletes the table, makes
 // it or changes it with a flag set or no flags attribute, or names one of that
-// owner's chains or sets, over the nine kinds of message it reads and the
-// rest and the names of the three owners, IPv6's chain among them, an
-// anonymous set and map and a stranger's, each in every family, the table's
-// name and others, from either port and with a table message's flags absent,
-// 0, dormant, owner and persist. A NEWTABLE whose flags are 0 makes the table
-// or clears its flags, and takes no owner's chain.
+// owner's chains or sets, over the nine kinds of message it reads and the rest
+// and the names of every owner of the table, an anonymous set and map and a
+// stranger's, each in every family, the table's name and others, from either
+// port and with a table message's flags absent, 0, dormant, owner and persist.
+// A NEWTABLE whose flags are 0 makes the table or clears its flags, and takes
+// no owner's chain.
 func TestEachOwnersMonitorWakesForItsOwnNamesAlone(t *testing.T) {
 	kinds := []struct {
 		command     int
@@ -67,9 +46,11 @@ func TestEachOwnersMonitorWakesForItsOwnNamesAlone(t *testing.T) {
 		{unix.NFT_MSG_NEWSETELEM, unix.NFTA_SET_ELEM_LIST_TABLE, unix.NFTA_SET_ELEM_LIST_SET}, {unix.NFT_MSG_DELSETELEM, unix.NFTA_SET_ELEM_LIST_TABLE, unix.NFTA_SET_ELEM_LIST_SET},
 		{unix.NFT_MSG_NEWOBJ, unix.NFTA_OBJ_TABLE, unix.NFTA_OBJ_NAME},
 	}
-	names := []string{ChainName, LimitChain, forward6.Name, flowsSet + "4", flowsSet + "6", BorderChain, EntryChain,
-		carvedSet + "4", noneSet + "6", "fallback", "output", "lan4", "udpports", "__set0", "__map0", "other", "udp4"}
-	scopes := map[int]nftables.Scope{0: translatorScope, 1: borderScope}
+	names := []string{"__set0", "__map0", "other"}
+	for _, o := range nfttest.Owners {
+		names = slices.Concat(names, o.Chains, o.Sets, o.Timeouts)
+	}
+	scopes := map[int]nftables.Scope{nfttest.Translator: translatorScope, nfttest.Filter: borderScope}
 	const own, other = 7, 9
 	// flags are a table message's NFTA_TABLE_FLAGS, absent where negative
 	flags := []int64{-1, 0, unix.NFT_TABLE_F_DORMANT, 0x2, 0x4}
@@ -98,9 +79,9 @@ func TestEachOwnersMonitorWakesForItsOwnNamesAlone(t *testing.T) {
 							case unix.NFT_MSG_DELTABLE:
 								named = true
 							case unix.NFT_MSG_NEWCHAIN, unix.NFT_MSG_DELCHAIN, unix.NFT_MSG_NEWRULE, unix.NFT_MSG_DELRULE:
-								named = chainOwner(name) == owner
+								named = slices.Contains(nfttest.Owners[owner].Chains, name)
 							case unix.NFT_MSG_NEWSET, unix.NFT_MSG_DELSET, unix.NFT_MSG_NEWSETELEM, unix.NFT_MSG_DELSETELEM:
-								named = setOwner(name) == owner
+								named = slices.Contains(nfttest.Owners[owner].Sets, name)
 							}
 							want := pid == other && family == unix.NFPROTO_INET && table == nftables.Table && named
 							if got := scope.ChangedByAnother(message, own); got != want {

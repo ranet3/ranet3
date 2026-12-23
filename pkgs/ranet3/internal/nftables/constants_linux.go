@@ -9,9 +9,10 @@ import "time"
 
 const (
 	// Table is the inet table every owner writes in, the exit's translation, the
-	// antispoof filter and the kill switch, each owning its chains, sets and
-	// objects in it by their names. It is the binary's own name, so an operator
-	// reading `nft list ruleset` on a shared host can tell who wrote it.
+	// antispoof filter, the kill switch and the sourced filter, each owning its
+	// chains, sets and objects in it by their names. It is the binary's own name,
+	// so an operator reading `nft list ruleset` on a shared host can tell who
+	// wrote it.
 	Table = "ranet3"
 	// SizeofNfgenmsg is struct nfgenmsg, which x/sys does not carry
 	SizeofNfgenmsg = 4

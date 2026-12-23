@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-23
 order: 110
 ---
 
@@ -678,11 +678,11 @@ tunnel is using.
 
 `cap.egress` writes into the packet filter, where the same 3 rules hold. It
 writes its chains in the nftables table `inet ranet3`, which the antispoof
-filter and the kill switch share, [below](#the-nftables-table): a nat chain at
-postrouting, a filter chain at forward, `forward`, with
-[IPv6's chain](exit-nodes.md#the-nftables-chains) beside it, and for each family
-it translates, the advertised ones and both beside an egress segment, the set it
-counts each source's flows in for
+filter, the kill switch and the sourced filter share,
+[below](#the-nftables-table): a nat chain at postrouting, a filter chain at
+forward, `forward`, with [IPv6's chain](exit-nodes.md#the-nftables-chains)
+beside it, and for each family it translates, the advertised ones and both
+beside an egress segment, the set it counts each source's flows in for
 [each source's share](exit-nodes.md#each-sources-share-of-the-flows), the set of
 the sources whose class is `none`, and the timeout objects of the flows it
 translates. A family's limit line counts in that family's set of flows: IPv4's

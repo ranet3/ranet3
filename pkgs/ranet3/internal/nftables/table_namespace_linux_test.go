@@ -29,8 +29,8 @@ import (
 )
 
 // ownerRequests is a chain of the owner's at index owner at forward and a
-// named set of its own, as the model's names give them, in one transaction
-// that makes the table where table holds
+// named set of its own where it has one, as the model's names give them, in one
+// transaction that makes the table where table holds
 func ownerRequests(t *testing.T, owner int, table bool) []Request {
 	t.Helper()
 	var requests []Request
@@ -38,25 +38,28 @@ func ownerRequests(t *testing.T, owner int, table bool) []Request {
 		requests = append(requests, NewTable(unix.NFPROTO_INET, Table))
 	}
 	o := owners[owner]
-	set := Set{Table: Table, Name: o.sets[0], ID: 1, KeyType: TypeIPv4Addr, KeyLen: 4}
-	made, err := set.Create(unix.NFPROTO_INET)
-	if err != nil {
-		t.Fatal(err)
+	requests = append(requests, Chain{Table: Table, Name: o.Chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}.Create(unix.NFPROTO_INET))
+	for _, name := range o.Sets[:min(1, len(o.Sets))] {
+		made, err := Set{Table: Table, Name: name, ID: 1, KeyType: TypeIPv4Addr, KeyLen: 4}.Create(unix.NFPROTO_INET)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, made)
 	}
-	return append(requests, Chain{Table: Table, Name: o.chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}.Create(unix.NFPROTO_INET), made)
+	return requests
 }
 
-// writeOwners writes each owner's chain and set through a holder of its own,
-// which makes the table where table holds, beside regular chains of another
-// writer's named others, and answers the holders, which hold nothing past the
-// test
+// writeOwners writes each owner's chain, and a set where it has one, through a
+// holder of its own, which makes the table where table holds, beside regular
+// chains of another writer's named others, and answers the holders, which hold
+// nothing past the test
 func writeOwners(t *testing.T, conn *Conn, table bool, others ...string) []Hold {
 	t.Helper()
 	hs := make([]Hold, len(owners))
 	t.Cleanup(func() { release(hs) })
 	for i := range owners {
 		if err := hs[i].Write(conn, ownerRequests(t, i, table)); err != nil {
-			t.Fatalf("write the %s's chain and set: %v", owners[i].name, err)
+			t.Fatalf("write what the model gives the %s: %v", owners[i].Name, err)
 		}
 	}
 	var requests []Request
@@ -134,15 +137,16 @@ func TestNftablesLastHolderDeletesOwnOnlyTableAndKeepsForeignChain(t *testing.T)
 		owner int
 		left  []string
 	}{
-		{2, []string{"antispoof", "carved4", "flows4", "forward"}},
+		{2, []string{"antispoof", "carved4", "flows4", "forward", "sourced"}},
+		{3, []string{"antispoof", "carved4", "flows4", "forward"}},
 		{0, []string{"antispoof", "carved4"}},
 		{1, nil},
 	} {
 		if removed, err := hs[step.owner].Withdraw(conn, ownerScope(step.owner)); err != nil || !removed {
-			t.Fatalf("the %s's withdrawal answered %v, %v", owners[step.owner].name, removed, err)
+			t.Fatalf("the %s's withdrawal answered %v, %v", owners[step.owner].Name, removed, err)
 		}
 		if got := held(t, conn); !slices.Equal(got, step.left) {
-			t.Errorf("after the %s's withdrawal the table holds %q, want %q", owners[step.owner].name, got, step.left)
+			t.Errorf("after the %s's withdrawal the table holds %q, want %q", owners[step.owner].Name, got, step.left)
 		}
 	}
 	if got := held(t, conn); len(got) != 0 || !tableGone(t, conn) {
@@ -158,9 +162,9 @@ func TestNftablesLastHolderDeletesOwnOnlyTableAndKeepsForeignChain(t *testing.T)
 	original := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(original) })
-	for _, owner := range []int{0, 2, 1} {
+	for _, owner := range []int{0, 2, 3, 1} {
 		if _, err := hs[owner].Withdraw(conn, ownerScope(owner)); err != nil {
-			t.Fatalf("the %s's withdrawal beside another writer's chain: %v", owners[owner].name, err)
+			t.Fatalf("the %s's withdrawal beside another writer's chain: %v", owners[owner].Name, err)
 		}
 	}
 	slog.SetDefault(original)
@@ -388,7 +392,7 @@ func TestNftablesLastWithdrawalExpiresWithoutDeletingTable(t *testing.T) {
 	conn, other := dial(t), dial(t)
 	var h Hold
 	t.Cleanup(h.Release)
-	chain := Chain{Table: Table, Name: owners[1].chains[0], Hook: NoHook}
+	chain := Chain{Table: Table, Name: owners[1].Chains[0], Hook: NoHook}
 	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), chain.Create(unix.NFPROTO_INET)}); err != nil {
 		t.Fatal(err)
 	}
@@ -440,13 +444,13 @@ func TestNftablesWithdrawalOfASetAnotherWriterUsesFails(t *testing.T) {
 	if err := dial(t).Batch([]Request{other.Flush(unix.NFPROTO_INET), other.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("delete another writer's chain: %v", err)
 	}
-	for _, owner := range []int{0, 1} {
+	for _, owner := range []int{0, 3, 1} {
 		if _, err := hs[owner].Withdraw(conn, ownerScope(owner)); err != nil {
-			t.Fatalf("the %s's withdrawal: %v", owners[owner].name, err)
+			t.Fatalf("the %s's withdrawal: %v", owners[owner].Name, err)
 		}
 	}
 	if got := held(t, conn); !slices.Equal(got, []string{"fallback", "lan4"}) {
-		t.Errorf("after the other two withdrew beside the kill switch's failed withdrawal the table holds %q, want the switch's chain and set", got)
+		t.Errorf("after the others withdrew beside the kill switch's failed withdrawal the table holds %q, want the switch's chain and set", got)
 	}
 	if removed, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil || !removed {
 		t.Errorf("the kill switch's second withdrawal answered %v, %v", removed, err)
@@ -512,15 +516,15 @@ func TestNftablesPersistentTableIsNeverDeleted(t *testing.T) {
 		t.Fatalf("the table outlived its owner with the flags %#x (%v), want persist", tables[unix.NFPROTO_INET], err)
 	}
 	for i, o := range owners {
-		chain := Chain{Table: Table, Name: o.chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}
+		chain := Chain{Table: Table, Name: o.Chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}
 		read, err := Contents{Chains: []Chain{chain}}.Read(conn, tables, unix.NFPROTO_INET, Scope{Chains: []string{chain.Name}})
 		if err != nil || !strings.Contains(read.Fault, orphanedFix) || read.Remake() {
-			t.Errorf("the %s reads the persistent table back as %+v (%v), want a fault naming the delete and nothing to remake", owners[i].name, read, err)
+			t.Errorf("the %s reads the persistent table back as %+v (%v), want a fault naming the delete and nothing to remake", owners[i].Name, read, err)
 		}
 	}
-	for _, owner := range []int{2, 0, 1} {
+	for _, owner := range []int{2, 0, 3, 1} {
 		if _, err := hs[owner].Withdraw(conn, ownerScope(owner)); err != nil {
-			t.Fatalf("the %s's withdrawal from the persistent table: %v", owners[owner].name, err)
+			t.Fatalf("the %s's withdrawal from the persistent table: %v", owners[owner].Name, err)
 		}
 	}
 	if tables, err := Tables(conn, Table); err != nil || tables[unix.NFPROTO_INET]&tablePersist == 0 {
@@ -561,10 +565,10 @@ func TestNftablesTableALiveSocketOwnsReadsAsThatSocketsOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, o := range owners {
-				chain := Chain{Table: Table, Name: o.chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}
+				chain := Chain{Table: Table, Name: o.Chains[0], Type: "filter", Hook: unix.NF_INET_FORWARD}
 				read, err := Contents{Chains: []Chain{chain}}.Read(conn, tables, unix.NFPROTO_INET, Scope{Chains: []string{chain.Name}})
 				if err != nil || !strings.Contains(read.Fault, c.fault) {
-					t.Errorf("the %s reads the owned table back as %+v (%v), want a fault naming the socket that owns it", owners[i].name, read, err)
+					t.Errorf("the %s reads the owned table back as %+v (%v), want a fault naming the socket that owns it", owners[i].Name, read, err)
 				}
 			}
 			if err := conn.Batch([]Request{DeleteTable(unix.NFPROTO_INET, Table)}); !errors.Is(err, unix.EPERM) {
@@ -595,8 +599,10 @@ func TestNftablesLastTwoWithdrawalsAtOnceLeaveEmptyTable(t *testing.T) {
 	sockets := []*Conn{dial(t), dial(t)}
 	for turn := range concurrentTurns {
 		hs := writeOwners(t, conn, true)
-		if _, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil {
-			t.Fatalf("turn %d: the kill switch's withdrawal: %v", turn, err)
+		for _, owner := range []int{2, 3} {
+			if _, err := hs[owner].Withdraw(conn, ownerScope(owner)); err != nil {
+				t.Fatalf("turn %d: the %s's withdrawal: %v", turn, owners[owner].Name, err)
+			}
 		}
 		start := make(chan struct{})
 		removed, errs := make([]bool, 2), make([]error, 2)
@@ -613,7 +619,7 @@ func TestNftablesLastTwoWithdrawalsAtOnceLeaveEmptyTable(t *testing.T) {
 		wg.Wait()
 		for i, owner := range []int{0, 1} {
 			if errs[i] != nil || !removed[i] {
-				t.Errorf("turn %d: the %s's withdrawal answered %v, %v", turn, owners[owner].name, removed[i], errs[i])
+				t.Errorf("turn %d: the %s's withdrawal answered %v, %v", turn, owners[owner].Name, removed[i], errs[i])
 			}
 		}
 		if got := held(t, conn); len(got) != 0 || !tableGone(t, conn) {
@@ -684,7 +690,7 @@ func TestNftablesHolderThatNeverWroteOrFailedDoesNotHoldTheTable(t *testing.T) {
 		t.Fatalf("write the filter's chain and set: %v", err)
 	}
 	// a rule in a chain that is not there, which nf_tables refuses with the whole transaction
-	refused, err := Chain{Table: Table, Name: owners[2].chains[0]}.Rule(unix.NFPROTO_INET, "drop", [][]byte{Verdict(Drop)})
+	refused, err := Chain{Table: Table, Name: owners[2].Chains[0]}.Rule(unix.NFPROTO_INET, "drop", [][]byte{Verdict(Drop)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,14 +742,14 @@ func TestNftablesHoldersThatFoundTheirObjectsHoldTheTable(t *testing.T) {
 	earlier := dial(t)
 	for _, owner := range []int{1, 2} {
 		if err := earlier.Batch(ownerRequests(t, owner, true)); err != nil {
-			t.Fatalf("write the %s's chain and set as an earlier instance left them: %v", owners[owner].name, err)
+			t.Fatalf("write the %s's chain and set as an earlier instance left them: %v", owners[owner].Name, err)
 		}
 	}
 	hs := make([]Hold, len(owners))
 	t.Cleanup(func() { release(hs) })
 	for _, owner := range []int{1, 2, 1} {
 		if err := hs[owner].Found(conn); err != nil {
-			t.Fatalf("the %s's find: %v", owners[owner].name, err)
+			t.Fatalf("the %s's find: %v", owners[owner].Name, err)
 		}
 	}
 	if _, err := hs[2].Withdraw(conn, ownerScope(2)); err != nil {
@@ -769,9 +775,9 @@ func TestNftablesHolderWritingAgainAfterItsWithdrawalHoldsTheTable(t *testing.T)
 	netnstest.EnterEmptyLoopbackDown(t)
 	conn := dial(t)
 	hs := writeOwners(t, conn, true)
-	for _, owner := range []int{2, 0} {
+	for _, owner := range []int{2, 3, 0} {
 		if _, err := hs[owner].Withdraw(conn, ownerScope(owner)); err != nil {
-			t.Fatalf("the %s's withdrawal: %v", owners[owner].name, err)
+			t.Fatalf("the %s's withdrawal: %v", owners[owner].Name, err)
 		}
 	}
 	if err := hs[0].Write(conn, ownerRequests(t, 0, true)); err != nil {
@@ -806,10 +812,10 @@ func TestNftablesHolderWhoseObjectsAreGoneEndsItsHoldAtItsWithdrawal(t *testing.
 	t.Cleanup(func() { release(hs) })
 	for _, owner := range []int{1, 2} {
 		if err := hs[owner].Write(conn, ownerRequests(t, owner, true)); err != nil {
-			t.Fatalf("write the %s's chain and set: %v", owners[owner].name, err)
+			t.Fatalf("write the %s's chain and set: %v", owners[owner].Name, err)
 		}
 	}
-	chain, set := Chain{Table: Table, Name: owners[2].chains[0]}, Set{Table: Table, Name: owners[2].sets[0]}
+	chain, set := Chain{Table: Table, Name: owners[2].Chains[0]}, Set{Table: Table, Name: owners[2].Sets[0]}
 	if err := dial(t).Batch([]Request{chain.Flush(unix.NFPROTO_INET), chain.Delete(unix.NFPROTO_INET), set.Delete(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("delete the kill switch's chain and set through another socket: %v", err)
 	}
