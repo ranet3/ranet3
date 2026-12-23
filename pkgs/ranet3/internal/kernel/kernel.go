@@ -1198,8 +1198,8 @@ func (r *Reconciler) DerivedRules() []DumpedRule {
 
 // SetEnabled waits for a sourced enable, which preserves the previous
 // stop's hold policy unless the loop claims success, and for the last
-// withdrawal of a failed mesh, where a disable answers with an error unless
-// that withdrawal took the kill switch and failed nothing (leftBehind).
+// withdrawal of a failed mesh, where a disable answers with an error if that
+// withdrawal failed, left a kill switch or could not tell (leftBehind).
 // The client serializes SetEnabled and DropHold under one lock.
 func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 	if !on || r.Table().Sourced == nil {
@@ -1680,7 +1680,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		switch {
 		case !r.enabled.Load():
 			// Even while stopped, the down set can change on reload or need repair
-			// after another writer removes a route.
+			// after another writer deletes a rule of it.
 			started := time.Now()
 			r.routePass = Stats{Stopped: true}
 			var err error
