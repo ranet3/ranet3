@@ -280,3 +280,22 @@ func TestTrustStatusGivesTheResetFactsWhileACompromisedSignersSnapshotServes(t *
 		})
 	}
 }
+
+// A file with the held digest and another signer replaces a snapshot whose own signer is not listed, which the event tells
+func TestTrustEqualFileOfAListedSignerIsAccepted(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+	f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+	signed, _ := signedBy(t, f.firstProof.Payload, f.newPrivate, f.newKey)
+	if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || result.Row != trustdoc.D20 || result.Prepared == nil || !bytes.Equal(result.Prepared.Verified.Key.DER, f.newKey.DER) {
+		t.Fatalf("equal file of a listed signer: row %s, prepared %t, %v", result.Row, result.Prepared != nil, err)
+	}
+	want := map[string]string{"path": f.cfg.Auth.Trust, "height": "1", "digest": hex.EncodeToString(f.firstProof.Digest[:])}
+	if len(result.Events) != 1 || result.Events[0].Kind != "trust.accepted" || !equalTrustAttrs(result.Events[0].Attrs, want) {
+		t.Fatalf("events %+v, want trust.accepted with %v", result.Events, want)
+	}
+}

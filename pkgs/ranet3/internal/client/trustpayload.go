@@ -56,7 +56,7 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, ent
 		}
 	}
 	switch r.Row {
-	case trustdoc.D2, trustdoc.D7, trustdoc.D8, trustdoc.D21:
+	case trustdoc.D2, trustdoc.D7, trustdoc.D8, trustdoc.D20, trustdoc.D21:
 		if r.Offered != nil {
 			attrs["height"] = fmt.Sprint(r.Offered.Verified.Payload.Height)
 			attrs["digest"] = hex.EncodeToString(r.Offered.Verified.Digest[:])
