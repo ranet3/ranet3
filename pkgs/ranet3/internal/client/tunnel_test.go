@@ -886,6 +886,44 @@ func TestWithdrawnChildSAAsksOnceForItsReplacement(t *testing.T) {
 	}
 }
 
+// an ask for the replacement of a Child SA the peer deleted that the session skips, as it does within the retry delay of a failed rekey, is made again by a batch rekeyAskInterval later, until the session takes one
+// one that failed is not, since the session's schedule retries it
+func TestSkippedAskForAReplacementIsMadeAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skips   int
+		results []error
+		asks    int
+	}{
+		{"skipped", 3, []error{nil}, 4},
+		{"failed", 0, []error{errSessionRekeyRefused, nil}, 1},
+	} {
+		t.Run(tc.name, bubble.Run(func(t *testing.T) {
+			child := tunnelChild(1)
+			sess := &handlerSession{rekeySkips: tc.skips, rekeyResults: tc.results}
+			tun, err := sessionTunnel(sess, child, esp.DefaultReplayWindow, func(error) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tun.launchAsk = func(ask func()) { ask() }
+			if err := sess.retire(child.LocalSPI); err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.asks + 2 {
+				for range 3 {
+					if _, err := tun.reserve(1); !errors.Is(err, errNoChildSA) {
+						t.Fatalf("reserve after the peer's Delete = %v, want errNoChildSA", err)
+					}
+				}
+				if want := min(i+1, tc.asks); sess.asked != want {
+					t.Fatalf("%s after the first batch that found no SA the session was asked %d times for a replacement, want %d", time.Duration(i)*rekeyAskInterval, sess.asked, want)
+				}
+				time.Sleep(rekeyAskInterval)
+			}
+		}))
+	}
+}
+
 // A spent sequence space ends the SA, not the session. RFC 4303 section 3.3.3
 // forbids reusing a sequence number, so refusing to send is right. RFC 7296
 // section 1.3.1 says what to do about it ("A failed attempt to create a

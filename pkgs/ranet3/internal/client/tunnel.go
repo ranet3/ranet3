@@ -52,7 +52,7 @@ type tunnel struct {
 	// the first ask goes straight through. See requestRekey.
 	askedAt atomic.Int64
 	started time.Time
-	// replacing marks the outbound SA gone as asked for, and install clears it
+	// replacing marks the outbound SA gone as asked for, and install or an ask the session skipped clears it
 	replacing atomic.Bool
 	// askJitter draws the first ask's delay past the sequence mark below its bound, and nil draws it at random
 	askJitter func(bound time.Duration) time.Duration
@@ -199,8 +199,12 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 	// a failed rekey leaves the IKE SA up and the schedule retries
 	t.rekey = func() bool {
 		started, err := sess.RekeyChildIfReady()
-		if err != nil {
+		switch {
+		case err != nil:
 			refused(err)
+		case !started:
+			// the session's schedule retries a rekey that failed and knows nothing of one it skipped, so a later batch asks again for the outbound SA gone
+			t.replacing.Store(false)
 		}
 		return started
 	}
