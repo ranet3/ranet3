@@ -98,6 +98,9 @@ const (
 	// echoIdle ends an echo mapping with no request out or reply in for this
 	// long, the least RFC 5508 REQ-2 allows
 	echoIdle = time.Minute
+	// A socket close can wait up to the longest retry for its reader to end.
+	icmpRetryMin = time.Millisecond
+	icmpRetryMax = 100 * time.Millisecond
 
 	// The shares Within takes of memory: the budget B is half of what Go's
 	// limit leaves past the node's own heap, since the limit holds it twice,

@@ -23,21 +23,12 @@ func TestUDPMappingAgeIgnoresWallSteps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := loopbackServer(t, netip.MustParseAddr("127.0.0.1"))
 			h := newRelayHarness(t, nil)
-			monotonic := time.Now()
-			h.mu.Lock()
-			h.clock = time.Unix(0, monotonic.UnixNano())
-			h.mu.Unlock()
-			h.x.udp.now = func() time.Time {
-				h.mu.Lock()
-				defer h.mu.Unlock()
-				return monotonic
-			}
+			h.clock = time.Now()
+			h.x.udp.epoch = h.clock
 			leaf := netip.AddrPortFrom(leaf4, freeUDPPort(t, leaf4))
 			h.x.udp.take(udpDatagram(leaf, serverAt(server), []byte("leaves")), false)
 			readDatagramFrom(t, server, []byte("leaves"))
-			h.mu.Lock()
-			h.clock = h.clock.Add(tc.step)
-			h.mu.Unlock()
+			h.stepWall(t, tc.step)
 			var age time.Duration
 			for _, at := range []struct {
 				age  time.Duration
@@ -48,9 +39,6 @@ func TestUDPMappingAgeIgnoresWallSteps(t *testing.T) {
 				{mappingTimeout - time.Nanosecond, true},
 				{mappingTimeout, false},
 			} {
-				h.mu.Lock()
-				monotonic = monotonic.Add(at.age - age)
-				h.mu.Unlock()
 				h.advance(at.age - age)
 				age = at.age
 				if _, live := h.mappingOf(leaf); live != at.live {

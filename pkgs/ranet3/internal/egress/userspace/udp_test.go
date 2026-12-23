@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 
@@ -100,6 +101,7 @@ func newRelayHarnessOn(t *testing.T, clock tcpip.Clock, change func(*Runtime, *e
 	x.answers = h.mesh.OpenLane()
 	h.lane = h.mesh.OpenLane()
 	x.udp.now, x.echo.now = h.now, h.now
+	x.echo.epoch = h.clock
 	if x.tcp.holds != nil {
 		x.tcp.holds.now = h.now
 	}
@@ -119,13 +121,26 @@ func holdOnly(rt *Runtime, addresses ...netip.Addr) {
 	rt.Platform.Held = (&fakePlatform{held: addresses}).platform().Held
 }
 
+// The first word of time.Time holds the wall reading. Check both readings
+// so a change to that layout cannot silently turn this into an ordinary tick.
+func (h *relayHarness) stepWall(t *testing.T, step time.Duration) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	before := h.clock
+	shifted := before.Add(step)
+	*(*uint64)(unsafe.Pointer(&h.clock)) = *(*uint64)(unsafe.Pointer(&shifted))
+	if h.clock.Sub(before) != 0 || h.clock.Round(0).Sub(before.Round(0)) != step {
+		t.Fatal("could not step the wall clock alone")
+	}
+}
+
 // advance moves the clock on by d and ends what is past its time then
 func (h *relayHarness) advance(d time.Duration) {
 	h.mu.Lock()
 	h.clock = h.clock.Add(d)
-	now := h.clock
 	h.mu.Unlock()
-	h.x.expire(now)
+	h.x.expire()
 }
 
 func (h *relayHarness) preparedSoFar() []netip.AddrPort {
@@ -594,7 +609,6 @@ func TestDatagramCrossingThePassThatClosesItsDestinationLeaves(t *testing.T) {
 	readDatagramFrom(t, server, []byte("opens"))
 	h.mu.Lock()
 	h.clock = h.clock.Add(mappingTimeout + time.Second)
-	now := h.clock
 	h.mu.Unlock()
 	raw := udpDatagram(leaf, serverAt(server), []byte("crosses the pass"))
 	d, _ := readDatagram(raw)
@@ -602,7 +616,7 @@ func TestDatagramCrossingThePassThatClosesItsDestinationLeaves(t *testing.T) {
 	if dst == nil {
 		t.Fatalf("open refused an open destination: %s", reason)
 	}
-	h.x.expire(now)
+	h.x.expire()
 	if !ended(m) {
 		t.Fatal("the pass past the mapping's time left it open")
 	}

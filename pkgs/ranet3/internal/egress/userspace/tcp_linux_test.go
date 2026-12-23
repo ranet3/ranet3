@@ -439,6 +439,10 @@ func TestConnectionWhoseMappingsPortAHostListenerTookLeavesFromAnotherPort(t *te
 	if err := unix.Listen(listener, 1); err != nil {
 		t.Fatalf("listen on port %d beside the mapping's socket: %v", m.outside.Port(), err)
 	}
+	_, err := r.mappings.bind(tcpSocket(t), m.inside)
+	if call, ok := errors.AsType[*os.SyscallError](err); !ok || call.Syscall != "bind" || !errors.Is(err, unix.EADDRINUSE) {
+		t.Fatalf("occupied mapping returned %v, want bind EADDRINUSE", err)
+	}
 	again, held, failure := r.dial(context.Background(), leaf, servers[1])
 	if again == nil {
 		t.Fatalf("dial from %s toward %s once a listener took its port: %v", leaf, servers[1], failure.err)
@@ -875,6 +879,104 @@ func TestEndedConnectionWhoseCloseReturnsAPortTakenErrnoIsNotDialedAgain(t *test
 	defer mappings.mu.Unlock()
 	if inside, outside := len(mappings.byInside), len(mappings.byOutside); inside != 0 || outside != 0 {
 		t.Errorf("the mapping tables hold %d entries by inside endpoint and %d by outside endpoint once the dial failed, want none", inside, outside)
+	}
+}
+
+func TestProhibitedDialUsesOnePort(t *testing.T) {
+	claim(t)
+	serversOnce.Do(func() { serversErr = addServers() })
+	if serversErr != nil {
+		t.Fatal(serversErr)
+	}
+	// A full accept queue leaves the dial in SYN-SENT until the ICMP reply.
+	listener, err := unix.Socket(unix.AF_INET6, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(listener)
+	if err := unix.Bind(listener, sockaddrOf(netip.AddrPortFrom(rigServer6.Addr(), 0))); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Listen(listener, 0); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := sockaddrPort(bound)
+	filler, err := net.DialTimeout("tcp6", server.String(), exitWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filler.Close()
+	for _, queued := range []bool{true, false} {
+		t.Run(fmt.Sprintf("queued=%t", queued), func(t *testing.T) {
+			h := newRelayHarness(t, nil)
+			h.reach = server.Addr()
+			sniff, err := unix.Socket(unix.AF_INET6, unix.SOCK_RAW, unix.IPPROTO_TCP)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(sniff)
+			var attempts atomic.Int32
+			socket := make(chan int, 1)
+			prepare := h.x.rt.Platform.Prepare
+			h.x.rt.Platform.Prepare = func(network string, to netip.AddrPort, raw syscall.RawConn) error {
+				if err := prepare(network, to, raw); err != nil || network != "tcp6" {
+					return err
+				}
+				if attempts.Add(1) > 1 {
+					return unix.ECONNREFUSED
+				}
+				var dupErr error
+				if err := raw.Control(func(fd uintptr) {
+					var dup int
+					dup, dupErr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+					socket <- dup
+				}); err != nil {
+					return err
+				}
+				return dupErr
+			}
+			leaf := netip.AddrPortFrom(leaf6, freeTCPPort(t, server.Addr()))
+			if reason := h.syn(t, leaf, server); reason != "" {
+				t.Fatalf("refused SYN for %s", reason)
+			}
+			var fd int
+			select {
+			case fd = <-socket:
+				defer unix.Close(fd)
+			case <-time.After(exitWait):
+				t.Fatal("dial did not start")
+			}
+			seq := sentSequence(t, sniff, leaf, server) - 1
+			local, err := unix.Getsockname(fd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !queued {
+				if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			icmpErrorAbout(t, 1, 1, sockaddrPort(local), server, seq)
+			answer := h.waitLaid(t, "the answer to the SYN", func(raw []byte) bool {
+				p, ok := parse(raw)
+				return ok && p.dst == leaf.Addr()
+			})
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("prohibited dial tried %d ports, want one", got)
+			}
+			p, _ := parse(answer)
+			if queued {
+				if p.protocol != protoICMPv6 || p.kind != 1 || p.code != 1 || p.src != sockaddrPort(local).Addr() {
+					t.Error("the ICMPv6 prohibition did not reach the leaf from its sender")
+				}
+			} else if !p.resetToward(leaf) {
+				t.Error("dial without a queued error sent no reset")
+			}
+		})
 	}
 }
 

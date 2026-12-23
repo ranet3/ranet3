@@ -444,7 +444,7 @@ func TestEchoMappingOutlivesAPassAsItsRequestLeaves(t *testing.T) {
 		now := h.now()
 		if armed {
 			armed = false
-			h.x.echo.expire(now.Add(2 * echoIdle))
+			h.x.echo.expire()
 		}
 		return now
 	}

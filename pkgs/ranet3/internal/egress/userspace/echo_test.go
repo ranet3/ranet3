@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -42,6 +43,64 @@ func (h *relayHarness) endsAt(t *testing.T, end time.Time) {
 	h.advance(time.Nanosecond)
 	if live, open := h.echoHeld(); live != 0 || open != 0 {
 		t.Errorf("%d mappings and %d flows where the mapping ends, want none", live, open)
+	}
+}
+
+func TestICMPReaderWaitsForMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ms = time.Millisecond
+		for _, end := range []error{errEchoClosed, unix.EBADF} {
+			reads := []struct {
+				wait time.Duration
+				err  error
+			}{
+				{0, unix.ENOMEM}, {ms, unix.ENOBUFS}, {2 * ms, unix.ENOMEM},
+				{4 * ms, unix.ENOMEM}, {8 * ms, unix.ENOMEM}, {16 * ms, unix.ENOMEM},
+				{32 * ms, unix.ENOMEM}, {64 * ms, unix.ENOMEM}, {100 * ms, unix.ENOMEM},
+				{100 * ms, nil}, {0, unix.ENOMEM}, {ms, unix.EINTR}, {0, unix.EHOSTUNREACH}, {0, end},
+			}
+			last := time.Now()
+			i := 0
+			readICMP(func() error {
+				if i == len(reads) {
+					t.Fatalf("read again after %v", end)
+				}
+				read := reads[i]
+				if got := time.Since(last); got != read.wait {
+					t.Fatalf("wait before read %d was %s, want %s", i, got, read.wait)
+				}
+				last = time.Now()
+				i++
+				return read.err
+			})
+			if i != len(reads) {
+				t.Fatalf("reader stopped after %d reads, want %d", i, len(reads))
+			}
+		}
+	})
+}
+
+func TestEchoMappingAgeIgnoresWallSteps(t *testing.T) {
+	host := onEchoHost(t)
+	for _, step := range []time.Duration{-2 * echoIdle, 2 * echoIdle} {
+		t.Run(step.String(), func(t *testing.T) {
+			h := newRelayHarness(t, nil)
+			e := h.x.echo
+			h.clock = time.Now()
+			e.epoch = h.clock
+			var m *echoMapping
+			var reason string
+			host(func() {
+				m, reason = e.mapping(echoQuery{from: leaf6, to: netip.IPv6Loopback(), id: 7})
+			})
+			if m == nil {
+				t.Fatalf("mapping refused for %s", reason)
+			}
+			m.touch(e.elapsed())
+			m.sending.Add(-1)
+			h.stepWall(t, step)
+			h.endsAt(t, h.now().Add(echoIdle))
+		})
 	}
 }
 
