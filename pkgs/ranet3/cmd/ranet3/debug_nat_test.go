@@ -25,7 +25,7 @@ type natSource struct {
 func (s natSource) DebugNAT(_ context.Context, peer string, all bool) ([]control.Session, error) {
 	s.asked <- control.Request{Peer: peer, All: all}
 	sessions := []control.Session{
-		{Path: "example/gateway:0@0", Peer: "example/gateway", NAT: "behind", IKEFragments: true, IKEFragmentThreshold: 1280, Announced: true,
+		{Path: "example/gateway:0@0", Peer: "example/gateway", Remote: "198.51.100.4:13000", NAT: "behind", IKEFragments: true, IKEFragmentThreshold: 1280, Announced: true,
 			Seen:     &control.SeenAddress{Address: netip.MustParseAddrPort("203.0.113.9:40112"), Local: netip.MustParseAddrPort("192.0.2.33:13000"), Ago: control.Duration(2 * time.Second)},
 			Question: &control.SeenQuestion{Asked: true}},
 		{Path: "example/exit:0@0", Peer: "example/exit", NAT: "unknown", Question: &control.SeenQuestion{NotAsked: "unannounced"}},
@@ -56,7 +56,7 @@ func TestDebugNATAsksAndPrintsTheAnswers(t *testing.T) {
 	if asked := requireRequest("debug nat example/gateway"); asked.Peer != "example/gateway" || asked.All {
 		t.Errorf("debug nat of a peer asked %+v", asked)
 	}
-	for _, want := range []string{"Seen as", "behind", "203.0.113.9:40112", "192.0.2.33:13000", "2s ago"} {
+	for _, want := range []string{"Seen as", "behind", "203.0.113.9:40112", "192.0.2.33:13000", "2s ago", "NAT: unknown whether peers see 192.0.2.33:13000 as one address and port"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("debug nat printed %q, want it to carry %q", out, want)
 		}
