@@ -182,8 +182,11 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 		d.refused(a, err)
 		return refused
 	}
-	a.settled = make(chan struct{})
-	settle := sync.OnceFunc(func() { close(a.settled) })
+	settled := make(chan struct{})
+	set.mu.Lock()
+	a.settled = settled
+	set.mu.Unlock()
+	settle := sync.OnceFunc(func() { close(settled) })
 	d.working.Go(func() {
 		defer settle()
 		sess, accepted, err := link.Serve(attempt)
