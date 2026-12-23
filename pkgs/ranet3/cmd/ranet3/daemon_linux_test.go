@@ -958,6 +958,38 @@ func TestDaemonWarnsOfTheReloadItRefuses(t *testing.T) {
 	leftNothing(t, f, was)
 }
 
+// The file is in force though the saved exit choice did not end, so the warning says that it was applied.
+func TestDaemonWarnsOfTheReloadItAppliesWithAnError(t *testing.T) {
+	claimNamespace(t)
+	var logged lockedLog
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	f := writeDaemon(t, leafCaps)
+	var bus atomic.Pointer[events.Bus]
+	code := runAsync(f, watched(&bus))
+	waitTill(t, "the start", func() bool { return recorded(&bus, "daemon.started") != 0 })
+	if err := os.Mkdir(filepath.Join(f.opts.stateDir, "exit"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(f.opts.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.opts.configPath, []byte(strings.Replace(string(text), leafCaps, "\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signalSelf(t, syscall.SIGHUP)
+	waitTill(t, "the reload", func() bool { return recorded(&bus, "daemon.reload") == 1 })
+	waitTill(t, "the reload's warning", func() bool { return strings.Contains(logged.String(), "the saved exit choice did not end") })
+	if got := logged.String(); !strings.Contains(got, `level=WARN msg="reload applied with an error" err=`) || strings.Contains(got, "reload failed") {
+		t.Errorf("the daemon logged:\n%s", got)
+	}
+	signalSelf(t, syscall.SIGTERM)
+	if got := exited(t, code); got != 0 {
+		t.Errorf("the daemon exited %d after SIGTERM", got)
+	}
+}
+
 func TestDaemonRestartsFromStoredTrustWithoutUsableOffer(t *testing.T) {
 	claimNamespace(t)
 	for _, offer := range []string{"absent", "unverifiable"} {
