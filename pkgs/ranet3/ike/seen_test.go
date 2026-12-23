@@ -221,7 +221,7 @@ func askedSeen(t *testing.T, s *Session) SeenAddress {
 	case <-time.After(answerBudget):
 		t.Fatal("no answer arrived")
 	}
-	seen, _ := s.Seen()
+	_, seen := s.SeenState()
 	return seen
 }
 
@@ -285,7 +285,6 @@ func TestAcceptedObservationComparedWithLocalAddressAndPort(t *testing.T) {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			p, events := seenPeer(t, true)
 			s := p.session
-			_, next := s.Seen()
 			asked := s.AskSeen(t.Context())
 			if !asked.Started() {
 				t.Fatalf("the session asked nothing, for %q", asked.NotAsked)
@@ -304,14 +303,12 @@ func TestAcceptedObservationComparedWithLocalAddressAndPort(t *testing.T) {
 			answer := test.seen(local)
 			p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(answer))})
 			synctest.Wait()
-			for name, closed := range map[string]<-chan struct{}{"Seen's": next, "the question's": answered} {
-				select {
-				case <-closed:
-				default:
-					t.Fatalf("the answer closed not %s channel", name)
-				}
+			select {
+			case <-answered:
+			default:
+				t.Fatal("the answer closed not the question's channel")
 			}
-			seen, _ := s.Seen()
+			_, seen := s.SeenState()
 			if seen.Address != answer || seen.Local != local || !seen.At.Equal(time.Now()) {
 				t.Errorf("the session took %+v, want %s seen from %s now", seen, answer, local)
 			}
@@ -324,42 +321,6 @@ func TestAcceptedObservationComparedWithLocalAddressAndPort(t *testing.T) {
 			}
 		}))
 	}
-}
-
-// the answer is recorded before the channel Seen gave closes, so whoever wakes on the channel finds the event recorded
-func TestAnswerIsRecordedBeforeItsWaitersWake(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		p, _ := chainPeer(t, time.Now())
-		s := newSession(p.session.mux, nil, p.old, RekeyTiming{}, p.session.suites, true, nil)
-		p.session, s.announced = s, true
-		_, next := s.Seen()
-		var recorded, woken atomic.Bool
-		s.events = func(_, _ identity.Identity, kind string, _ ...slog.Attr) {
-			if kind != "ike.seen" {
-				return
-			}
-			recorded.Store(true)
-			select {
-			case <-next:
-				woken.Store(true)
-			default:
-			}
-		}
-		runSession(t, s)
-		synctest.Wait()
-		ask(t, s)
-		request, _ := p.next("the question", INFORMATIONAL, false)
-		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(addrOf(p.addr)))})
-		synctest.Wait()
-		if !recorded.Load() || woken.Load() {
-			t.Errorf("the answer was recorded %v, its channel closed by then %v, want it recorded first", recorded.Load(), woken.Load())
-		}
-		select {
-		case <-next:
-		default:
-			t.Error("the answer closed no channel")
-		}
-	})(t)
 }
 
 func TestSeenAddressEntry(t *testing.T) {
@@ -403,17 +364,11 @@ func TestUnreadableAnswerLeavesWhatWasKnown(t *testing.T) {
 			s.seenMu.Lock()
 			s.nat = NATBehind
 			s.seenMu.Unlock()
-			_, next := s.Seen()
 			ask(t, s)
 			request, _ := p.next("the question", INFORMATIONAL, false)
 			p.reply(INFORMATIONAL, request.MessageID, answer)
 			synctest.Wait()
-			select {
-			case <-next:
-				t.Error("an answer that does not read closed the channel")
-			default:
-			}
-			if seen, _ := s.Seen(); seen.Address.IsValid() {
+			if _, seen := s.SeenState(); seen != (SeenAddress{}) {
 				t.Errorf("the session took %+v", seen)
 			}
 			if got := s.NAT(); got != NATBehind {
@@ -433,16 +388,15 @@ func TestNetworkChangeDropsTheAnswerToAnEarlierQuestion(t *testing.T) {
 	for _, resent := range []bool{false, true} {
 		name := map[bool]string{false: "answered before a retransmission", true: "answered after a retransmission that went after the change"}[resent]
 		t.Run(name, bubble.Run(func(t *testing.T) {
-			p, events := seenPeer(t, true)
+			p, events := seenPeerWithHub(t, true, &transport.Hub{})
 			s := p.session
 			s.seenMu.Lock()
 			s.nat = NATNone
 			s.seenMu.Unlock()
-			_, next := s.Seen()
 			ask(t, s)
 			request, _ := p.next("the question", INFORMATIONAL, false)
 			time.Sleep(seenPostSendChangeDelay)
-			s.NetworkChanged()
+			s.hub.NetworkChanged()
 			if got := s.NAT(); got != NATUnknown {
 				t.Errorf("the session finds NAT %s after the change, want unknown", got)
 			}
@@ -455,13 +409,8 @@ func TestNetworkChangeDropsTheAnswerToAnEarlierQuestion(t *testing.T) {
 			local := addrOf(p.addr)
 			p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(local))})
 			synctest.Wait()
-			select {
-			case <-next:
-				t.Fatal("the session took the answer to a question first sent before the change")
-			default:
-			}
-			if got := s.NAT(); got != NATUnknown || len(events.events()) != 0 {
-				t.Errorf("the session finds NAT %s and recorded %v after the answer to an earlier question", got, events.events())
+			if nat, seen := s.SeenState(); nat != NATUnknown || seen != (SeenAddress{}) || len(events.events()) != 0 {
+				t.Fatalf("the session finds NAT %s, took %+v and recorded %v after the answer to a question first sent before the change", nat, seen, events.events())
 			}
 			idleFor(seenAskInterval, s)
 			if !ask(t, s) {
@@ -470,13 +419,8 @@ func TestNetworkChangeDropsTheAnswerToAnEarlierQuestion(t *testing.T) {
 			request, _ = p.next("the question after the change", INFORMATIONAL, false)
 			p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(local))})
 			synctest.Wait()
-			select {
-			case <-next:
-			default:
-				t.Fatal("the session dropped the answer to a question sent after the change")
-			}
-			if got := s.NAT(); got != NATNone {
-				t.Errorf("the session finds NAT %s after the answer, want none", got)
+			if nat, seen := s.SeenState(); nat != NATNone || seen.Address != local || len(events.events()) != 1 {
+				t.Errorf("the session finds NAT %s, took %+v and recorded %v after the answer to a question sent after the change, want none and %s once", nat, seen, events.events(), local)
 			}
 		}))
 	}
@@ -698,40 +642,22 @@ func TestQuestionIsToldStartedBeforeItsPathIsAsked(t *testing.T) {
 
 // a network change while the question's first send waits on the path leaves the question's answer standing, since the question first went out after the change
 func TestNetworkChangeWhileTheQuestionWaitsOnThePathKeepsItsAnswer(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		hub  *transport.Hub
-	}{
-		{"session", nil},
-		{"hub", &transport.Hub{}},
-	} {
-		t.Run(tc.name, bubble.Run(func(t *testing.T) {
-			p, events := seenPeerWithHub(t, true, tc.hub)
-			s := p.session
-			stallFirstLookup(s)
-			_, next := s.Seen()
-			if asked := s.AskSeen(t.Context()); !asked.Started() {
-				t.Fatalf("AskSeen read the question as not asked, for %q", asked.NotAsked)
-			}
-			time.Sleep(seenMidLookupChangeDelay)
-			if tc.hub == nil {
-				s.NetworkChanged()
-			} else {
-				tc.hub.NetworkChanged()
-			}
-			request, _ := p.next("the question", INFORMATIONAL, false)
-			p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(addrOf(p.addr)))})
-			synctest.Wait()
-			select {
-			case <-next:
-			default:
-				t.Fatal("the session dropped the answer to a question that first went out after the change")
-			}
-			if got := s.NAT(); got != NATNone || len(events.events()) != 1 {
-				t.Errorf("the session finds NAT %s and recorded %v after the answer, want none and the answer recorded once", got, events.events())
-			}
-		}))
-	}
+	bubble.Run(func(t *testing.T) {
+		p, events := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		stallFirstLookup(s)
+		if asked := s.AskSeen(t.Context()); !asked.Started() {
+			t.Fatalf("AskSeen read the question as not asked, for %q", asked.NotAsked)
+		}
+		time.Sleep(seenMidLookupChangeDelay)
+		s.hub.NetworkChanged()
+		request, _ := p.next("the question", INFORMATIONAL, false)
+		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(addrOf(p.addr)))})
+		synctest.Wait()
+		if got := s.NAT(); got != NATNone || len(events.events()) != 1 {
+			t.Errorf("the session finds NAT %s and recorded %v after the answer, want none and the answer recorded once", got, events.events())
+		}
+	})(t)
 }
 
 // Handoff and cancellation can both be ready. Run must reject an already canceled ask as SeenLate.
@@ -926,12 +852,11 @@ func TestAskOfAnEndedSessionReadsEnded(t *testing.T) {
 	})(t)
 }
 
-// Answered belongs to one question. The channel from Seen stays open until an observation is accepted.
+// Answered belongs to one question, and closes at a refusal of that question as well
 func TestQuestionsChannelIsItsOwn(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
-		p, _ := seenPeer(t, true)
+		p, events := seenPeer(t, true)
 		s := p.session
-		_, before := s.Seen()
 		first := s.AskSeen(t.Context())
 		request, _ := p.next("the first question", INFORMATIONAL, false)
 		if overlapping := s.AskSeen(t.Context()); overlapping.Started() || overlapping.NotAsked != SeenOutstanding {
@@ -939,15 +864,12 @@ func TestQuestionsChannelIsItsOwn(t *testing.T) {
 		}
 		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(addrOf(p.addr)))})
 		synctest.Wait()
-		for name, closed := range map[string]<-chan struct{}{"Seen's": before, "the first question's": first.Answered} {
-			select {
-			case <-closed:
-			default:
-				t.Fatalf("the first answer closed not %s channel", name)
-			}
+		select {
+		case <-first.Answered:
+		default:
+			t.Fatal("the first answer closed not the first question's channel")
 		}
 		idleFor(seenAskInterval, s)
-		_, next := s.Seen()
 		second := s.AskSeen(t.Context())
 		if !second.Started() {
 			t.Fatalf("the session asked nothing an interval on, for %q", second.NotAsked)
@@ -965,10 +887,8 @@ func TestQuestionsChannelIsItsOwn(t *testing.T) {
 		default:
 			t.Error("the refusal left the second question's channel open")
 		}
-		select {
-		case <-next:
-			t.Error("a refusal closed Seen's channel")
-		default:
+		if got := events.events(); len(got) != 1 {
+			t.Errorf("the session recorded %v, want the first answer alone", got)
 		}
 	})(t)
 }
@@ -1195,10 +1115,9 @@ func TestSeenAnswerRequiresEmptySPI(t *testing.T) {
 
 		prior := netip.MustParseAddrPort("192.0.2.1:4500")
 		reply(seenNotify(encodeSeen(prior)))
-		saved, next := s.Seen()
-		nat := s.NAT()
-		if saved.Address != prior || nat != NATBehind || next == nil {
-			t.Fatalf("got %+v and NAT %v, want %v behind a NAT and a channel", saved, nat, prior)
+		nat, saved := s.SeenState()
+		if saved.Address != prior || nat != NATBehind {
+			t.Fatalf("got %+v and NAT %v, want %v behind a NAT", saved, nat, prior)
 		}
 		if got := seen.events(); len(got) != 1 {
 			t.Fatalf("got %d ike.seen events after the first reply, want 1", len(got))
@@ -1212,14 +1131,6 @@ func TestSeenAnswerRequiresEmptySPI(t *testing.T) {
 		if gotNAT, got := s.SeenState(); gotNAT != nat || got != saved {
 			t.Errorf("SeenState() = %v, %+v, want %v, %+v", gotNAT, got, nat, saved)
 		}
-		if _, current := s.Seen(); current != next {
-			t.Error("the reply replaced the observation channel")
-		}
-		select {
-		case <-next:
-			t.Error("the reply woke an observation waiter")
-		default:
-		}
 		if got := seen.events(); len(got) != 1 {
 			t.Errorf("got %d ike.seen events after the second reply, want 1", len(got))
 		}
@@ -1227,105 +1138,69 @@ func TestSeenAnswerRequiresEmptySPI(t *testing.T) {
 }
 
 func TestSeenAnswerAcrossNetworkChange(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		hub  *transport.Hub
-	}{
-		{"session change at the time of the first send", nil},
-		{"hub change after the first send", &transport.Hub{}},
-	} {
-		t.Run(tc.name, bubble.Run(func(t *testing.T) {
-			p, events := seenPeerWithHub(t, true, tc.hub)
-			s := p.session
+	bubble.Run(func(t *testing.T) {
+		p, events := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
 
-			answer := func(what string, address netip.AddrPort, change func()) {
-				t.Helper()
-				start := time.Now()
-				asked := s.AskSeen(t.Context())
-				if !asked.Started() {
-					t.Fatalf("%s did not start, reason %q", what, asked.NotAsked)
-				}
-				request, _ := p.next(what, INFORMATIONAL, false)
-				synctest.Wait()
-				if !time.Now().Equal(start) {
-					t.Fatalf("the clock advanced while sending %s", what)
-				}
-				if change != nil {
-					change()
-				}
-				select {
-				case <-asked.Answered:
-					t.Fatalf("%s completed before its reply", what)
-				default:
-				}
-				p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(address))})
-				synctest.Wait()
-				select {
-				case <-asked.Answered:
-				default:
-					t.Fatalf("%s did not complete", what)
-				}
+		answer := func(what string, address netip.AddrPort, change func()) {
+			t.Helper()
+			start := time.Now()
+			asked := s.AskSeen(t.Context())
+			if !asked.Started() {
+				t.Fatalf("%s did not start, reason %q", what, asked.NotAsked)
 			}
-
-			checkUnknown := func(want SeenAddress, next <-chan struct{}, wantEvents int) {
-				t.Helper()
-				if nat, seen := s.SeenState(); nat != NATUnknown || seen != want || s.NAT() != NATUnknown {
-					t.Errorf("SeenState() = %v, %+v and NAT() = %v, want unknown and %+v", nat, seen, s.NAT(), want)
-				}
-				if got, ch := s.Seen(); got != want || ch != next || next == nil {
-					t.Fatal("the session did not keep the observation and its notification channel")
-				}
-				select {
-				case <-next:
-					t.Fatal("the session notified the observer")
-				default:
-				}
-				if n := len(events.events()); n != wantEvents {
-					t.Errorf("got %d ike.seen events, want %d", n, wantEvents)
-				}
+			request, _ := p.next(what, INFORMATIONAL, false)
+			synctest.Wait()
+			if !time.Now().Equal(start) {
+				t.Fatalf("the clock advanced while sending %s", what)
 			}
-
-			local := addrOf(p.addr)
-			reported := netip.MustParseAddrPort("192.0.2.2:4567")
-			answer("initial question", reported, nil)
-			before, next := s.Seen()
-			if n := len(events.events()); before.Address != reported || before.Local != local || s.NAT() != NATBehind || n != 1 {
-				t.Fatalf("initial answer %+v, NAT %v, %d ike.seen events", before, s.NAT(), n)
+			if change != nil {
+				change()
 			}
-
-			idleFor(seenAskInterval, s)
-			if tc.hub == nil {
-				answer("question before the change", local, s.NetworkChanged)
-			} else {
-				answer("question before the hub change", local, tc.hub.NetworkChanged)
-			}
-			checkUnknown(before, next, 1)
-
-			notAsked(t, s, SeenInterval)
-			idleFor(seenAskInterval, s)
-			if tc.hub == nil {
-				s.NetworkChanged()
-			}
-			answer("question after the change", local, nil)
 			select {
-			case _, ok := <-next:
-				if ok {
-					t.Fatal("the fresh reply sent a value instead of closing the notification channel")
-				}
+			case <-asked.Answered:
+				t.Fatalf("%s completed before its reply", what)
 			default:
-				t.Fatal("the fresh reply did not notify the observer")
 			}
-			got, ch := s.Seen()
-			if n := len(events.events()); got.Address != local || got.Local != local || s.NAT() != NATNone || n != 2 {
-				t.Errorf("after the fresh reply got %+v, NAT %v, %d ike.seen events, want %v, none, 2", got, s.NAT(), n, local)
+			p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(address))})
+			synctest.Wait()
+			select {
+			case <-asked.Answered:
+			default:
+				t.Fatalf("%s did not complete", what)
 			}
-			if ch == nil || ch == next {
-				t.Fatal("the fresh reply did not replace the notification channel")
+		}
+
+		checkUnknown := func(want SeenAddress, wantEvents int) {
+			t.Helper()
+			if nat, seen := s.SeenState(); nat != NATUnknown || seen != want || s.NAT() != NATUnknown {
+				t.Errorf("SeenState() = %v, %+v and NAT() = %v, want unknown and %+v", nat, seen, s.NAT(), want)
 			}
-			if tc.hub != nil {
-				tc.hub.NetworkChanged()
-				checkUnknown(got, ch, 2)
+			if n := len(events.events()); n != wantEvents {
+				t.Errorf("got %d ike.seen events, want %d", n, wantEvents)
 			}
-		}))
-	}
+		}
+
+		local := addrOf(p.addr)
+		reported := netip.MustParseAddrPort("192.0.2.2:4567")
+		answer("initial question", reported, nil)
+		_, before := s.SeenState()
+		if n := len(events.events()); before.Address != reported || before.Local != local || s.NAT() != NATBehind || n != 1 {
+			t.Fatalf("initial answer %+v, NAT %v, %d ike.seen events", before, s.NAT(), n)
+		}
+
+		idleFor(seenAskInterval, s)
+		answer("question before the change", local, s.hub.NetworkChanged)
+		checkUnknown(before, 1)
+
+		notAsked(t, s, SeenInterval)
+		idleFor(seenAskInterval, s)
+		answer("question after the change", local, nil)
+		_, got := s.SeenState()
+		if n := len(events.events()); got.Address != local || got.Local != local || s.NAT() != NATNone || n != 2 {
+			t.Errorf("after the fresh reply got %+v, NAT %v, %d ike.seen events, want %v, none, 2", got, s.NAT(), n, local)
+		}
+		s.hub.NetworkChanged()
+		checkUnknown(got, 2)
+	})(t)
 }

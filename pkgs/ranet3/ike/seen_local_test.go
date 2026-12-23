@@ -35,26 +35,20 @@ func TestSeenWithoutLocal(t *testing.T) {
 	} {
 		t.Run(tc.nat.String(), func(t *testing.T) {
 			old := SeenAddress{Address: tc.address, Local: local, At: time.Unix(1, 0)}
-			s := &Session{dialed: true, seen: old, seenNext: make(chan struct{})}
+			s := &Session{dialed: true, seen: old}
 			s.nat = tc.nat
-			saved, oldNext := s.Seen()
+			_, saved := s.SeenState()
 			if got := s.follows(); got != tc.follows {
 				t.Fatalf("initial follows() = %t, want %t", got, tc.follows)
 			}
 
 			rec := kindRecorder{kind: "ike.seen"}
 			var atEvent SeenAddress
-			var nextAtEvent <-chan struct{}
 			s.events = func(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
 				rec.record(local, remote, kind, attrs...)
-				atEvent, nextAtEvent = s.Seen()
-				if nat := s.NAT(); nat != NATUnknown {
+				var nat NAT
+				if nat, atEvent = s.SeenState(); nat != NATUnknown {
 					t.Errorf("NAT during recording = %v, want unknown", nat)
-				}
-				select {
-				case <-oldNext:
-					t.Error("old channel closed before recording finished")
-				default:
 				}
 			}
 
@@ -76,30 +70,12 @@ func TestSeenWithoutLocal(t *testing.T) {
 				t.Error("dialed session follows without a local address")
 			}
 
-			select {
-			case _, ok := <-oldNext:
-				if ok {
-					t.Error("old channel received a value instead of closing")
-				}
-			default:
-				t.Error("old channel still open")
-			}
-			current, next := s.Seen()
-			if current != got || next == nil || next == oldNext {
-				t.Error("Seen() did not return the new answer and a replacement channel")
-			}
-			select {
-			case <-next:
-				t.Error("replacement channel already ready")
-			default:
-			}
-
 			events := rec.events()
 			if len(events) != 1 {
 				t.Fatalf("got %d ike.seen events, want 1", len(events))
 			}
-			if atEvent != got || nextAtEvent != next {
-				t.Error("new answer and channel were not both visible during recording")
+			if atEvent != got {
+				t.Errorf("observation during recording = %+v, want %+v", atEvent, got)
 			}
 			event := events[0]
 			localText, ok := event["local"]
@@ -121,9 +97,8 @@ func TestSeenInvalidatedSend(t *testing.T) {
 				old := SeenAddress{Address: local, Local: local, At: time.Unix(1, 0)}
 				peer, _ := chainPeer(t, time.Now())
 				hub := &transport.Hub{}
-				s := &Session{mux: peer.session.mux, hub: hub, dialed: true, seen: old, seenNext: make(chan struct{})}
+				s := &Session{mux: peer.session.mux, hub: hub, dialed: true, seen: old}
 				s.nat = NATNone
-				_, next := s.Seen()
 				rec := kindRecorder{kind: "ike.seen"}
 				s.events = rec.record
 				charges := 0
@@ -158,14 +133,6 @@ func TestSeenInvalidatedSend(t *testing.T) {
 				if nat, got := s.SeenState(); nat != NATUnknown || got != old {
 					t.Errorf("SeenState() = %v, %+v, want unknown, %+v", nat, got, old)
 				}
-				if _, current := s.Seen(); current != next {
-					t.Error("stale answer replaced the notification channel")
-				}
-				select {
-				case <-next:
-					t.Error("stale answer notified the waiter")
-				default:
-				}
 				if got := rec.events(); len(got) != 0 {
 					t.Errorf("stale answer recorded %v", got)
 				}
@@ -188,9 +155,8 @@ func TestSeenUnboundQuestion(t *testing.T) {
 	local := netip.AddrPortFrom(netip.IPv6Loopback(), 1)
 	old := SeenAddress{Address: local, Local: local, At: time.Unix(1, 0)}
 	peer, _ := chainPeer(t, time.Now())
-	s := &Session{mux: peer.session.mux, dialed: true, seen: old, seenNext: make(chan struct{})}
+	s := &Session{mux: peer.session.mux, dialed: true, seen: old}
 	s.nat = NATNone
-	_, next := s.Seen()
 	rec := kindRecorder{kind: "ike.seen"}
 	s.events = rec.record
 	p := &pendingRequest{localRequest: localRequest{seen: true, wentOut: s.markAsked}}
@@ -199,14 +165,6 @@ func TestSeenUnboundQuestion(t *testing.T) {
 	s.noteSeen(p, answer, seenWithoutLocalEndpoint{}, arrived)
 	if nat, got := s.SeenState(); nat != NATNone || got != old {
 		t.Errorf("SeenState() = %v, %+v, want none, %+v", nat, got, old)
-	}
-	if _, current := s.Seen(); current != next {
-		t.Error("answer to an unsent question replaced the notification channel")
-	}
-	select {
-	case <-next:
-		t.Error("answer to an unsent question notified the waiter")
-	default:
 	}
 	if got := rec.events(); len(got) != 0 {
 		t.Errorf("answer to an unsent question recorded %v", got)
@@ -231,7 +189,6 @@ func TestAnswerToUnsentQuestion(t *testing.T) {
 		s.seenMu.Lock()
 		s.seen, s.nat, s.natGen = old, NATNone, s.hub.Network()
 		s.seenMu.Unlock()
-		_, next := s.Seen()
 		runSession(t, s)
 		synctest.Wait()
 
@@ -252,17 +209,15 @@ func TestAnswerToUnsentQuestion(t *testing.T) {
 		}
 		s.requests <- question
 		time.Sleep(quietPeriod)
-		wantAnswer(t, s, Answer{})
+		wantAnswers(t, events)
 		s.mux.AdoptEndpoint(good)
 		if s.sendFailures != 1 {
 			t.Fatalf("got %d send failures, want one", s.sendFailures)
 		}
 
 		answer := seenNotify(encodeSeen(addrOf(p.addr)))
-		arrived := time.Now()
 		p.reply(INFORMATIONAL, id, []RawPayload{answer})
-		wantAnswer(t, s, Answer{FirstOut: time.Time{}, Arrived: arrived})
-		wantAnswerEvent(t, events, &Header{ExchangeType: INFORMATIONAL, MessageID: id}, time.Time{})
+		wantAnswers(t, events, answerLine(&Header{ExchangeType: INFORMATIONAL, MessageID: id}, time.Time{}))
 		select {
 		case got := <-question.result:
 			if got.err != nil {
@@ -281,14 +236,6 @@ func TestAnswerToUnsentQuestion(t *testing.T) {
 
 		if nat, got := s.SeenState(); nat != NATNone || got != old {
 			t.Errorf("SeenState() = %v, %+v, want none, %+v", nat, got, old)
-		}
-		if _, current := s.Seen(); current != next {
-			t.Error("answer to an unsent question replaced the notification channel")
-		}
-		select {
-		case <-next:
-			t.Error("answer to an unsent question notified the waiter")
-		default:
 		}
 		if got := seen.events(); len(got) != 0 {
 			t.Errorf("answer to an unsent question recorded %v", got)
@@ -309,8 +256,7 @@ func TestSeenFirstSuccessfulSend(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				peer, _ := chainPeer(t, time.Now())
 				hub := &transport.Hub{}
-				s := &Session{mux: peer.session.mux, hub: hub, dialed: true, seenNext: make(chan struct{})}
-				_, next := s.Seen()
+				s := &Session{mux: peer.session.mux, hub: hub, dialed: true}
 				rec := kindRecorder{kind: "ike.seen"}
 				s.events = rec.record
 				p := &pendingRequest{localRequest: localRequest{seen: true, wentOut: s.markAsked}}
@@ -355,17 +301,6 @@ func TestSeenFirstSuccessfulSend(t *testing.T) {
 				want := SeenAddress{Address: reported, At: arrived}
 				if nat, got := s.SeenState(); nat != NATUnknown || got != want {
 					t.Errorf("SeenState() = %v, %+v, want unknown, %+v", nat, got, want)
-				}
-				select {
-				case _, ok := <-next:
-					if ok {
-						t.Error("notification channel received a value instead of closing")
-					}
-				default:
-					t.Error("answer left the notification channel open")
-				}
-				if _, current := s.Seen(); current == nil || current == next {
-					t.Error("answer did not replace the notification channel")
 				}
 				if got := rec.events(); len(got) != 1 {
 					t.Errorf("got %d ike.seen events, want 1", len(got))

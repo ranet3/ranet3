@@ -6,13 +6,14 @@ package ike
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 )
 
@@ -30,32 +31,17 @@ func answerPeer(t *testing.T) (*collisionPeer, *recorder) {
 	return p, events
 }
 
-func wantAnswer(t *testing.T, s *Session, want Answer) {
-	t.Helper()
-	synctest.Wait()
-	if got := s.LastAnswer(); got != want {
-		t.Errorf("last answer %+v, want %+v", got, want)
-	}
-	select {
-	case <-s.Answers():
-		if want == (Answer{}) {
-			t.Error("woke without an answer")
-		}
-	default:
-		if want != (Answer{}) {
-			t.Error("no wake for the answer")
-		}
-	}
-	if cap(s.Answers()) != 1 || len(s.Answers()) != 0 {
-		t.Error("answers must hold at most one wake")
-	}
+// answerLine is the ike.answer event of a response to request, which first went out at first
+func answerLine(request *Header, first time.Time) string {
+	return fmt.Sprintf("ike.answer > exchange=%s message_id=%d first_out=%s", exchangeName(request.ExchangeType), request.MessageID, first.Format(time.RFC3339Nano))
 }
 
-func wantAnswerEvent(t *testing.T, events *recorder, request *Header, first time.Time) {
+// wantAnswers fails the test unless the ike.answer events so far are want
+func wantAnswers(t *testing.T, events *recorder, want ...string) {
 	t.Helper()
-	want := fmt.Sprintf("ike.answer > exchange=%s message_id=%d first_out=%s", exchangeName(request.ExchangeType), request.MessageID, first.Format(time.RFC3339Nano))
-	if got := events.recordedAnswers(); !slices.Equal(got, []string{want}) {
-		t.Errorf("answer events %q, want %q once", got, want)
+	synctest.Wait()
+	if got := events.recordedAnswers(); !slices.Equal(got, want) {
+		t.Errorf("answer events %q, want %q", got, want)
 	}
 }
 
@@ -72,20 +58,18 @@ func TestCheckAnswer(t *testing.T) {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
 			p, events := answerPeer(t)
 			s := p.session
-			wantAnswer(t, s, Answer{})
+			wantAnswers(t, events)
 			sent := time.Now()
 			s.Probe()
 			request, _ := p.next("check", INFORMATIONAL, false)
 			time.Sleep(quietPeriod)
-			arrived := time.Now()
 			p.reply(INFORMATIONAL, request.MessageID, test.inner)
-			wantAnswer(t, s, Answer{sent, arrived})
-			wantAnswerEvent(t, events, request, sent)
+			wantAnswers(t, events, answerLine(request, sent))
 		}))
 	}
 }
 
-func TestOnlyMatchedAnswersWake(t *testing.T) {
+func TestOnlyMatchedResponsesAreAnswers(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		p, events := answerPeer(t)
 		s := p.session
@@ -102,27 +86,22 @@ func TestOnlyMatchedAnswersWake(t *testing.T) {
 		if s.Idle() != 0 {
 			t.Fatalf("idle for %s after the peer's request", s.Idle())
 		}
-		var last Answer
+		var answered []string
 		for i := range 2 {
-			last.FirstOut = time.Now()
+			first := time.Now()
 			s.Probe()
 			req, _ := p.next("check", INFORMATIONAL, false)
 			if i == 0 {
 				p.reply(INFORMATIONAL, req.MessageID+1, nil)
 				p.reply(CREATE_CHILD_SA, req.MessageID, nil)
-				wantAnswer(t, s, Answer{})
+				wantAnswers(t, events)
 			}
-			time.Sleep(quietPeriod)
-			last.Arrived = time.Now()
-			p.reply(INFORMATIONAL, req.MessageID, nil)
-			synctest.Wait()
-			time.Sleep(quietPeriod)
-			p.reply(INFORMATIONAL, req.MessageID, nil)
-			synctest.Wait()
-		}
-		wantAnswer(t, s, last)
-		if n := len(events.recordedAnswers()); n != 2 {
-			t.Errorf("got %d answer events for two answers", n)
+			answered = append(answered, answerLine(req, first))
+			for range 2 {
+				time.Sleep(quietPeriod)
+				p.reply(INFORMATIONAL, req.MessageID, nil)
+				wantAnswers(t, events, answered...)
+			}
 		}
 	})(t)
 }
@@ -146,8 +125,8 @@ func TestRekeyAndDeleteAnswers(t *testing.T) {
 		if err := endedWithin(t, done, "rekey"); !temporaryRefusal(err) {
 			t.Fatalf("rekey returned %v, want temporary refusal", err)
 		}
-		wantAnswer(t, s, Answer{sent, time.Now()})
-		wantAnswerEvent(t, events, req, sent)
+		refused := answerLine(req, sent)
+		wantAnswers(t, events, refused)
 		sent = time.Now()
 		go func() { done <- s.DeleteIKE() }()
 		req, inner := p.next("Delete", INFORMATIONAL, false)
@@ -158,10 +137,7 @@ func TestRekeyAndDeleteAnswers(t *testing.T) {
 		if err := endedWithin(t, done, "Delete"); err != nil {
 			t.Fatal(err)
 		}
-		wantAnswer(t, s, Answer{sent, time.Now()})
-		if n := len(events.recordedAnswers()); n != 2 {
-			t.Errorf("got %d answer events for a rekey and a Delete", n)
-		}
+		wantAnswers(t, events, refused, answerLine(req, sent))
 	})(t)
 }
 
@@ -197,63 +173,8 @@ func TestRetainedDeleteAnswer(t *testing.T) {
 			if s.mux.IsClosed() || s.currentContext() != replacement {
 				t.Fatal("the response ended the replacement session")
 			}
-			wantAnswer(t, s, Answer{first, time.Now()})
-			wantAnswerEvent(t, a.moves, &header, first)
+			wantAnswers(t, a.moves, answerLine(&header, first))
 		}))
-	}
-}
-
-func TestAnswerTimesKeepMonotonicReadings(t *testing.T) {
-	a := newAnsweredSession(t)
-	a.ask(t)
-	if !a.s.dispatch(a.answer(t, a.pending.msgID), a.s.mux.Endpoint(), &a.pending) {
-		t.Fatal("the session did not take the answer")
-	}
-	got := a.s.LastAnswer()
-	if got.FirstOut == got.FirstOut.Round(0) {
-		t.Error("the first send lost its monotonic reading")
-	}
-	if got.Arrived == got.Arrived.Round(0) {
-		t.Error("the arrival lost its monotonic reading")
-	}
-}
-
-func TestAnswerStoredBeforeWake(t *testing.T) {
-	a := newAnsweredSession(t)
-	s := newSession(a.s.mux, nil, a.ctx, RekeyTiming{}, nil, false, nil)
-	seen := make(chan Answer, 1)
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		for {
-			select {
-			case <-s.Answers():
-			case <-stop:
-				return
-			}
-			select {
-			case seen <- s.LastAnswer():
-			case <-stop:
-				return
-			}
-		}
-	}()
-	deadline := time.After(answerBudget)
-	for mid := range uint32(512) {
-		first := time.Now()
-		pending := &pendingRequest{context: a.ctx, msgID: mid, firstOut: first,
-			localRequest: localRequest{exchange: INFORMATIONAL, result: make(chan requestResult, 1)}}
-		if !s.dispatch(a.answer(t, mid), s.mux.Endpoint(), &pending) {
-			t.Fatalf("the session did not take answer %d", mid)
-		}
-		select {
-		case got := <-seen:
-			if got.FirstOut != first {
-				t.Fatalf("wake for answer %d gave first send %s, want %s", mid, got.FirstOut, first)
-			}
-		case <-deadline:
-			t.Fatalf("no wake for answer %d", mid)
-		}
 	}
 }
 
@@ -275,7 +196,6 @@ func TestAnswerFirstSend(t *testing.T) {
 			good, bad := s.mux.Endpoint(), unsendableMux(t).Endpoint()
 			start := time.Now()
 			var held *Header
-			var mark time.Time
 			for i, fail := range test.fail {
 				if fail {
 					s.mux.AdoptEndpoint(bad)
@@ -289,7 +209,6 @@ func TestAnswerFirstSend(t *testing.T) {
 					time.Sleep(requestTimeout)
 				case 2:
 					time.Sleep(quietPeriod)
-					mark = time.Now()
 					s.Probe()
 				}
 				synctest.Wait()
@@ -307,15 +226,10 @@ func TestAnswerFirstSend(t *testing.T) {
 			if !slices.Contains(events.recorded(), fmt.Sprintf("ike.probe > action=cut again message_id=%d", held.MessageID)) {
 				t.Fatal("the probe did not resend the request in fragments")
 			}
-			wantAnswer(t, s, Answer{})
+			wantAnswers(t, events)
 			time.Sleep(quietPeriod)
 			p.reply(INFORMATIONAL, held.MessageID, nil)
-			first := start.Add(test.first)
-			wantAnswer(t, s, Answer{first, time.Now()})
-			wantAnswerEvent(t, events, held, first)
-			if got := s.LastAnswer().FirstOut; got.Before(mark) != (test.first < probeAt) {
-				t.Errorf("first send %s compared with mark %s", got, mark)
-			}
+			wantAnswers(t, events, answerLine(held, start.Add(test.first)))
 		}))
 	}
 }
@@ -342,9 +256,8 @@ func TestAnswerAfterPartialSend(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.arrive(t, a.configured, a.answer(t, 0))
-			if got := a.s.LastAnswer().FirstOut; got != first {
-				t.Errorf("first send %s, want partial send at %s", got, first)
-			}
+			header := a.answerHeader(0)
+			wantAnswers(t, a.moves, answerLine(&header, first))
 		}))
 	}
 }
@@ -371,10 +284,8 @@ func TestAnswerFirstSendIsStampedAfterItsPathLookup(t *testing.T) {
 			t.Fatalf("the check went out after %s, want %s for two path lookups", took, wantDelay)
 		}
 		time.Sleep(quietPeriod)
-		arrived := time.Now()
 		p.reply(INFORMATIONAL, request.MessageID, nil)
-		wantAnswer(t, s, Answer{sent, arrived})
-		wantAnswerEvent(t, events, request, sent)
+		wantAnswers(t, events, answerLine(request, sent))
 	})(t)
 }
 
@@ -407,9 +318,8 @@ func TestAnswerLateUsesTimeBeforeSecondPathLookup(t *testing.T) {
 				t.Fatalf("peer received the request at %s, want %s", sent, first)
 			}
 			time.Sleep(quietPeriod)
-			arrived := time.Now()
 			p.reply(INFORMATIONAL, request.MessageID, nil)
-			wantAnswer(t, s, Answer{first, arrived})
+			wantAnswers(t, events, answerLine(request, first))
 			if len(result) == 0 {
 				t.Fatal("no request result")
 			}
@@ -471,7 +381,7 @@ func TestSpentLivenessCheckReasksForPeerHeardDuringFinalPathLookup(t *testing.T)
 
 func TestAnswerAfterSpentCheck(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
-		p, _ := answerPeer(t)
+		p, events := answerPeer(t)
 		s := p.session
 		first := time.Now()
 		s.Probe()
@@ -483,37 +393,9 @@ func TestAnswerAfterSpentCheck(t *testing.T) {
 		s.NoteTraffic()
 		time.Sleep(time.Until(first.Add(checkEnd)))
 		last, _ := p.next("check after ESP", INFORMATIONAL, false)
-		wantAnswer(t, s, Answer{})
+		wantAnswers(t, events)
 		p.reply(INFORMATIONAL, last.MessageID, nil)
-		wantAnswer(t, s, Answer{first, time.Now()})
-	})(t)
-}
-
-func TestConcurrentAnswerReaders(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		s, peer, _ := silentPeerSession(t, nil)
-		runSession(t, peer)
-		var readers sync.WaitGroup
-		for range 4 {
-			readers.Go(func() {
-				for range 32 {
-					s.Probe()
-					select {
-					case <-s.Answers():
-					default:
-					}
-					if a := s.LastAnswer(); a.Arrived.Before(a.FirstOut) || a.FirstOut.IsZero() != a.Arrived.IsZero() {
-						t.Errorf("inconsistent answer %+v", a)
-					}
-					time.Sleep(quietPeriod)
-				}
-			})
-		}
-		readers.Wait()
-		synctest.Wait()
-		if s.LastAnswer().Arrived.IsZero() {
-			t.Fatal("no check was answered")
-		}
+		wantAnswers(t, events, answerLine(last, first))
 	})(t)
 }
 
@@ -523,6 +405,7 @@ type checkPath struct {
 	esp            bool
 }
 
+// checkTrace is when each send of a session's liveness checks failed or left, when each reply passed the path and when the session ended
 type checkTrace struct {
 	failed, sent, answered []time.Duration
 	end                    time.Duration
@@ -534,7 +417,7 @@ const (
 	observeUntil = 300 * time.Second
 )
 
-func TestAnswerReaderLeavesCheckSchedule(t *testing.T) {
+func TestAnswersAndCheckScheduleAcrossAnOutage(t *testing.T) {
 	for _, path := range []checkPath{
 		{"silent", 0, 5 * time.Second, 0, false},
 		{"back-at-five", 0, 5 * time.Second, 5 * time.Second, false},
@@ -542,23 +425,26 @@ func TestAnswerReaderLeavesCheckSchedule(t *testing.T) {
 		{"old-check", 10500 * time.Millisecond, 15 * time.Second, 15 * time.Second, false},
 		{"old-check-with-esp", 10500 * time.Millisecond, 15 * time.Second, 15 * time.Second, true},
 	} {
-		t.Run(path.name, func(t *testing.T) {
-			var without, with checkTrace
-			t.Run("without", bubble.Run(func(t *testing.T) { without = path.run(t, false) }))
-			t.Run("with", bubble.Run(func(t *testing.T) { with = path.run(t, true) }))
-			if !reflect.DeepEqual(without, with) {
-				t.Errorf("without reader %+v, with reader %+v", without, with)
-			}
-		})
+		t.Run(path.name, bubble.Run(path.run))
 	}
 }
 
-func (path checkPath) run(t *testing.T, read bool) checkTrace {
-	t.Helper()
+func (path checkPath) run(t *testing.T) {
 	var trace checkTrace
+	var answers, want []string
 	lines := recordLines(t)
 	h := newResponderHarness(t, nil)
 	cfg := h.peerConfig()
+	cfg.Events = func(_, _ identity.Identity, kind string, attrs ...slog.Attr) {
+		if kind != "ike.answer" {
+			return
+		}
+		for _, attr := range attrs {
+			if attr.Key == "first_out" {
+				answers = append(answers, answeredAt(attr.Value.String(), time.Now()))
+			}
+		}
+	}
 	start := time.Now()
 	cfg.RemotePort = relay(t, h.remotePort, func(out bool, header *Header, _ []byte) bool {
 		if header == nil || header.ExchangeType != INFORMATIONAL {
@@ -587,21 +473,6 @@ func (path checkPath) run(t *testing.T, read bool) checkTrace {
 	peer.dpdEvery = time.Hour
 	runSession(t, peer)
 	run := runSession(t, s)
-	var answers []Answer
-	if read {
-		stop := make(chan struct{})
-		defer close(stop)
-		go func() {
-			for {
-				select {
-				case <-s.Answers():
-					answers = append(answers, s.LastAnswer())
-				case <-stop:
-					return
-				}
-			}
-		}()
-	}
 	synctest.Wait()
 	time.Sleep(time.Until(start.Add(path.down)))
 	s.mux.AdoptEndpoint(bad.Endpoint())
@@ -636,24 +507,21 @@ func (path checkPath) run(t *testing.T, read bool) checkTrace {
 		}
 	}
 	path.check(t, trace)
-	if read {
-		if len(trace.answered) == 0 {
-			wantAnswer(t, s, Answer{})
+	for i, at := range trace.answered {
+		first := at
+		if i == 0 {
+			first = trace.sent[0]
 		}
-		if len(answers) != len(trace.answered) {
-			t.Fatalf("read %d answers for %d replies", len(answers), len(trace.answered))
-		}
-		for i, at := range trace.answered {
-			first := at
-			if i == 0 {
-				first = trace.sent[0]
-			}
-			if got := answers[i]; got.FirstOut.Sub(start) != first || got.Arrived.Sub(start) != at || got.FirstOut.Before(start.Add(path.up)) != (path.down > 0) {
-				t.Errorf("answer %d was %+v, want first send at %s and reply at %s", i, got, first, at)
-			}
-		}
+		want = append(want, answeredAt(start.Add(first).Format(time.RFC3339Nano), start.Add(at)))
 	}
-	return trace
+	if !slices.Equal(answers, want) {
+		t.Errorf("answers %q, want %q", answers, want)
+	}
+}
+
+// answeredAt is an answer that arrived at arrived to a check whose first send was at first
+func answeredAt(first string, arrived time.Time) string {
+	return fmt.Sprintf("sent %s, answered %s", first, arrived.Format(time.RFC3339Nano))
 }
 
 func (path checkPath) check(t *testing.T, trace checkTrace) {
