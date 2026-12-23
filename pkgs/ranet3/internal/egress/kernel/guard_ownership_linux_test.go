@@ -85,9 +85,10 @@ func generation(t *testing.T, n *natTables) uint32 {
 
 // A second exit under the first one's configuration is not ready while the
 // first runs, though the host holds every rule it asks for, and writes nothing.
-// The first stays ready through its passes, which write nothing either. Once
-// the first has closed, the second's next pass is ready on a guard of its own,
-// and the pass after it writes nothing.
+// Its error is no refusal of its rules, since it sent none. The first stays
+// ready through its passes, which write nothing either. Once the first has
+// closed, the second's next pass is ready on a guard of its own, and the pass
+// after it writes nothing.
 func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 	first, n := guardedExit(t)
 	passReady(t, first, "the first exit")
@@ -102,6 +103,9 @@ func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 			t.Fatal("the second exit holds the first one's guard as its own")
 		}
 		passReady(t, first, "the first exit beside the second")
+	}
+	if err := beside.Apply(beside.written(second.desired()), false); err == nil || beside.refused(err) {
+		t.Errorf("the second exit's write beside the first one's guard ended with %v, want an error that is no refusal of its rules", err)
 	}
 	if after := generation(t, n); after != before {
 		t.Errorf("the passes beside each other moved the generation from %d to %d, want nothing written", before, after)
@@ -122,8 +126,9 @@ func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 
 // Where the first exit makes its guard while the second one's write is under
 // way, and the answers to that write are lost, the guard reads back as the
-// second wrote it and is the first one's still. The second is then not ready and
-// names the owner, and is ready once the first has closed.
+// second wrote it and is the first one's still. The second then holds no guard,
+// with an error that is no refusal of its rules. Its next pass is not ready and
+// names the owner, and it is ready once the first has closed.
 func TestSecondExitWhoseAnswersAreLostDoesNotTakeTheFirstOnesGuard(t *testing.T) {
 	first, n := guardedExit(t)
 	second, beside := besideExit(t)
@@ -141,11 +146,11 @@ func TestSecondExitWhoseAnswersAreLostDoesNotTakeTheFirstOnesGuard(t *testing.T)
 		}
 		return &nftables.CommitUnknown{Err: unix.ENOBUFS}
 	}
-	passUnready(t, second, "the second exit with its answers lost", "", "source guard table belongs to another socket")
-	if beside.guard.started {
-		t.Error("the second exit holds the first one's guard as its own")
+	if err := beside.Apply(beside.written(second.desired()), false); err == nil || beside.refused(err) || beside.guard.started {
+		t.Errorf("the second exit's write with its answers lost ended with %v and holds the first one's guard %t, want an error that is no refusal of its rules and no guard", err, beside.guard.started)
 	}
 	beside.guard.batch = send
+	passUnready(t, second, "the second exit after its answers were lost", "", "source guard table belongs to another socket")
 	passReady(t, first, "the first exit after the second one's write")
 	if err := n.Close(); err != nil {
 		t.Fatal(err)

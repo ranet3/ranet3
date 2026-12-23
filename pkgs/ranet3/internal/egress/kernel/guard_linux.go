@@ -177,10 +177,11 @@ func ownerTaken(answer error) (bool, error) {
 
 // ownTable asks the kernel for the table that stands as this socket's own, by a
 // write of its flag, which changes nothing there and is refused to any other
-// socket
+// socket. The refusal is in the error as text alone, so that it is not read as
+// one of the rules' write (natTables.refused).
 func (g *sourceGuard) ownTable() error {
 	if err := g.conn.Batch([]nftables.Request{guardTableRequest(true)}); err != nil {
-		return fmt.Errorf("egress: source guard table belongs to another socket: %w", err)
+		return fmt.Errorf("egress: source guard table belongs to another socket: %v", err)
 	}
 	return nil
 }
@@ -317,8 +318,7 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 			// so the next write starts over it as one after a restart does
 			g.started = g.started && !g.owner
 			if readErr != nil {
-				// as text alone, so that a refusal in it is not read as one of the write (natTables.refused)
-				return fmt.Errorf("egress: write source guard: %w, then %v", err, readErr)
+				return fmt.Errorf("egress: write source guard: %w, then %w", err, readErr)
 			}
 		}
 		return fmt.Errorf("egress: write source guard: %w", err)
