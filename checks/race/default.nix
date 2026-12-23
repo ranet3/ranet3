@@ -172,7 +172,10 @@ let
       TestStartThatCannotSaveStaysAtTheLimitTheFileHolds = root;
       TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent = root;
     };
-    control-tests.TestListenGivesSocketAndDirectoriesTheEffectiveGroup = "it needs a group besides the effective one, and the VM's root is in none. Where the root of a machine is in one, race.here fails over its pass";
+    control-tests = {
+      TestExitCommandsNeedTheSocketsModeAndNothingElse = "root opens a socket whatever its mode, so what the test needs refused succeeds";
+      TestListenGivesSocketAndDirectoriesTheEffectiveGroup = "it needs a group besides the effective one, and the VM's root is in none. Where the root of a machine is in one, race.here fails over its pass";
+    };
   };
 
   # a root test that would load a module skips where it is not loaded
