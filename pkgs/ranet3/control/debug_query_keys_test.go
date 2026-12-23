@@ -68,6 +68,7 @@ func TestDebugReadsWithoutQueriesRefuseUnexpectedKeys(t *testing.T) {
 	for path, source := range map[string]Source{
 		PathDebugEgress:   egressSource{},
 		PathDebugExit:     exitSource{},
+		PathDebugHandoff:  handoffSource{},
 		PathDebugNetmon:   &netmonSource{},
 		PathDebugRules:    &rulesSource{},
 		PathDebugRuntime:  plainRuntime{},

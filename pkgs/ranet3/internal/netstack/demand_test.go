@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/bubble"
+	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/ranet3/srv6"
 )
 
 // wanted is each destination that waits in d's queue
@@ -155,4 +157,66 @@ func TestDemandLeavesOutWhatNobodyWants(t *testing.T) {
 			t.Errorf("the table asked about %s, want each once a second", asked)
 		}
 	})(t)
+}
+
+// a read demands each destination one of its packets goes to by an ordinary route of the mesh, whole or cut, and no other
+func TestReadDemandsWhereItsPacketsGo(t *testing.T) {
+	type demandCase struct {
+		packets [][]byte
+		want    []netip.Addr
+	}
+	const steeredTo = "3fff:9::1"
+	for _, family := range []int{4, 6} {
+		own, far, sender := transitOwn[family], transitFar[family], transitSender[family]
+		packetTo := func(destination netip.Addr) []byte { return udpPacket(own, destination, 100, false) }
+		cases := map[string]demandCase{
+			"an overlay host":                         {[][]byte{packetTo(far)}, []netip.Addr{far}},
+			"a host on its LAN":                       {[][]byte{udpPacket(edgeLAN[family], far, 100, false)}, []netip.Addr{far}},
+			"two hosts in turn":                       {[][]byte{packetTo(far), packetTo(sender), packetTo(far), packetTo(sender)}, []netip.Addr{far, sender}},
+			"one too big, one that fits":              {[][]byte{udpPacket(own, far, tracedMTU+100, true), packetTo(far)}, []netip.Addr{far}},
+			"one too big":                             {[][]byte{udpPacket(own, far, tracedMTU+100, true)}, nil},
+			"a subnet of the mesh":                    {[][]byte{packetTo(edgeSubnetHost[family])}, []netip.Addr{edgeSubnetHost[family]}},
+			"an overlay address by an exit's default": {[][]byte{packetTo(transitUnrouted[family])}, nil},
+			"the internet":                            {[][]byte{packetTo(edgeInternet[family])}, nil},
+			"a steered overlay host":                  {[][]byte{udpPacket(edgeNeighbor[family], far, 100, false)}, nil},
+			"a host held unreachable":                 {[][]byte{packetTo(transitHeldHost[family])}, nil},
+			"its own address":                         {[][]byte{packetTo(edgeAssigned[family])}, nil},
+		}
+		if family == 4 {
+			cases["one cut into fragments"] = demandCase{[][]byte{udpPacket(own, far, tracedMTU+100, false)}, []netip.Addr{far}}
+		}
+		for name, c := range cases {
+			m, peer, _, _ := pathMesh(t, "0.0.0.0/0", "::/0")
+			peer.SetMTU(tracedMTU)
+			m.Routes.Set(netip.Prefix{}, segPrefix(steeredTo+"/128"), peer)
+			m.SetSteering(pathSteering(t, srv6.Steer{From: schema.PrefixFrom(hostPrefix(edgeNeighbor[family])), Via: []schema.Addr{schema.MustAddr(steeredTo)}}))
+			classifiedBatch(m, c.packets...)
+			for m.Demands(anywhere); m.demands.Load().slot(far, 0) == m.demands.Load().slot(sender, 0); {
+				m.Demands(anywhere)
+			}
+			if got := wanted(m.demands.Load()); got != nil {
+				t.Fatalf("IPv%d %s: a mesh nobody asked has the demands %s", family, name, got)
+			}
+			classifiedBatch(m, c.packets...)
+			if got := wanted(m.demands.Load()); !slices.Equal(got, c.want) {
+				t.Errorf("IPv%d %s: the read demands %s, want %s", family, name, got, c.want)
+			}
+		}
+	}
+}
+
+// packets this node forwards for others ask for nothing
+func TestForwardedPacketsDemandNothing(t *testing.T) {
+	n := newTransitNode(t, DefaultMTU)
+	n.m.Demands(anywhere)
+	var packets [][]byte
+	for _, family := range []int{4, 6} {
+		packets = append(packets, udpPacket(transitSender[family], transitFar[family], 100, false))
+	}
+	if _, out, _ := n.deliver(t, packets...); len(out) != len(packets) {
+		t.Fatalf("the node forwarded %d packets, want %d", len(out), len(packets))
+	}
+	if got := wanted(n.m.demands.Load()); got != nil {
+		t.Errorf("the forwarded packets demand %s", got)
+	}
 }
