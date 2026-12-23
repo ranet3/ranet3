@@ -33,6 +33,7 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 		Suites:           c.suites,
 		Events:           c.ikeEvent,
 		CookieAnswers:    &c.cookieAnswers,
+		TaggedRequests:   c.sessions.direct.taggedRequests(),
 		InitialContact:   c.sessions.contact,
 	})
 	if err != nil {
