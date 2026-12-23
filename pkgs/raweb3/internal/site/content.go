@@ -89,8 +89,8 @@ type page struct {
 
 	body []byte
 	root ast.Node
-	// links, of a docs page, are those into the site in the order the body
-	// holds them
+	// links, of a page with a Markdown file, are those into the site in the
+	// order the body holds them
 	links []sourceLink
 	// sections, of a docs page, are its text by heading
 	sections []section
@@ -173,7 +173,8 @@ func loadPages(files fs.FS) ([]*page, error) {
 		return cmp.Or(
 			cmp.Compare(path.Dir(a.src), path.Dir(b.src)),
 			cmp.Compare(order(a), order(b)),
-			cmp.Compare(a.src, b.src),
+			// the page a directory serves at its own path comes first
+			cmp.Compare(a.path, b.path),
 		)
 	})
 	return ps, nil
@@ -307,7 +308,7 @@ func (p *page) render(bySrc map[string]*page, files fs.FS) []error {
 			return ast.WalkContinue, nil
 		}
 		// the Markdown file holds any other link as it is written
-		if p.layout == layoutDocs && strings.HasPrefix(resolved, "/") {
+		if p.hasMarkdown() && strings.HasPrefix(resolved, "/") && !strings.HasPrefix(resolved, "//") {
 			l, err := newSourceLink(p.body, n, string(*dest), resolved)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
@@ -491,10 +492,13 @@ func docsNav(ps []*page, current *page) []pages.Section {
 	return out
 }
 
-// groupTitle names a docs directory after its last element, and docsDir itself
-// as the docs are called.
+// groupTitle names a directory of pages after its last element, apart from the
+// top one and docsDir.
 func groupTitle(dir string) string {
-	if dir == docsDir {
+	switch dir {
+	case ".":
+		return topGroup
+	case docsDir:
 		return pages.DocsName
 	}
 	name := strings.ReplaceAll(path.Base(dir), "-", " ")

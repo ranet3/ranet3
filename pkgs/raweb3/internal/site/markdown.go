@@ -29,13 +29,19 @@ type sourceLink struct {
 // newSourceLink finds the destination of n, a link or an image, in body. It
 // is the one after the text of n, which can hold code that reads like a link.
 func newSourceLink(body []byte, n ast.Node, dest, to string) (sourceLink, error) {
-	end := n.Pos()
+	end, nested := n.Pos(), false
 	ast.Walk(n, func(c ast.Node, _ bool) (ast.WalkStatus, error) {
-		if t, ok := c.(*ast.Text); ok {
-			end = max(end, t.Segment.Stop)
+		switch c := c.(type) {
+		case *ast.Text:
+			end = max(end, c.Segment.Stop)
+		case *ast.Link, *ast.Image:
+			nested = nested || c != n
 		}
 		return ast.WalkContinue, nil
 	})
+	if nested {
+		return sourceLink{}, fmt.Errorf("link %q holds an image or a link in its text, which its Markdown file does not support", dest)
+	}
 	_, after, ok := bytes.Cut(body[end:], []byte("]"))
 	after, inline := bytes.CutPrefix(after, []byte("("))
 	rest, found := bytes.CutPrefix(after, []byte(dest))
@@ -51,13 +57,19 @@ type markdownFront struct {
 	Description string `yaml:"description"`
 	URL         string `yaml:"url"`
 	Updated     string `yaml:"updated"`
-	// Root is the address of the list of every docs page
+	// Root is the address of the list of every page
 	Root string `yaml:"root"`
 }
 
-// markdown is the Markdown file of a docs page: its source under its title,
-// the notice and the description, with every link absolute, so a copy of it
-// keeps them.
+// hasMarkdown says whether the page has a Markdown file. The source of a bare
+// page is HTML, and that of the news lacks the posts its layout lists.
+func (p *page) hasMarkdown() bool {
+	return p.layout != layoutBare && p.layout != layoutNews
+}
+
+// markdown is the Markdown file of a page: its source under its title, the
+// notice and the description, with the links to other pages and files of the
+// site absolute, so a copy of it keeps them.
 func (s *Site) markdown(p *page) ([]byte, error) {
 	front, err := yaml.Marshal(markdownFront{
 		Title:       p.front.Title,
@@ -88,8 +100,8 @@ func (s *Site) markdown(p *page) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// docsList is the list of every docs page by directory, each with the address
-// of its Markdown file.
+// docsList is the list of every page by directory, each with the address of its
+// Markdown file, or its own where it has none.
 func (s *Site) docsList() []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "# %s\n", s.ui.Name)
@@ -98,7 +110,7 @@ func (s *Site) docsList() []byte {
 			fmt.Fprintf(&b, "\n> %s\n", p.front.Description)
 		}
 	}
-	for _, g := range docsGroups(s.pages) {
+	for _, g := range pageGroups(s.pages) {
 		fmt.Fprintf(&b, "\n## %s\n\n", g.title)
 		for _, p := range g.pages {
 			fmt.Fprintf(&b, "- [%s](%s): %s\n", p.front.Title, s.absolute(p.path), p.front.Description)
@@ -107,20 +119,21 @@ func (s *Site) docsList() []byte {
 	return b.Bytes()
 }
 
-// absolute is the address of a resolved link, a docs page's that of its
-// Markdown file. A fragment alone stays, as it names a heading of the file.
+// absolute is the address of a resolved link, that of the Markdown file for a
+// page that has one, with the query and the fragment of the link. A fragment
+// alone stays, as it names a heading of the file.
 func (s *Site) absolute(to string) string {
 	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") {
 		return to
 	}
-	file, fragment, _ := strings.Cut(to, "#")
-	if slices.ContainsFunc(s.pages, func(p *page) bool { return p.layout == layoutDocs && p.path == file }) {
+	file, rest := to, ""
+	if i := strings.IndexAny(to, "?#"); i >= 0 {
+		file, rest = to[:i], to[i:]
+	}
+	if slices.ContainsFunc(s.pages, func(p *page) bool { return p.hasMarkdown() && p.path == file }) {
 		file += markdownFile
 	}
-	if fragment != "" {
-		file += "#" + fragment
-	}
-	return s.ui.URL + file
+	return s.ui.URL + file + rest
 }
 
 var (
@@ -154,24 +167,26 @@ func narrowTables(b []byte) []byte {
 	return bytes.Join(lines, []byte("\n"))
 }
 
-// docsGroup is the docs pages of one directory.
-type docsGroup struct {
+// pageGroup is the pages of one directory.
+type pageGroup struct {
 	title string
 	pages []*page
 }
 
-// docsGroups are the docs pages by directory, in the order loadPages sorts
-// them, by directory and so the top level first.
-func docsGroups(ps []*page) []docsGroup {
-	var out []docsGroup
+// docsGroups are the groups of the docs pages.
+func docsGroups(ps []*page) []pageGroup {
+	return pageGroups(slices.DeleteFunc(slices.Clone(ps), func(p *page) bool { return p.layout != layoutDocs }))
+}
+
+// pageGroups are pages by directory, in the order loadPages sorts them, by
+// directory and so the top level first.
+func pageGroups(ps []*page) []pageGroup {
+	var out []pageGroup
 	dir := ""
 	for _, p := range ps {
-		if p.layout != layoutDocs {
-			continue
-		}
 		if d := path.Dir(p.src); d != dir {
 			dir = d
-			out = append(out, docsGroup{title: groupTitle(d)})
+			out = append(out, pageGroup{title: groupTitle(d)})
 		}
 		g := &out[len(out)-1]
 		g.pages = append(g.pages, p)

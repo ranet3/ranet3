@@ -40,7 +40,7 @@ func TestRenderWritesTheMarkdownOfADocsPageBesideIt(t *testing.T) {
 		"docs/design/x.md": vetted + `
 ## A
 
-[a](#a) [b](../index.md) [c](y.md#b) [d](/) [e](https://example.org/y.md) ![f](../d.png)
+[a](#a) [b](../index.md) [c](y.md#b) [d](/) [e](https://example.org/y.md) ![f](../d.png) [i](/docs/design/y/?q=b#b) [j](/docs/?q=b) [![k](../d.png)](https://example.org/k) [![l](//example.org/l.png) l](//example.org/l)
 ` + "`[c](y.md#b)` [`[c](y.md#b)`](y.md)" + `
 
 [g][1] [h](<https://example.org/h>)
@@ -68,7 +68,7 @@ D
 
 ## A
 
-[a](#a) [b](https://example.com/docs/index.md) [c](https://example.com/docs/design/y/index.md#b) [d](https://example.com/) [e](https://example.org/y.md) ![f](https://example.com/docs/d.png)
+[a](#a) [b](https://example.com/docs/index.md) [c](https://example.com/docs/design/y/index.md#b) [d](https://example.com/) [e](https://example.org/y.md) ![f](https://example.com/docs/d.png) [i](https://example.com/docs/design/y/index.md?q=b#b) [j](https://example.com/docs/index.md?q=b) [![k](https://example.com/docs/d.png)](https://example.org/k) [![l](//example.org/l.png) l](//example.org/l)
 ` + "`[c](y.md#b)` [`[c](y.md#b)`](https://example.com/docs/design/y/index.md)" + `
 
 [g][1] [h](<https://example.org/h>)
@@ -87,13 +87,53 @@ D
 		t.Errorf("docs/design/y/index.md of a page that is not vetted carries no notice:\n%s", got)
 	}
 	if _, ok := out["index.md"]; ok {
-		t.Error("the front page, which is no docs page, has a Markdown file")
+		t.Error("the front page, whose source is HTML, has a Markdown file")
 	}
 }
 
-func TestRenderListsEveryDocsPageAtTheRoot(t *testing.T) {
+func TestRenderWritesTheMarkdownOfANewsPost(t *testing.T) {
+	out := renderPages(t, map[string]string{
+		"index.md":      landing,
+		"docs/index.md": front + "[x](../news/a.md)\n",
+		"news/index.md": front,
+		"news/a.md":     post + "[x](../docs/index.md)\n",
+	})
+	want := `---
+title: T
+description: D
+url: https://example.com/news/a/
+updated: "2026-10-02"
+root: https://example.com/` + docsListFile + `
+---
+
+# T
+
+> This page may contain unreviewed machine generated text. Use with care.
+
+D
+
+[x](https://example.com/docs/index.md)
+`
+	if got := string(out["news/a/index.md"]); got != want {
+		t.Errorf("news/a/index.md is\n%s\nwant\n%s", got, want)
+	}
+	if got := string(out["docs/index.md"]); !strings.HasSuffix(got, "\n\nD\n\n[x](https://example.com/news/a/index.md)\n") {
+		t.Errorf("docs/index.md does not link the Markdown file of the post:\n%s", got)
+	}
+	if _, ok := out["news/index.md"]; ok {
+		t.Error("the news, which its layout lists, has a Markdown file")
+	}
+}
+
+func TestRenderListsEveryPageAtTheRoot(t *testing.T) {
+	// on a tie of order the page a directory serves at its own path comes first
 	out := renderPages(t, map[string]string{
 		"index.md":                  strings.Replace(landing, "description: D", "description: A mesh.", 1),
+		"about.md":                  strings.Replace(post, "title: T", "title: About", 1),
+		"charts.md":                 strings.Replace(landing, "title: T", "title: Charts", 1),
+		"news/index.md":             strings.Replace(post, "title: T", "title: News", 1),
+		"news/a.md":                 strings.Replace(post, "title: T", "title: Release", 1),
+		"docs/bare.md":              strings.Replace(strings.Replace(landing, "layout", "order: 30\nlayout", 1), "title: T", "title: Bare", 1),
 		"docs/index.md":             front + "Hi.\n",
 		"docs/a.md":                 strings.Replace(strings.Replace(front, "order: 10", "order: 20", 1), "title: T", "title: A", 1),
 		"docs/getting-started/b.md": strings.Replace(front, "title: T", "title: B", 1),
@@ -102,14 +142,26 @@ func TestRenderListsEveryDocsPageAtTheRoot(t *testing.T) {
 
 > A mesh.
 
+## Website
+
+- [T](https://example.com/): A mesh.
+- [About](https://example.com/about/index.md): D
+- [Charts](https://example.com/charts/): D
+
 ## Documentation
 
 - [T](https://example.com/docs/index.md): D
 - [A](https://example.com/docs/a/index.md): D
+- [Bare](https://example.com/docs/bare/): D
 
 ## Getting started
 
 - [B](https://example.com/docs/getting-started/b/index.md): D
+
+## News
+
+- [News](https://example.com/news/): D
+- [Release](https://example.com/news/a/index.md): D
 `
 	if got := string(out[docsListFile]); got != want {
 		t.Errorf("%s is\n%s\nwant\n%s", docsListFile, got, want)
@@ -124,11 +176,34 @@ func TestLoadPagesRefusesALinkItCannotRewrite(t *testing.T) {
 		"index.md":  landing,
 		"docs/a.md": front + "[x][1]\n\n[1]: b.md\n",
 		"docs/b.md": front + "[x](<a.md>)\n",
+		"news/a.md": post + "[x](<../docs/a.md>)\n",
 	})))
-	for _, want := range []string{`docs/a.md: link "b.md" is not written as [text](destination)`, `docs/b.md: link "a.md" is not written as`} {
+	for _, want := range []string{`docs/a.md: link "b.md" is not written as [text](destination)`, `docs/b.md: link "a.md" is not written as`, `news/a.md: link "../docs/a.md" is not written as`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("loadPages error %v, want one containing %s", err, want)
 		}
+	}
+}
+
+func TestLoadPagesRefusesAnImageInALinkIntoTheSite(t *testing.T) {
+	for _, tc := range []struct{ name, src, link string }{
+		{"caption", "[![d](../docs/d.png) x](../docs/index.md)", "../docs/index.md"},
+		{"image alone", "[![d](../docs/d.png)](../docs/index.md)", "../docs/index.md"},
+		{"image linked to itself", "[![d](../docs/d.png)](../docs/d.png)", "../docs/d.png"},
+		{"reference image", "[![d][1]](../docs/index.md)\n\n[1]: https://example.org/d.png", "../docs/index.md"},
+		{"link in the text of an image", "![d [x](../docs/index.md) y](../docs/d.png)", "../docs/d.png"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadPages(os.DirFS(writePages(t, map[string]string{
+				"index.md":      landing,
+				"docs/index.md": front,
+				"docs/d.png":    "",
+				"news/a.md":     post + tc.src + "\n",
+			})))
+			if want := `news/a.md: link "` + tc.link + `" holds an image or a link in its text`; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("loadPages error %v, want one containing %s", err, want)
+			}
+		})
 	}
 }
 
