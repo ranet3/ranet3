@@ -80,6 +80,13 @@ func logTrustFound(store string, image trustdoc.StoreImage, raw []byte, present 
 	slog.Info("trust store found", attrs...)
 }
 
+// warnStoredStart names the file a start could not use, which no later look
+// reads before a reload
+func warnStoredStart(file, reason string, held *TrustHeld) {
+	slog.Warn("start serves the stored trust snapshot, since the trust file cannot be used", "path", file, "reason", reason,
+		"height", held.Verified.Payload.Height, "digest", hex.EncodeToString(held.Verified.Digest[:]))
+}
+
 // logTrustChanged warns when a reload finds the store other than this daemon
 // last read or wrote it, as a reset run beside it or any other writer leaves it
 func logTrustChanged(store string, marker *TrustMarker) {

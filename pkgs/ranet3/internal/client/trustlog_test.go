@@ -483,3 +483,65 @@ func TestStartLogsOnlyTheDigestOfAStoreItCannotDecode(t *testing.T) {
 	}
 	wantOneRecord(t, logged, "trust store found", map[string]string{"level": "INFO", "msg": "trust store found", "store": store, "store_sha256": sha256Hex(body)})
 }
+
+// A start goes on with the stored snapshot where the file at auth.trust cannot be used, and one line at warn names the file
+// and what is wrong with it, whatever row keeps the snapshot. A start whose file verifies logs none.
+func TestStartOnTheStoredSnapshotWarnsOfTheFile(t *testing.T) {
+	const message = "start serves the stored trust snapshot, since the trust file cannot be used"
+	absent := func(t *testing.T, f localTrustFixture) {
+		if err := os.Remove(f.cfg.Auth.Trust); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const absentReason = "configured file " + trustdoc.ReadAbsent
+	refusedWrites := trustPersistence{replace: func(string, []byte) error { return os.ErrPermission }, syncDir: statefile.SyncDirectory}
+	for _, tc := range []struct {
+		name        string
+		place       func(*testing.T, localTrustFixture)
+		persistence trustPersistence
+		row         trustdoc.Row
+		reason      string
+	}{
+		{"absent", absent, syncedTrustStore, trustdoc.D13, absentReason},
+		{"unverifiable", func(t *testing.T, f localTrustFixture) {
+			if err := os.WriteFile(f.cfg.Auth.Trust, []byte("not signed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, syncedTrustStore, trustdoc.D13, trustdoc.ErrEnvelope.Error()},
+		{"absent, stored signer not listed", func(t *testing.T, f localTrustFixture) {
+			absent(t, f)
+			f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+		}, syncedTrustStore, trustdoc.D11, absentReason},
+		{"absent, stored signer compromised", func(t *testing.T, f localTrustFixture) {
+			absent(t, f)
+			f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+			f.cfg.Auth.Revoked = []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(f.oldKey.DER), Height: 3}}
+		}, syncedTrustStore, trustdoc.D24, absentReason},
+		{"absent, compromised key not stored", func(t *testing.T, f localTrustFixture) {
+			absent(t, f)
+			f.cfg.Auth.Revoked = []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(f.newKey.DER), Height: 3}}
+		}, refusedWrites, trustdoc.D15, absentReason},
+		{"equal", func(*testing.T, localTrustFixture) {}, syncedTrustStore, trustdoc.D3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+			tc.place(t, f)
+			logged := trustLog(t)
+			result, _, err := loadStartTrust(f.cfg, f.dir, tc.persistence)
+			if err != nil || result.Row != tc.row || !result.Applies {
+				t.Fatalf("start: row %s, applies %t, %v, want a start at %s", result.Row, result.Applies, err, tc.row)
+			}
+			if tc.reason == "" {
+				if found := logged.records(t, message); len(found) != 0 {
+					t.Fatalf("a start on a file it can use warned: %v", found)
+				}
+				return
+			}
+			wantOneRecord(t, logged, message, map[string]string{
+				"level": "WARN", "msg": message, "path": f.cfg.Auth.Trust, "reason": tc.reason,
+				"height": "1", "digest": hex.EncodeToString(f.firstProof.Digest[:]),
+			})
+		})
+	}
+}
