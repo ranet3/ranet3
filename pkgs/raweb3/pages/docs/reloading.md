@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-21
+updated: 2026-12-23
 order: 70
 ---
 
@@ -851,11 +851,16 @@ destination no route holds Host Unreachable inside it and Network Unreachable
 outside it. In the same step the decision judges again, for every route the mesh
 holds, whether it
 [counts as a default](routing.md#routes-that-count-as-a-default), which decides
-where an exit [carries a packet out](exit-nodes.md#what-an-exit-carries-out). A
-reload of a node that runs no antispoof filter and whose host forwards logs the
-warning [the antispoof filter](antispoof.md#nodes-that-forward-without-it)
-describes, and a reload of a Mac under `cap.exit` whose host forwards logs the
-warning and the `exit.forwarding` event
+where an exit [carries a packet out](exit-nodes.md#what-an-exit-carries-out). On
+an exit on Linux the reload also wakes the translator. Where the reload changed
+the prefixes of a family in which the exit translates one of the node's own mesh
+addresses, the next pass of a running exit writes the translator's chains again
+with the new overlay in [the source guard](exit-nodes.md#the-nftables-chains),
+so their counts start from zero. A reload of a node that runs no antispoof
+filter and whose host forwards logs the warning
+[the antispoof filter](antispoof.md#nodes-that-forward-without-it) describes,
+and a reload of a Mac under `cap.exit` whose host forwards logs the warning and
+the `exit.forwarding` event
 [the limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) give.
 
 The daemon reads this node's global unicast and private mesh addresses of each

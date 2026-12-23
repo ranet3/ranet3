@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-23
 order: 35
 ---
 
@@ -89,6 +89,10 @@ nest the same names. A key not listed here is refused when the file loads.
   decision egresses none, and an egress segment refuses one. An exit without
   `overlay` sends an address no node announces out of its uplink as any other
   destination outside the mesh.
+- On an exit on Linux, `overlay` also tells which hosts
+  [the node answers](exit-nodes.md#classes) from a mesh address of its own by
+  another link than the tun under a class that translates: those outside it. In
+  a family with no prefix in it no such answer passes.
 - With `cap.table` on Linux, each `overlay` prefix gets a policy rule at 5110
   that reads the mesh's table for its destinations and, unless a carve-out
   equals it, an unreachable hold in that table. A lookup bound to no device for
