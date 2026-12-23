@@ -111,6 +111,9 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 	}
 	wait := context.Background()
 	if on && name == control.SubsystemReconciler && !c.running[name] {
+		if err := c.refuseWhileStopping("enable the reconciler"); err != nil {
+			return control.Result{}, err
+		}
 		if err := c.refuseWhilePending("enable the reconciler"); err != nil {
 			return control.Result{}, err
 		}

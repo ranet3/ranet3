@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-21
+updated: 2026-12-24
 order: 70
 ---
 
@@ -902,7 +902,10 @@ after a refused tun MTU, the one that follows a table that
 the table can ask for the very border the filter held before the reload, and a
 failed readback of it stops the node all the same, since the host proved none of
 it. After such a request the daemon moves the table no further, so the table
-stays where the filter's kept request expects it.
+stays where the filter's kept request expects it. The node is then stopping: a
+further reload, an `up`, a `redial` and a start of a disabled reconciler are
+refused, one that waited behind this reload among them, while `down` and
+`disable` still act.
 
 The `daemon.reload` event carries the error in `err` and the step that failed in
 `stage`, `retable`, `reborder` or `tun mtu`. A request the filter refuses before
