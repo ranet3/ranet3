@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // heldPairs connects sockets that stay open after their pair let go of them until release is closed, however soon they are empty
@@ -149,5 +151,27 @@ func TestConnectAChangeOvertookIsReadEmpty(t *testing.T) {
 				t.Fatal("the pair whose connect the change overtook did not connect again")
 			}
 		})
+	}
+}
+
+// a connect that fails while a change of the network overtakes it can have failed for an address the change took away, so its pair connects again at its next bytes and not after the next sweep
+func TestFailedConnectAChangeOvertookIsTriedAgain(t *testing.T) {
+	hub, _, mux := pairHub(t, "udp4", "127.0.0.1")
+	fake := fakePairs(hub)
+	fake.fails = unix.EADDRNOTAVAIL
+	p := mux.pairFor(mux.Endpoint())
+	gen, ok := hub.startPair(p)
+	if !ok {
+		t.Fatal("the pair started no open")
+	}
+	hub.NetworkChanged()
+	hub.openPair(p, gen)
+	if failed := hub.PairConnectsFailed(); failed != 1 || openSockets(hub) != 0 {
+		t.Fatalf("the hub counts %d connects failed and %d sockets, want 1 and none", failed, openSockets(hub))
+	}
+	fake.fails = nil
+	hub.carry(p, pairThreshold)
+	if !waitForSocket(p) {
+		t.Fatalf("the pair whose connect the change overtook did not connect again, held off %v", p.held.Load())
 	}
 }

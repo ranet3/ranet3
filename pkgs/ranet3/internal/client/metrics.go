@@ -540,7 +540,7 @@ func (c *Client) renderReceiveStorage(w io.Writer) {
 }
 
 // renderPairSockets writes the sockets the hub holds connected to one busy peer each, under the prefix of their transport.pair events
-// a fallback and a failed connect each leave the peer's sends on the shared socket, which carries them, until the next sweep
+// a fallback and a failed connect each leave the peer's sends on the shared socket, which carries them, until the next sweep or change of the network
 func (c *Client) renderPairSockets(w io.Writer) {
 	sockets, fallbacks, failed := c.hub.PairSockets(), c.hub.PairFallbacks(), c.hub.PairConnectsFailed()
 	fmt.Fprint(w, "# HELP ranet3_transport_pair_sockets Sockets open or opening that are connected to one busy peer each.\n")
