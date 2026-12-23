@@ -370,7 +370,7 @@ func TestSharedEd25519KeyBesideOwnMLDSAKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if peer.HasRecord(lanSelf) || !peer.HasRecord(lanPeer) {
+	if peer.Key(lanSelf) != nil || peer.Key(lanPeer) == nil {
 		t.Fatal("peer admitted the shared Ed25519 key or not its own")
 	}
 	packet, err := peer.Send(Query, 500, lanSource, netip.Addr{}, lanNow)
@@ -448,10 +448,11 @@ func TestRecordsOnlyEd25519(t *testing.T) {
 	}
 }
 
-func TestWireHasRecord(t *testing.T) {
+func TestWireKey(t *testing.T) {
 	self, _ := lanWires(t)
-	if !self.HasRecord(lanSelf) || !self.HasRecord(lanPeer) || self.HasRecord(identity.MustParse("other/stranger")) {
-		t.Fatal("wire admission did not match the same-organization records")
+	if !lanKey(1).Public().(ed25519.PublicKey).Equal(self.Key(lanSelf)) || !lanKey(2).Public().(ed25519.PublicKey).Equal(self.Key(lanPeer)) ||
+		self.Key(identity.MustParse("other/stranger")) != nil {
+		t.Fatal("the wire's keys did not match the same-organization records")
 	}
 	index := lanDocument(t, []struct {
 		name string
@@ -461,8 +462,8 @@ func TestWireHasRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !shared.HasRecord(lanSelf) || shared.HasRecord(lanPeer) || shared.HasRecord(identity.MustParse("example/sibling")) {
-		t.Fatal("wire accessor admitted a shared key")
+	if shared.Key(lanSelf) == nil || shared.Key(lanPeer) != nil || shared.Key(identity.MustParse("example/sibling")) != nil {
+		t.Fatal("the wire holds a key two nodes share")
 	}
 }
 

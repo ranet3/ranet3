@@ -140,7 +140,7 @@ func (l *Link) Entries(now time.Time) map[identity.Identity]Peer {
 	return live
 }
 
-// Drop removes an entry whose record no longer admits discovery.
+// Drop removes an entry whose record no longer admits discovery or holds another key.
 func (l *Link) Drop(id identity.Identity) {
 	delete(l.peers, id)
 }
