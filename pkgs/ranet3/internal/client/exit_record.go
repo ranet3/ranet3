@@ -17,7 +17,8 @@ type exitRecord struct {
 	saved   *exitchoice.Choice
 	at      time.Time
 	readErr error
-	outcome string
+	// outcome is how the last write or removal ended where it may not hold, and cause why
+	outcome, cause string
 }
 
 func prepareStartup(cfg *config.Config, dir string) (exitSelection, exitRecord, error) {
@@ -80,5 +81,6 @@ func (r *exitRecord) settleEnd(retryOnly bool, end func(string) (bool, error)) (
 	} else {
 		r.outcome = notRemoved
 	}
+	r.cause = err.Error()
 	return r.outcome, fmt.Errorf("exit choice %s: %w", r.outcome, err)
 }

@@ -335,8 +335,8 @@ func (c *Client) conclude(held *pendingReload, judged bool, err error) *pendingR
 	case err != nil && held.final:
 		err = c.refuseFinal(run, err)
 	case err != nil:
-		c.overtake(run, err)
 		err = c.refuseTable(run, err)
+		c.overtake(run, err)
 	default:
 		// Shutdown cannot cancel the remaining reload steps after confirmation.
 		if c.stopBegun.Load() {
@@ -406,7 +406,7 @@ func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	c.overtaken = nil
+	c.handedAgain()
 	if answer == nil {
 		run.returned = true
 		return false, nil

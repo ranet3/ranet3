@@ -22,7 +22,7 @@ func (r *reader) queryCommands() []*cobra.Command {
 	return []*cobra.Command{
 		r.whoisCommand(),
 		r.addressCommand(),
-		r.exitNodeCommand(),
+		r.exitCommand(),
 	}
 }
 
@@ -80,41 +80,5 @@ and nothing else, so the output goes into a shell variable as it is.`,
 		},
 	}
 	r.flags(cmd)
-	return cmd
-}
-
-// exitNodeCommand is a parent, so that whatever else an exit grows a verb for
-// later has a place to go and `exit` on its own prints what it can do.
-func (r *reader) exitNodeCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "exit",
-		Short: "Show exit nodes",
-		Long: `An exit node advertises a default route into the mesh. Run the list
-command to see which ones the mesh offers and which one this node takes.`,
-	}
-	refuseUnknownCommands(cmd)
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List exit nodes and the one in use",
-		Long: `Each row is a default route that a node advertises, or one of the two
-/1 halves of a family that one node advertises together. Its state is
-selected for the one this node takes, withdrawn for one that its node
-stopped advertising, and advertised by this node for this node's own.
-A node whose other advertisement counts as a default, such as 2000::/3,
-carries its family's traffic with no row here: routes shows its route,
-and whois names the peer an address inside it takes.`,
-		Args: noArguments,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			routes, err := control.Dial(r.socket).Routes()
-			if err != nil {
-				return err
-			}
-			defaults := control.Defaults(routes)
-			w := cmd.OutOrStdout()
-			return emit(w, r.asJSON, defaults, func() { control.RenderExitNodes(w, defaults) })
-		},
-	}
-	r.flags(list)
-	cmd.AddCommand(list)
 	return cmd
 }

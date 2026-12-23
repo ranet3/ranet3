@@ -51,6 +51,10 @@ func (fakeSource) Peers() []Peer {
 	return []Peer{{Path: "example/gateway@0", Peer: "example/gateway", Generated: true}}
 }
 
+func (fakeSource) Exits() ExitList {
+	return ExitList{Paths: []ExitPath{{Name: "west", SIDs: []netip.Addr{netip.MustParseAddr("2001:db8:b:106::2")}}}}
+}
+
 func (fakeSource) Metrics(w io.Writer) {
 	io.WriteString(w, "ranet3_sessions 1\n")
 }
@@ -66,6 +70,7 @@ func TestHandlerServesEveryReadAsJSON(t *testing.T) {
 		PathRoutes:    `"destination":"2001:db8::/32"`,
 		PathSessions:  `"path":"example/gateway:0@0"`,
 		PathPeers:     `"generated":true`,
+		PathExit:      `"paths":[{"name":"west","sids":["2001:db8:b:106::2"]}]`,
 	} {
 		t.Run(path, func(t *testing.T) {
 			response, err := http.Get(server.URL + path)

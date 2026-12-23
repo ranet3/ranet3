@@ -262,6 +262,7 @@ func handler(src Source, timeout time.Duration) http.Handler {
 	answer(mux, PathRoutes, func() any { return src.Routes() })
 	answer(mux, PathSessions, func() any { return src.Sessions() })
 	answer(mux, PathPeers, func() any { return src.Peers() })
+	answer(mux, PathExit, func() any { return src.Exits() })
 	scrape(mux, PathMetrics, src)
 	sink, _ := src.(Sink)
 	verbs := make(chan struct{}, maxConnections)
