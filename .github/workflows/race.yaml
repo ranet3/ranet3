@@ -58,11 +58,11 @@ jobs:
         # a branch test-race-* that runs some of them puts github.event_name == 'push' && '["client"]' || before inputs.suite
         # the check takes nothing else there, since a list for every event would run at night too
         suite: >-
-          ${{ fromJSON(inputs.suite && inputs.suite != 'all' && format('["{0}"]', inputs.suite)
+          ${{ fromJSON(github.event_name == 'push' && '["client"]' || inputs.suite && inputs.suite != 'all' && format('["{0}"]', inputs.suite)
           || '["exit", "kill-switch", "direct", "client", "daemon", "kernel", "egress"]') }}
     env:
       RACE_SUITE: ${{ matrix.suite }}
-      RACE_COUNT: ${{ inputs.count || github.event_name == 'schedule' && '5' || '1' }}
+      RACE_COUNT: ${{ inputs.count || github.event_name == 'schedule' && '5' || '3' }}
       RACE_ONLY: ${{ inputs.only }}
       RACE_HERE: ${{ inputs.here || false }}
     steps:
