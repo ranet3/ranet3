@@ -200,6 +200,45 @@ func TestMemoryMuxReadsTheLoopbackPathMTU(t *testing.T) {
 	}
 }
 
+// a socket at a port of its own gets what is sent there and sends from it, and no other one can hold the port until it is closed
+func TestMemorySocketHoldsItsPort(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		network := NewMemoryNetwork()
+		at := netip.MustParseAddrPort("192.0.2.1:53")
+		socket, err := network.ListenUDPAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := network.ListenUDP(net.IPv4(192, 0, 2, 2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		buffer := make([]byte, 8)
+		for _, way := range [][2]*MemoryConn{{other, socket}, {socket, other}} {
+			if _, err := way[0].WriteToUDP([]byte("sent"), way[1].LocalAddr().(*net.UDPAddr)); err != nil {
+				t.Fatal(err)
+			}
+			if n, from, err := way[1].ReadFromUDP(buffer); err != nil || string(buffer[:n]) != "sent" || from.String() != way[0].LocalAddr().String() {
+				t.Errorf("%s got %q from %v, %v", way[1].LocalAddr(), buffer[:n], from, err)
+			}
+		}
+		for _, held := range []netip.AddrPort{at, netip.AddrPortFrom(at.Addr(), memoryPortFirst+9)} {
+			if _, err := network.ListenUDPAt(held); !errors.Is(err, syscall.EADDRINUSE) {
+				t.Errorf("a socket at %s answered %v", held, err)
+			}
+		}
+		if err := socket.Close(); err != nil {
+			t.Fatal(err)
+		}
+		again, err := network.ListenUDPAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = again.Close()
+	})(t)
+}
+
 // the record of each datagram a hub receives, ESP and IKE alike, holds the address and port it came from
 // here two senders on two ports of one address and a third on another
 func TestReceiveRecordCarriesEachDatagramsSource(t *testing.T) {
