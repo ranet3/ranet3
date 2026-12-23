@@ -508,7 +508,28 @@ The duration flags take the
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
-  until the session accepts another or ends. Where a session has a
+  until the session accepts another or ends. A `NAT` line under the table
+  compares the answers of the last minute that reached one local address and
+  port. It says that peers at 2 or more addresses see one address and port, that
+  peers see different ones, or that this is unknown. The first takes peers at 2
+  addresses, since a NAT can give each peer address a port of its own
+  ([RFC 4787 section 4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1)).
+  A peer counts at the address its session has now, even where it answered from
+  another one. So 2 answers from one address count as 2 addresses once one of
+  the peers has moved. The time this host sleeps is not part of the minute. The
+  sessions of one peer are rarely enough, so ask with `--all`. The comparison
+  leaves out a session whose `NAT` is `unknown`. Where a peer finds this node
+  behind a NAT at a local address and port, the comparison there also leaves out
+  the sessions whose `NAT` is `none`, whether that peer answered in the last
+  minute or not. If no answer remains, the result is unknown. A session that
+  never had an answer does not say which local address it uses. So its `behind`
+  holds for every local address of its address family. Different ports do not
+  prove that the NAT gives each peer a port of its own, since 2 nodes behind one
+  NAT that use the same `link.port` can cause them too. So can a NAT on a peer's
+  side, a peer between 2 NATs this node is behind, and a port the NAT changed
+  between 2 answers. One port does not promise the same one toward the next
+  peer, and does not tell whose packets the NAT lets in. JSON holds the answers
+  and leaves the comparison out. Where a session has a
   [doubt](../design/protocol-deviations.md#endpoint-updates) open once the wait
   is over, a second table gives its path, the endpoint it sends to, the address
   its peer's last request from elsewhere came from and how long ago the request
