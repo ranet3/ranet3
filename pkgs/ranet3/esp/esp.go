@@ -49,6 +49,7 @@ type OutboundSA struct {
 	seq         atomic.Uint64 // next sequence number to use, and 0 is never sent (RFC 4303 section 2.2)
 	onRekey     func()
 	byteLimit   uint64
+	byteMark    uint64
 	bytes       atomic.Uint64
 	byteRekey   atomic.Bool
 	onByteRekey func() bool
@@ -86,9 +87,12 @@ func (*noCopy) Lock() {}
 // called concurrently.
 func (o *OutboundSA) SetRekeyCallback(fn func()) { o.onRekey = fn }
 
-// SetByteRekeyCallback installs a notification retried until the callback accepts it.
-// Configure it before sealing concurrently.
-func (o *OutboundSA) SetByteRekeyCallback(fn func() bool) { o.onByteRekey = fn }
+// SetByteRekeyCallback installs a notification called for each batch that
+// brings the bytes sent to mark or past it, or that the byte lifetime refuses,
+// until the callback accepts it. Configure it before sealing concurrently.
+func (o *OutboundSA) SetByteRekeyCallback(mark uint64, fn func() bool) {
+	o.byteMark, o.onByteRekey = mark, fn
+}
 
 // InboundSA decrypts packets sent to this client's SPI. Authentication checks
 // the replay window before AEAD work. Committing checks it again atomically
@@ -101,6 +105,7 @@ type InboundSA struct {
 
 	mu          sync.Mutex
 	byteLimit   uint64
+	byteMark    uint64
 	bytes       uint64 // guarded by mu
 	byteRekey   bool
 	onByteRekey func() bool
@@ -114,9 +119,14 @@ type InboundSA struct {
 	window          replayWindow
 }
 
-// SetByteRekeyCallback installs a notification retried until the callback accepts it.
-// Configure it before authenticating concurrently.
-func (in *InboundSA) SetByteRekeyCallback(fn func() bool) { in.onByteRekey = fn }
+// SetByteRekeyCallback installs a notification called for each authenticated
+// packet that brings the bytes received to mark or past it, or that the byte
+// lifetime refuses, until the callback accepts it. It runs with the replay
+// mutex held, so it must not block. Configure it before authenticating
+// concurrently.
+func (in *InboundSA) SetByteRekeyCallback(mark uint64, fn func() bool) {
+	in.byteMark, in.onByteRekey = mark, fn
+}
 
 // SetByteSpentCallback installs a notification called for each authenticated
 // packet the byte lifetime refuses. It runs with the replay mutex held, so it

@@ -52,7 +52,7 @@ type tunnel struct {
 	// the first ask goes straight through. See requestRekey.
 	askedAt atomic.Int64
 	started time.Time
-	// replacing marks the outbound SA gone as asked for, and install clears it
+	// replacing marks the outbound SA gone as asked for, and install or an ask the session skipped clears it
 	replacing atomic.Bool
 	// askJitter draws the first ask's delay past the sequence mark below its bound, and nil draws it at random
 	askJitter func(bound time.Duration) time.Duration
@@ -199,8 +199,12 @@ func sessionTunnel(sess tunnelSession, child esp.ChildSA, replayWindow uint32, r
 	// a failed rekey leaves the IKE SA up and the schedule retries
 	t.rekey = func() bool {
 		started, err := sess.RekeyChildIfReady()
-		if err != nil {
+		switch {
+		case err != nil:
 			refused(err)
+		case !started:
+			// the session's schedule retries a rekey that failed and knows nothing of one it skipped, so a later batch asks again for the outbound SA gone
+			t.replacing.Store(false)
 		}
 		return started
 	}
@@ -257,8 +261,9 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 			}
 			return asked.Load()
 		}
-		out.SetByteRekeyCallback(ask)
-		in.SetByteRekeyCallback(ask)
+		sent, received := byteMarks(child.ByteLimit)
+		out.SetByteRekeyCallback(sent, ask)
+		in.SetByteRekeyCallback(received, ask)
 		// RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
 		// an inbound SA past its byte lifetime tells the session as an outbound one does, and the session closes the IKE SA once no rekey runs to replace the SA
 		in.SetByteSpentCallback(func() {
@@ -285,6 +290,15 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 	t.sas.Store(next)
 	t.replacing.Store(false)
 	return nil
+}
+
+// byteMarks draws the bytes past which an SA with a byte lifetime of limit asks for a rekey, as it sends and as it receives
+// an outbound SA and the inbound SA at its peer count the same packets, so with one limit at both ends the sender asks at least a twentieth of it before the receiver, which its request leaves with nothing to ask for
+// RFC 7296 section 2.8.1: "the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
+// the draw makes it unlikely that two ends that send at the same rate ask at once
+func byteMarks(limit uint64) (sent, received uint64) {
+	received = limit - limit/10
+	return received - limit/20 - rand.N(limit/20+1), received
 }
 
 // take moves outbound traffic to the replacement whose inbound SPI is spi, and changes nothing where none waits under it

@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -2005,6 +2005,22 @@ inbound SA's first ask waits a random 1 to 2 seconds, so a peer that rekeys on a
 packet count, as RANet3 does, asks first, and once its request has arrived, the
 new SA it has this end hold keeps this end from asking too. Later packets past
 the mark ask again, at most every 250 milliseconds, until a rekey completes.
+
+An SA under
+[`cap.crypto.rekey.bytes`](../configuration-reference.md#capcryptorekey) asks at
+a count of bytes and waits no time after it. An outbound SA asks once it has
+sent 80 to 85% of `bytes`, drawn at random for each SA, and an inbound SA once
+it has received 90%. With the same `bytes` at both ends, the sender of a flow so
+asks at least 5% of `bytes` ahead of its receiver, and once its request has
+arrived, the new SA it has the receiver hold keeps the receiver from asking too.
+Two ends that send at the same rate ask at once only when their draws fall
+within a round trip of each other. Each end then refuses the other's rekey, as
+[protocol deviations](protocol-deviations.md#rekeying) describes, and holds its
+own next one, after a first failed one for up to 5 seconds at the default
+`retry`. A flow that carries the rest of `bytes` in that time ends the session.
+The rest is at least 10% of `bytes`, which lasts 6 seconds at the full rate of a
+link that carries `bytes` in 1 minute.
+
 Once the last sequence number is used, the SA refuses to send, and the session
 logs `ike Child SA ran out of sequence numbers` once for the SA, with both SPIs,
 both identities, the local socket address, the peer's address and the sequence

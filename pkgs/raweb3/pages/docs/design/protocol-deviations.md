@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-21
+updated: 2026-12-23
 order: 20
 ---
 
@@ -459,7 +459,8 @@ rather than run at the window's end. Without that spread the retry reproduces
 the phase difference that caused the collision and collides again indefinitely,
 which is the jitter
 [RFC 7296 section 2.8.1](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8.1)
-asks for.
+asks for. [Limits](limits.md#esp) gives how the asks near the end of the
+sequence numbers and of `cap.crypto.rekey.bytes` are kept apart.
 
 A node that answers a peer's Child SA rekey installs the new SA before it sends
 the response and keeps sending on the old SA until it is assured the peer can

@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-23
 order: 35
 ---
 
@@ -654,13 +654,20 @@ FIPS-only mode is not enforced.
   a kind. The shortest `child` or `ike` that loads is 11 seconds, beside a
   `margin` of 10 seconds and a `jitter` of `0`.
 
-The Child SA asks for a rekey once 90% of `bytes` has passed in either
-direction, and asks again on later packets, at most every 250 milliseconds,
-until a rekey completes. `cap.crypto.rekey.retry` holds back each attempt after
-a failed one. A packet that would exceed `bytes` is refused before encryption,
-and authenticated inbound packets past the same limit are dropped. With both
-`child` and `bytes` set, the first limit reached ends use of that SA. An unset
-`bytes` leaves the time lifetime unchanged.
+The Child SA asks for a rekey once it has sent 80 to 85% of `bytes`, drawn at
+random for each SA, or received 90%, and asks again on later packets, at most
+every 250 milliseconds, until a rekey completes. `cap.crypto.rekey.retry` holds
+back each attempt after a failed one. A packet that would exceed `bytes` is
+refused before encryption, and authenticated inbound packets past the same limit
+are dropped. With both `child` and `bytes` set, the first limit reached ends use
+of that SA. An unset `bytes` leaves the time lifetime unchanged.
+
+No value of `bytes` is refused as too small, but a flow that uses `bytes` up
+before a failed rekey is retried ends the session, as
+[limits](design/limits.md#esp) describes. At the default `retry`, set `bytes` to
+at least what the link carries in 1 direction in 1 minute, such as 7.5 GB at 1
+Gbit/s. That is calculated from the settings: the last tenth of it lasts 6
+seconds, and a first failed rekey is retried within 5.
 
 `jitter` also delays the rekey a reload forces on an SA whose transform the new
 lists leave out, as [how the lists are used](#how-the-lists-are-used) describes.

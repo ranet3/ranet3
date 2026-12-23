@@ -109,7 +109,7 @@ type rekeySchedule struct {
 	due      bool
 	failures uint
 	lastErr  error
-	// forced marks a rekey the lists asked for, which runs only while they still leave out its SA
+	// forced marks a rekey the lists asked for, which runs only while they still leave out its SA, or once that SA is gone
 	forced bool
 	// waiting belongs to a Child worker until settlement supersedes it or the slot opens
 	waiting bool
@@ -150,7 +150,8 @@ func (w *scheduledChildRekey) selectTarget(schedule *rekeySchedule) bool {
 	// a replacement during the suite check must not inherit that check's authorization
 	target := w.session.currentChildGeneration()
 	child, _, _ := w.session.unlisted()
-	if (schedule.forced || schedule.counted != target) && child == "" {
+	// a forced rekey runs only while the lists leave out its SA, and once the peer deleted that SA a creation is due whatever they hold
+	if (schedule.forced && w.session.Child().LocalSPI != 0 || schedule.counted != target) && child == "" {
 		return false
 	}
 	w.target = target

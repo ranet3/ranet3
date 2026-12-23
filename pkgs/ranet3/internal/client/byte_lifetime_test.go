@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 )
 
 func TestTunnelByteLifetimeAsksOnceAndRefusesAfterHardLimit(t *testing.T) {
@@ -83,6 +84,10 @@ func TestInboundAndOutboundByteLimitsShareOneRekeyRequest(t *testing.T) {
 }
 
 func TestTunnelByteLifetimeRetriesRefusedAsk(t *testing.T) {
+	bubble.Run(testTunnelByteLifetimeRetriesRefusedAsk)(t)
+}
+
+func testTunnelByteLifetimeRetriesRefusedAsk(t *testing.T) {
 	child := tunnelChild(1)
 	child.ByteLimit = 720
 	sess := &handlerSession{rekeyResults: []error{errSessionRekeyRefused, nil}}
@@ -120,6 +125,10 @@ func TestTunnelByteLifetimeRetriesRefusedAsk(t *testing.T) {
 }
 
 func TestTunnelByteLifetimeRetriesAfterSessionHold(t *testing.T) {
+	bubble.Run(testTunnelByteLifetimeRetriesAfterSessionHold)(t)
+}
+
+func testTunnelByteLifetimeRetriesAfterSessionHold(t *testing.T) {
 	child := tunnelChild(1)
 	child.ByteLimit = 720
 	sess := &handlerSession{rekeySkips: 1, rekeyResults: []error{nil}}
@@ -333,7 +342,7 @@ func TestByteAskFromReplacedSARekeysNoSuccessor(t *testing.T) {
 			if err := tun.hold(next); err != nil {
 				t.Fatal(err)
 			}
-			// eighteen packets reach the soft byte limit of 720, so the old SA's byte callback asks
+			// eighteen packets reach either byte mark of 720, so the old SA's byte callback asks
 			const packets = 18
 			if inbound {
 				sender := remoteSA(t, old)

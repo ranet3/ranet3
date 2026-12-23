@@ -19,7 +19,7 @@ func TestByteLifetimeRefusesBothSendPathsBeforeSealing(t *testing.T) {
 				t.Fatal(err)
 			}
 			var asks atomic.Int32
-			out.SetByteRekeyCallback(func() bool {
+			out.SetByteRekeyCallback(72, func() bool {
 				asks.Add(1)
 				return true
 			})
@@ -103,7 +103,7 @@ func TestInboundByteLifetimeCountsOnlyAcceptedPackets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asks atomic.Int32
-	in.SetByteRekeyCallback(func() bool {
+	in.SetByteRekeyCallback(72, func() bool {
 		asks.Add(1)
 		return true
 	})
