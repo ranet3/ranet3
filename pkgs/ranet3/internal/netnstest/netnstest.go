@@ -940,14 +940,20 @@ func TUNTakesUDPOffload(t testing.TB) bool {
 type Thread struct {
 	// Path opens the namespace from another thread
 	Path string
+	t    testing.TB
 	work chan func()
+	// ended is closed once nothing runs on the thread any more
+	ended chan struct{}
 }
+
+var errThreadEnded = errors.New("a function ended the goroutine of its thread")
 
 func StartThread(t testing.TB) *Thread {
 	t.Helper()
-	n := &Thread{work: make(chan func())}
+	n := &Thread{t: t, work: make(chan func()), ended: make(chan struct{})}
 	started := make(chan error, 1)
 	go func() {
+		defer close(n.ended)
 		runtime.LockOSThread()
 		err := EnterEmptyNetwork()
 		n.Path = fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
@@ -972,9 +978,10 @@ func JoinThread(t testing.TB, path string) *Thread {
 	if err := unfenced(); err != nil {
 		t.Fatal(err)
 	}
-	n := &Thread{Path: path, work: make(chan func())}
+	n := &Thread{Path: path, t: t, work: make(chan func()), ended: make(chan struct{})}
 	started := make(chan error, 1)
 	go func() {
+		defer close(n.ended)
 		runtime.LockOSThread()
 		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if err == nil {
@@ -997,10 +1004,26 @@ func JoinThread(t testing.TB, path string) *Thread {
 }
 
 // Do runs f on the namespace's thread and returns what it returned
+// an f that ends the goroutine, as Fatal and runtime.Goexit do, fails the test, and Do returns an error for it and for each f after it
 func (n *Thread) Do(f func() error) error {
 	done := make(chan error, 1)
-	n.work <- func() { done <- f() }
-	return <-done
+	run := func() {
+		err, returned := errThreadEnded, false
+		defer func() {
+			if !returned {
+				n.t.Errorf("%v", err)
+			}
+			done <- err
+		}()
+		err = f()
+		returned = true
+	}
+	select {
+	case n.work <- run:
+		return <-done
+	case <-n.ended:
+		return errThreadEnded
+	}
 }
 
 // Netlink is a route netlink socket in the network namespace of the thread that opened it
