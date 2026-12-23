@@ -71,10 +71,7 @@ func RenderNAT(w io.Writer, sessions []Session) {
 			answered = shortDuration(time.Duration(s.Seen.Ago)) + " ago"
 		}
 		if s.Question != nil && !s.Question.Asked {
-			why, known := notAskedAs[s.Question.NotAsked]
-			if !known {
-				why = s.Question.NotAsked
-			}
+			why := notAskedAs[s.Question.NotAsked]
 			if s.Seen != nil {
 				why += ", last answer " + answered
 			}
