@@ -2506,6 +2506,41 @@ func TestDirectHandleHoldsNoRouteOfAnotherSession(t *testing.T) {
 	}
 }
 
+func TestDirectStatFollowsLinkAndRoutes(t *testing.T) {
+	now := directClock(t)
+	start := *now
+	s, h, transit := directSpeaker(t)
+	first, second := clockReadKey(1), clockReadKey(3)
+	directUpdate(s, transit, first, 96, *now)
+	directUpdate(s, h.state, first, 0, *now)
+	for _, step := range []struct {
+		name   string
+		at     time.Duration
+		change func()
+		want   DirectStat
+	}{
+		{"one host", 0, func() {}, DirectStat{Hosts: 1, InUse: 1}},
+		{"two hosts", 0, func() { directUpdate(s, h.state, second, 0, *now) }, DirectStat{Hosts: 2, InUse: 2}},
+		{"one retracted", 0, func() { directUpdate(s, h.state, second, MetricInfinity, *now) }, DirectStat{Hosts: 1, InUse: 1}},
+		{"link down", 0, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 10 * time.Second, Waiting: true}},
+		{"link up", 4 * time.Second, h.MarkLinkUp, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 6 * time.Second, Waiting: true}},
+		{"proved", 11 * time.Second, h.Ready, DirectStat{Hosts: 1, InUse: 1, Hold: 10 * time.Second}},
+		{"second loss", 20 * time.Second, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 20 * time.Second, Left: 20 * time.Second, Waiting: true}},
+		{"ten minutes without another", 20*time.Second + directReset, func() {
+			directUpdate(s, h.state, first, 0, *now)
+			h.MarkLinkUp()
+			h.Ready()
+		}, DirectStat{Hosts: 1, InUse: 1}},
+		{"closed", 20*time.Second + directReset, h.Close, DirectStat{}},
+	} {
+		*now = start.Add(step.at)
+		step.change()
+		if got := h.DirectStat(); got != step.want {
+			t.Errorf("%s: %+v, want %+v", step.name, got, step.want)
+		}
+	}
+}
+
 // fullDirectNeighbor has as many hosts as one neighbor can, none with a finite route, in a table as full as it gets. The routes are retracted, or gone with flushed.
 func fullDirectNeighbor(tb testing.TB, flushed bool) *PeerHandle {
 	tb.Helper()
