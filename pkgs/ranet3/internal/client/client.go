@@ -243,6 +243,10 @@ func (c *Client) suites() ike.Suites {
 }
 
 func frozenTrust(result TrustResult, held *TrustHeld) TrustResult {
+	if result.Prepared != nil {
+		// the facts are about the snapshot this one replaces
+		result.resetFacts = resetFacts{}
+	}
 	result.Held, result.Prepared, result.Offered, result.Index, result.Events = held, nil, nil, nil, nil
 	if result.Record != nil {
 		record := *result.Record
@@ -260,9 +264,8 @@ func (c *Client) refusedTrust(result TrustResult) {
 		result.Refused = previous.result.Refused
 	}
 	// a load refused before it read any trust state changed nothing of what a reset waits for
-	if before := previous.result; before.Row == trustdoc.D24 && (result.Row == "" || result.Row == trustdoc.C1) {
-		result.Row, result.ResetReady, result.ResetWaits = before.Row, before.ResetReady, before.ResetWaits
-		result.FloorStatus, result.StoredHeightStatus, result.FileMeshStatus = before.FloorStatus, before.StoredHeightStatus, before.FileMeshStatus
+	if result.Row == "" || result.Row == trustdoc.C1 {
+		result.resetFacts = previous.result.resetFacts
 	}
 	if c.loader != nil && c.loader.FailureStage != "" && result.FailureStage == "" {
 		pending := notPersisted(c.loader.List, c.loader.Marker)

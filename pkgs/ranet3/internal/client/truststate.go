@@ -63,6 +63,15 @@ type TrustEvent struct {
 	Attrs map[string]string
 }
 
+// resetFacts tells how far a reset of a compromised signer's snapshot is prepared. It is empty over any other snapshot
+type resetFacts struct {
+	FloorStatus        string
+	StoredHeightStatus string
+	FileMeshStatus     string
+	ResetReady         string
+	ResetWaits         string
+}
+
 type TrustResult struct {
 	Start              bool
 	Row                trustdoc.Row
@@ -79,13 +88,9 @@ type TrustResult struct {
 	Failure            string
 	PersistenceFailure string
 	FailureStage       statefile.Stage
-	FloorStatus        string
-	StoredHeightStatus string
-	FileMeshStatus     string
-	ResetReady         string
-	ResetWaits         string
 	CanFallback        bool
 	skippedPeers       []error
+	resetFacts
 
 	// failureErr preserves the refusal cause for errors.Is while Failure is diagnostic
 	failureErr error
@@ -600,6 +605,9 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	if result.FailureStage != "" && (previous.Marker != nil && !previous.Marker.Synced ||
 		len(notPersisted(previous.List, previous.Marker)) != 0) {
 		previous.FailureStage = result.FailureStage
+	}
+	if compromised {
+		result.resetFacts = judgeReset(previous.Marker, result.Held, result.Offered, result.NotPersisted, floor, entryHeight)
 	}
 	result.finishTrust(cfg.Auth.Trust, path, floor, entryHeight, result.Held)
 	result.keepConflict(dir, persistence)

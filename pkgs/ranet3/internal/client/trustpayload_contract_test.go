@@ -82,6 +82,7 @@ func TestTrustD24ClosedQualifiersAndReadiness(t *testing.T) {
 	offered.Verified.Payload.Mesh[0] ^= 1
 	result := TrustResult{Row: trustdoc.D24, Held: held, Offered: offered,
 		Record: &TrustRecord{Marker: &TrustMarker{Image: markerImage(held, nil), Synced: true}}}
+	result.resetFacts = judgeReset(result.Record.Marker, held, offered, nil, 0, 1)
 	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), 0, 1, held)
 	want := map[string]string{
 		"path": f.cfg.Auth.Trust, "reason": "stored signer compromised",
@@ -95,6 +96,7 @@ func TestTrustD24ClosedQualifiersAndReadiness(t *testing.T) {
 	}
 	result.Record.Marker.Synced = false
 	result.Events = nil
+	result.resetFacts = judgeReset(result.Record.Marker, held, offered, nil, 0, 1)
 	result.finishTrust(f.cfg.Auth.Trust, filepath.Join(f.dir, trustStoreName), 0, 1, held)
 	delete(want, "reset_ready")
 	want["reset_waits"] = "directory sync owed"

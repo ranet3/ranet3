@@ -32,9 +32,6 @@ func heldAttrs(attrs map[string]string, prefix string, held *TrustHeld) {
 }
 
 func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, entry uint64, before *TrustHeld) {
-	if r.Row == trustdoc.D24 && before != nil {
-		r.ResetReady, r.ResetWaits = trustReadiness(r.Record.Marker, before, r.NotPersisted)
-	}
 	if r.FailureStage != "" {
 		keys := make([]string, 0, len(r.NotPersisted))
 		for _, entry := range r.NotPersisted {
@@ -102,22 +99,13 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, ent
 	case trustdoc.D24:
 		refused("stored signer compromised")
 		attrs["stored_signer"] = keyFingerprint(before.Verified.Key.DER)
-		if floor == 0 {
-			r.FloorStatus = "floor not yet recorded"
-			attrs["floor_status"] = r.FloorStatus
-		}
-		if entry != 0 && before.Verified.Payload.Height > entry {
-			r.StoredHeightStatus = "stored height above the entry's"
-			attrs["stored_height_status"] = r.StoredHeightStatus
-		}
-		if r.Offered != nil && before.Verified.Payload.Mesh != r.Offered.Verified.Payload.Mesh {
-			r.FileMeshStatus = "file of another mesh"
-			attrs["file_mesh_status"] = r.FileMeshStatus
-		}
-		if r.ResetReady != "" {
-			attrs["reset_ready"] = r.ResetReady
-		} else {
-			attrs["reset_waits"] = r.ResetWaits
+		for name, fact := range map[string]string{
+			"floor_status": r.FloorStatus, "stored_height_status": r.StoredHeightStatus, "file_mesh_status": r.FileMeshStatus,
+			"reset_ready": r.ResetReady, "reset_waits": r.ResetWaits,
+		} {
+			if fact != "" {
+				attrs[name] = fact
+			}
 		}
 	case trustdoc.C1, trustdoc.D16:
 		r.Refused = &TrustRefusal{Reason: "config error", At: time.Now().UTC()}
@@ -155,6 +143,22 @@ func (r *TrustResult) finishTrust(distributionPath, storePath string, floor, ent
 	if r.Start && (rowRefuses(r.Row, true, before, r.Offered, floor, entry) || r.Row == trustdoc.D15 && !r.CanFallback) {
 		r.Events = nil
 	}
+}
+
+// judgeReset judges the reset facts of held, whose signer is compromised, after the writes of a load
+func judgeReset(marker *TrustMarker, held, offered *TrustHeld, notPersisted []trustdoc.CompromisedKey, floor, entry uint64) resetFacts {
+	var facts resetFacts
+	facts.ResetReady, facts.ResetWaits = trustReadiness(marker, held, notPersisted)
+	if floor == 0 {
+		facts.FloorStatus = "floor not yet recorded"
+	}
+	if entry != 0 && held.Verified.Payload.Height > entry {
+		facts.StoredHeightStatus = "stored height above the entry's"
+	}
+	if offered != nil && held.Verified.Payload.Mesh != offered.Verified.Payload.Mesh {
+		facts.FileMeshStatus = "file of another mesh"
+	}
+	return facts
 }
 
 func trustReadiness(marker *TrustMarker, held *TrustHeld, notPersisted []trustdoc.CompromisedKey) (ready, waits string) {
@@ -259,7 +263,7 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 		}
 		status.NotPersisted = &control.TrustUnpersisted{Keys: keys, Stage: string(r.FailureStage)}
 	}
-	if r.Row == trustdoc.D24 {
+	if r.resetFacts != (resetFacts{}) {
 		status.Reset = &control.TrustReset{Ready: r.ResetReady, Waits: r.ResetWaits}
 		status.FloorStatus, status.StoredHeightStatus, status.FileMeshStatus = r.FloorStatus, r.StoredHeightStatus, r.FileMeshStatus
 	}
