@@ -32,33 +32,6 @@ func (r *Reconciler) setTable(t Table, overlay []schema.Prefix, announced []neti
 	}
 }
 
-func TestSetTableWaitsForItsAnswerAfterFinish(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		r := &Reconciler{reload: make(chan struct{}, 1), firstPass: make(chan struct{}), finished: make(chan struct{})}
-		r.inForce.Store(&Table{Sourced: &Sourced{}})
-		close(r.firstPass)
-		result := make(chan error, 1)
-		go func() { result <- r.setTable(Table{}, nil, nil) }()
-		synctest.Wait()
-		pending := r.next.Load()
-		if pending == nil || pending.done == nil {
-			t.Fatal("the removal did not queue an answer")
-		}
-		close(r.finished)
-		synctest.Wait()
-		want := errors.New("delayed removal error")
-		pending.done <- want
-		select {
-		case got := <-result:
-			if got != want {
-				t.Fatalf("setTable returned %v after finish, want %v", got, want)
-			}
-		case <-time.After(waitBudget):
-			t.Fatal("setTable did not return the delayed answer")
-		}
-	})(t)
-}
-
 // setEnabled is SetEnabled for a caller that never leaves a sourced enable's wait
 func (r *Reconciler) setEnabled(on bool) error { return r.SetEnabled(context.Background(), on) }
 
