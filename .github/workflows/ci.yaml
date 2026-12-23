@@ -4,7 +4,8 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    # race.yaml runs a branch test-race-*
+    branches: ["**", "!test-race-*"]
   pull_request:
   workflow_dispatch:
 
