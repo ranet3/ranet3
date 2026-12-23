@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
@@ -55,13 +56,16 @@ type direct struct {
 	began time.Time
 	// working is each exchange, attempt and session under way
 	working sync.WaitGroup
+	// tagged counts the requests taggedRequests is for
+	tagged atomic.Uint64
 
 	// the set's mu guards the rest
 	table    *handoff.Table
 	limit    handoff.Limit
 	attempts map[*handoff.Attempt]*directAttempt
 	// peers has the session of each peer from its adoption to its end, whatever path the set holds it at by then
-	peers map[*netstack.Peer]*directSession
+	peers   map[*netstack.Peer]*directSession
+	counted directCounts
 }
 
 // stopReason is why an attempt ended ahead of its own outcome, and none of them is a failure
@@ -81,12 +85,17 @@ const (
 	byLeaving
 	// byNoRoute has no ordinary route to the other end
 	byNoRoute
+	// byRefusal has the other end hold a configured session with this node, or as many attempts as it takes
+	byRefusal
 )
 
 // directAttempt is an attempt, or an exchange that draws a refusal, until that exchange is closed
 // at the end that answers it begins with the exchange's first message, and until its peer proved itself it is no attempt of the table and has the peer's name from its address alone
 type directAttempt struct {
 	*handoff.Attempt
+	// asks is whether this end began it, and began when it did, zero before starts
+	asks  bool
+	began time.Time
 	// end has the attempt give up and its exchange close
 	end context.CancelFunc
 	// why is the first thing that stopped it, and stays though the cause goes
@@ -127,7 +136,7 @@ const (
 )
 
 func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
-	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession)}
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession), counted: directCounts{results: make(map[string]uint64)}}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
 	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)
@@ -397,6 +406,7 @@ func (d *direct) release(a *directAttempt) {
 	if a.why == notStopped {
 		d.table.Fail(a.Attempt, d.now())
 	}
+	d.counts(a)
 	d.table.Release(a.Attempt)
 	delete(d.attempts, a.Attempt)
 	d.look()
@@ -481,7 +491,7 @@ func (d *direct) sourceHeld(a *directAttempt) bool {
 		return true
 	}
 	if a.held != nil {
-		d.table.End(a.held, handoff.Dropped, d.now())
+		d.finishes(a, handoff.Dropped)
 	} else {
 		d.stop(a, byLostAddress)
 	}

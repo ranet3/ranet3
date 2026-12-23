@@ -231,7 +231,7 @@ func (d *direct) admit(live *liveSession) error {
 // the set's mu is held
 func (d *direct) ended(live *liveSession, how handoff.Ending) {
 	if live.direct != nil {
-		d.table.End(live.direct.attempt.held, how, d.now())
+		d.finishes(live.direct.attempt, how)
 	}
 }
 
