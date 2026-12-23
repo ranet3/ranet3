@@ -272,11 +272,14 @@ func TestAnswerSaysWhyItNamesNoPair(t *testing.T) {
 			setServingIndex(far.Client, signedIndex(t, append(m.records(), signedRecord(t, directThird, far.keys, nil))...))
 		}, want: ike.LinkRefused},
 		"this host's address went a moment ago": {before: func(t *testing.T, m *directMesh, far *directNode) { m.link.Hold(far.hub) }, want: ike.LinkRefused, fails: true},
-		"its interface went a moment ago": {before: func(t *testing.T, m *directMesh, far *directNode) {
+		"its interface went a moment ago": {after: func(t *testing.T, m *directMesh, far *directNode) {
 			reads, interfaceOf := 0, far.direct.interfaceOf
 			far.direct.interfaceOf = func(name string) (*net.Interface, error) {
-				if reads++; reads > 2 {
-					return nil, net.UnknownNetworkError(name)
+				// the third is that of the pair, behind one for the addresses of each family
+				if name == "lan" {
+					if reads++; reads > 2 {
+						return nil, net.UnknownNetworkError(name)
+					}
 				}
 				return interfaceOf(name)
 			}
@@ -320,7 +323,7 @@ func TestInterfaceThatGoesAfterTheChoiceIsNoFailure(t *testing.T) {
 			reads, interfaceOf := 0, moves.direct.interfaceOf
 			moves.direct.interfaceOf = func(name string) (*net.Interface, error) {
 				// one for the addresses of each family, and then that of the pair
-				if arrived.Load() {
+				if arrived.Load() && name == "lan" {
 					if reads++; reads > 2 {
 						return nil, net.UnknownNetworkError(name)
 					}
@@ -427,8 +430,10 @@ func TestEndAfterTheChoiceDrawsNoPair(t *testing.T) {
 			reads, interfaceOf := 0, far.direct.interfaceOf
 			far.direct.interfaceOf = func(name string) (*net.Interface, error) {
 				// one for the addresses of each family, and then that of the pair, which comes under the set's mu
-				if reads++; reads == 3 {
-					far.direct.stop(a, why)
+				if name == "lan" {
+					if reads++; reads == 3 {
+						far.direct.stop(a, why)
+					}
 				}
 				return interfaceOf(name)
 			}

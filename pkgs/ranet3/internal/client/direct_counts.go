@@ -28,6 +28,8 @@ type directCounts struct {
 	endings [len(endingCauses)]uint64
 	// limited counts the first messages of exchanges past the limits of handoff.Limit
 	limited uint64
+	// public counts the attempts at a public address, and spent those that failed without one since their node had its share
+	public, spent uint64
 }
 
 // result names how a ended
@@ -54,6 +56,10 @@ func (d *direct) counts(a *directAttempt) {
 	started, result := !a.began.IsZero(), a.result()
 	if started || result == resultTurnedAway {
 		d.counted.results[result]++
+	}
+	if a.Limited && result == stopResults[notStopped] {
+		d.counted.spent++
+		d.client.events.Emit("handoff.public.limited", directPath(a.Node, d.self()), slog.String("role", ikeRole(a.asks)))
 	}
 	if started {
 		d.client.events.Emit("handoff.attempt.ended", directPath(a.Node, d.self()), slog.String("role", ikeRole(a.asks)), slog.String("result", result))
@@ -108,7 +114,13 @@ func (d *direct) render(w io.Writer) {
 	fmt.Fprint(w, "# HELP ranet3_handoff_exchanges_limited_total Requests of other nodes for an exchange that the limits on key exchanges left unanswered.\n")
 	fmt.Fprint(w, "# TYPE ranet3_handoff_exchanges_limited_total counter\n")
 	fmt.Fprintf(w, "ranet3_handoff_exchanges_limited_total %d\n", counted.limited)
-	fmt.Fprint(w, "# HELP ranet3_handoff_tagged_requests_total Requests of attempts on a link that no attempt of this node expected.\n")
+	fmt.Fprint(w, "# HELP ranet3_handoff_public_attempts_total Attempts at a public address that no link leads to, at either end.\n")
+	fmt.Fprint(w, "# TYPE ranet3_handoff_public_attempts_total counter\n")
+	fmt.Fprintf(w, "ranet3_handoff_public_attempts_total %d\n", counted.public)
+	fmt.Fprint(w, "# HELP ranet3_handoff_public_limited_total Attempts that failed without a public address since their node had its share of the last hour, or since as many others as this node counts had one. A restart begins the count anew.\n")
+	fmt.Fprint(w, "# TYPE ranet3_handoff_public_limited_total counter\n")
+	fmt.Fprintf(w, "ranet3_handoff_public_limited_total %d\n", counted.spent)
+	fmt.Fprint(w, "# HELP ranet3_handoff_tagged_requests_total Requests of attempts that no attempt of this node expected.\n")
 	fmt.Fprint(w, "# TYPE ranet3_handoff_tagged_requests_total counter\n")
 	fmt.Fprintf(w, "ranet3_handoff_tagged_requests_total %d\n", d.tagged.Load())
 }

@@ -4,6 +4,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
@@ -401,14 +402,21 @@ func (m *directMesh) setLink(n *directNode, addresses ...string) {
 }
 
 // setLinks has the host of n have links and no others
-// its network watch leaves out the ones that are down, and the first one by name has the default routes
+// its network watch leaves out the ones that are down and lists each other one in both families, with or without an address, and the loopback too where links has none
+// the first one by name with an address has the default route
 func (m *directMesh) setLinks(n *directNode, links map[string]fakeLink) {
 	var held []netip.Addr
 	var state kernel.NetworkState
-	for _, name := range slices.Sorted(maps.Keys(links)) {
-		for _, prefix := range links[name].addresses {
+	listed := map[string]fakeLink{"lo": {flags: net.FlagUp | net.FlagLoopback}}
+	maps.Copy(listed, links)
+	for _, name := range slices.Sorted(maps.Keys(listed)) {
+		up := listed[name].flags&net.FlagUp != 0
+		if up {
+			state.IPv4.Links, state.IPv6.Links = append(state.IPv4.Links, kernel.Link{Name: name}), append(state.IPv6.Links, kernel.Link{Name: name})
+		}
+		for _, prefix := range listed[name].addresses {
 			held = append(held, prefix.Addr())
-			if links[name].flags&net.FlagUp == 0 {
+			if !up {
 				continue
 			}
 			family := &state.IPv4
@@ -416,12 +424,9 @@ func (m *directMesh) setLinks(n *directNode, links map[string]fakeLink) {
 				family = &state.IPv6
 			}
 			family.Addresses = append(family.Addresses, prefix.Addr())
-			if count := len(family.Links); count == 0 || family.Links[count-1].Name != name {
-				family.Links = append(family.Links, kernel.Link{Name: name})
-			}
 			last := &family.Links[len(family.Links)-1]
 			last.Prefixes = append(last.Prefixes, prefix)
-			family.Default.Interface = family.Links[0].Name
+			family.Default.Interface = cmp.Or(family.Default.Interface, name)
 		}
 	}
 	if m.link != nil {
