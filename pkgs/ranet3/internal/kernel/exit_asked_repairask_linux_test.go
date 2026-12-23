@@ -146,7 +146,8 @@ func TestExitAskedRepairask(t *testing.T) {
 					error
 					Unwrap() error
 				}
-				if !errors.As(err, &wrapped) || wrapped.Error() != want.SwitchError || !errors.Is(wrapped, c.rereadErr) {
+				joined, ok := err.(interface{ Unwrap() []error })
+				if !ok || !errors.As(joined.Unwrap()[1], &wrapped) || wrapped.Error() != want.SwitchError || !errors.Is(wrapped, c.rereadErr) {
 					t.Errorf("the pass lost the wrapped reread error in %v", err)
 				} else if unsafe.StringData(report.SwitchError) == unsafe.StringData(wrapped.Error()) {
 					t.Error("the report retained the wrapped error's storage")

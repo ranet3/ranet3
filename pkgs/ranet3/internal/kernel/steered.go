@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 var steeredDestinations = [...]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
@@ -39,18 +40,23 @@ func (r *Reconciler) steeredDefaults(out []Route) []Route {
 	return out
 }
 
-// A match shorter than /128 could send traffic to a node outside the selected path.
 func (r *Reconciler) unresolvedSegment() (netip.Addr, string) {
-	path := r.table.path
-	for i, sid := range path.sids {
-		_, verdict, match := r.src.Resolve(path.source, sid)
+	return UnresolvedSegment(r.src, r.rt.LocalSID, r.rt.Overlay, r.table.path.source, r.table.path.sids)
+}
+
+// UnresolvedSegment is the first of sids that src does not resolve for packets
+// from source, and its answer, the zero Addr where all resolve.
+// A match shorter than /128 could send traffic to a node outside the path.
+func UnresolvedSegment(src RouteSource, localSID func(netip.Addr) bool, overlay []schema.Prefix, source netip.Addr, sids []netip.Addr) (netip.Addr, string) {
+	for i, sid := range sids {
+		_, verdict, match := src.Resolve(source, sid)
 		switch {
 		case verdict == netstack.RouteLocal && i > 0 && match.Bits == sid.BitLen():
 			// This node must originate the /128 that matches the outer source most closely.
 			prefix := netip.PrefixFrom(sid, 128)
 			local, sourceBits := false, -2
-			for _, entry := range r.src.Snapshot() {
-				if entry.Destination != prefix || entry.Source.IsValid() && !entry.Source.Contains(path.source) {
+			for _, entry := range src.Snapshot() {
+				if entry.Destination != prefix || entry.Source.IsValid() && !entry.Source.Contains(source) {
 					continue
 				}
 				bits := -1
@@ -61,7 +67,7 @@ func (r *Reconciler) unresolvedSegment() (netip.Addr, string) {
 					local, sourceBits = entry.Value == netstack.Local, bits
 				}
 			}
-			if !local || r.rt.LocalSID == nil || !r.rt.LocalSID(sid) {
+			if !local || localSID == nil || !localSID(sid) {
 				return sid, "no local SID of its own"
 			}
 		case verdict == netstack.RouteLocal && i > 0:
@@ -72,7 +78,7 @@ func (r *Reconciler) unresolvedSegment() (netip.Addr, string) {
 			return sid, "held"
 		case verdict == netstack.RouteLocal:
 			return sid, "this node's own"
-		case r.captures(Route{Destination: netip.PrefixFrom(sid, match.Bits).Masked()}):
+		case schema.CapturesTheMachine(netip.PrefixFrom(sid, match.Bits).Masked(), overlay):
 			return sid, "only through a route that counts as a default"
 		case verdict == netstack.RoutePeer && match.Bits != sid.BitLen():
 			return sid, "no route of its own"

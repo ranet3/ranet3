@@ -35,8 +35,10 @@ func TestExitReportSequence(t *testing.T) {
 			if wantApplied {
 				last = report.Change
 			}
+			r.fallbackClear = hegel.Draw(ht, hegel.Booleans())
 			r.publishExit(report)
 			got, id, _, _ := r.ExitReports()
+			report.StillDeleted = report.Switch != "deleted" && !report.Stopped && r.fallbackClear
 			if got != report || id != last {
 				ht.Fatalf("step %d got %+v and last applied %d, want %+v and %d", step, got, id, report, last)
 			}
