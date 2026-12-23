@@ -1129,6 +1129,86 @@ func TestReloadStopsTheNodeOnAFilterRequestItsHostDidNotReadBack(t *testing.T) {
 	}
 }
 
+// a node that stopped itself on a request its host did not read back refuses each command that would start it, though the
+// daemon's own stop has yet to begin: a reload over the socket or by signal, whether or not the filter holds what its file asks
+// for, an up of a node that is down and a start of the reconciler. None asks the filter, hands over a table or enables the
+// reconciler, and the state on disk stays. down goes on
+func TestNodeStoppedOnAnUnreadFilterRequestRefusesWhatWouldStartIt(t *testing.T) {
+	ctx := context.Background()
+	before, after := overlayOf("198.51.100.0/24"), overlayOf("198.51.100.0/24", "203.0.113.0/24")
+	for moved, change := range map[string]func(*config.Config){
+		"overlay": func(cfg *config.Config) { cfg.Overlay = after },
+		"cap.antispoof": func(cfg *config.Config) {
+			cfg.Cap.Antispoof = &egress.Antispoof{Exempt: overlayOf("198.51.100.128/25")}
+		},
+	} {
+		for verb, test := range map[string]struct {
+			before, ask func(c *Client, path string) error
+		}{
+			"reload over the socket": {ask: func(c *Client, _ string) error { _, err := c.Reload(ctx); return err }},
+			"reload by signal":       {ask: func(c *Client, path string) error { return c.ReloadFrom(path) }},
+			"up": {
+				before: func(c *Client, _ string) error { _, err := c.Down(ctx); return err },
+				ask:    func(c *Client, _ string) error { _, err := c.Up(ctx); return err },
+			},
+			"enable reconciler": {
+				before: func(c *Client, _ string) error {
+					_, err := c.SetSubsystem(ctx, control.SubsystemReconciler, false)
+					return err
+				},
+				ask: func(c *Client, _ string) error {
+					_, err := c.SetSubsystem(ctx, control.SubsystemReconciler, true)
+					return err
+				},
+			},
+		} {
+			t.Run(moved+", "+verb, func(t *testing.T) {
+				c, path, _, filter := stepNode(t, &kernel.Table{}, before)
+				if err := c.SetStateDir(t.TempDir()); err != nil {
+					t.Fatal(err)
+				}
+				c.SetConfigPath(path)
+				handed := c.reconcilerNow()
+				handed.Enable = func(_ context.Context, on bool) error {
+					filter.note(fmt.Sprintf("reconciler enabled %t", on))
+					return nil
+				}
+				c.SetReconciler(handed)
+				if test.before != nil {
+					if err := test.before(c, path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				old := c.config()
+				next := *old
+				change(&next)
+				writeConfig(t, path, &next)
+				filter.unreadFrom(1)
+				if err := c.ReloadFrom(path); !errors.Is(err, errUnread) {
+					t.Fatalf("the reload answered %v, want the request its host did not read back", err)
+				}
+				filter.unreadFrom(0)
+				steps, down := filter.took(), c.IsDown()
+				if err := test.ask(c, path); err == nil || !strings.Contains(err.Error(), "is stopping") {
+					t.Errorf("%s on the node that stopped itself answered %v, want a refusal that names the stop", verb, err)
+				}
+				if got := filter.took(); !slices.Equal(got, steps) {
+					t.Errorf("%s on the node that stopped itself took the steps\n%s\nwant none behind\n%s", verb, strings.Join(got, "\n"), strings.Join(steps, "\n"))
+				}
+				if _, err := os.Stat(flagOf(c)); c.config() != old || c.IsDown() != down || (err == nil) != down {
+					t.Errorf("%s left the file before in force %t, the node down %t and its flag %v, want the file before and down %t with its flag", verb, c.config() == old, c.IsDown(), err, down)
+				}
+				if _, err := c.Down(ctx); err != nil {
+					t.Errorf("a down on the node that stopped itself answered %v", err)
+				}
+				if err := c.Run(t.Context()); !errors.Is(err, errUnread) {
+					t.Errorf("Run answered %v, want the failure the daemon exits for", err)
+				}
+			})
+		}
+	}
+}
+
 // the start refuses an exemption's interface name the filter here cannot
 // write, which only pf does: on darwin br-lan is refused naming it, and on
 // every other platform it starts, as kernelexit.RefuseBorder answers for this

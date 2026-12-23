@@ -31,7 +31,8 @@ func (r *reader) writeCommands() []*cobra.Command {
 restarts, and a reload does not start it. A node refuses the command for
 a subsystem it does not run.`, false),
 		r.subsystemCommand("enable", "Enable a subsystem", `This starts a disabled subsystem. The node must be up and configured
-to run that subsystem.
+to run that subsystem. A node that is stopping does not start the
+reconciler.
 
 Under cap.table.sourced, starting the reconciler requires a
 successful pass. If the pass fails or the start is withdrawn,

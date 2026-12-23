@@ -197,8 +197,8 @@ type Client struct {
 	yields  int
 	// passes replaces the wait one call gives the reconciler's passes, which only a test does
 	passes func() (context.Context, context.CancelFunc)
-	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, and up, reload, redial and Run's first dial each
-	// read it once they hold reloadMu
+	// stopBegun is set once the daemon's stop has begun, ahead of reloadMu, or the node has stopped itself, under it
+	// (stopUnread), and up, reload, redial, a start of the reconciler and Run's first dial each read it once they hold reloadMu
 	stopBegun atomic.Bool
 
 	// events is the daemon's bus
@@ -539,9 +539,9 @@ func (c *Client) firstDial() {
 	}
 }
 
-// MarkStopping refuses up, reload and redial from here on and returns at
-// once, for the cancel that ends the daemon's run, which must not wait on a
-// verb
+// MarkStopping refuses up, reload, redial and a start of the reconciler from
+// here on and returns at once, for the cancel that ends the daemon's run, which
+// must not wait on a verb
 func (c *Client) MarkStopping() { c.stopBegun.Store(true) }
 
 // BeginStop interrupts a pass wait on contention and waits for a pending
@@ -561,7 +561,7 @@ func (c *Client) BeginStop() {
 	}
 }
 
-// refuseWhileStopping is the answer up, reload and redial get once the daemon's stop has begun, and nil before
+// refuseWhileStopping is the answer up, reload, redial and a start of the reconciler get once stopBegun is set, and nil before
 // c.reloadMu is held
 func (c *Client) refuseWhileStopping(verb string) error {
 	if !c.stopBegun.Load() {

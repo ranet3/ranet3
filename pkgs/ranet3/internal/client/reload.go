@@ -596,11 +596,14 @@ var errUnread = errors.New("config: antispoof readback failed, node stopped")
 // stopUnread stops the node where err holds errUnread, since the mesh would
 // serve under a host policy nothing read back. Run then returns err, unless the
 // daemon's own stop began first. The filter keeps the request for retries.
+// The stop has begun once this returns, so what would start the node is refused
+// as soon as it gets reloadMu, however long Run then waits for the loops.
+// c.reloadMu is held
 func (c *Client) stopUnread(err error) error {
 	if !errors.Is(err, errUnread) {
 		return err
 	}
-	if !c.stopBegun.Load() {
+	if !c.stopBegun.Swap(true) {
 		c.fail(err)
 	}
 	if closeErr := c.Close(); closeErr != nil {
