@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-23
+updated: 2026-12-24
 order: 80
 ---
 
@@ -614,12 +614,12 @@ sent while the daemon waits for that pass can reach its own timeout first. A
 stop while the daemon builds its parts or waits for that pass closes the socket
 without serving it, and a command sent in the meantime fails with the connection
 reset. Once a daemon that serves the socket has begun to stop, on a signal or
-the mesh's failure, `up`, `reload` and `redial` are refused with an error saying
-the node is stopping, and the reads answer until the socket closes as the daemon
-exits. A refusal rather than a closed socket keeps `status` and the debug views
-answering through a slow withdrawal. After the mesh's failure, `status` and the
-other commands that read the status can still wait, for as long as a `down` or
-`disable reconciler`
+the mesh's failure, `up`, `reload`, `redial` and an `enable reconciler` that
+starts a disabled one are refused with an error saying the node is stopping, and
+the reads answer until the socket closes as the daemon exits. A refusal rather
+than a closed socket keeps `status` and the debug views answering through a slow
+withdrawal. After the mesh's failure, `status` and the other commands that read
+the status can still wait, for as long as a `down` or `disable reconciler`
 [waits for the last withdrawal](#taking-a-node-off-the-mesh). No verb sent once
 the stop has begun starts a dialer.
 
