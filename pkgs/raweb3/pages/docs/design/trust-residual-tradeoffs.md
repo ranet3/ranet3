@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-12-15
+updated: 2026-12-23
 order: 15
 ---
 
@@ -46,8 +46,6 @@ holds, for each of the three documents that page gives. Sources:
 [limits](limits.md#configuration-bounds). Evidence: historical probe
 measurements, design arithmetic, the measured loads and the two tests.
 
-Contract: TD:101,361-367.
-
 ## R1.2: older or missing stored trust
 
 The stored image records the accepted snapshot, its verifying signer, the mesh
@@ -60,8 +58,6 @@ loads that reach the list-update step. It cannot make an older image retain lost
 history. Sources: `pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: ordered store rules and
 isolated local store tests. Restoration in a deployment remains unverified.
-
-Contract: TD:276,288-290,329,471-473,610-612.
 
 ## R1.3: recovery height selection
 
@@ -76,8 +72,6 @@ height, and recovery remains in the original mesh. Sources:
 Evidence: order rules and local synthetic decisions. No fleet convergence
 result.
 
-Contract: TD:200-201,319-329.
-
 ## R1.4: first mesh pin
 
 Before authenticated enrollment tickets exist, the first snapshot verified by an
@@ -89,20 +83,15 @@ Sources: `pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: specified first-pin
 rule and isolated source assertions, not deployed enrollment.
 
-Contract: TD:333-340,448,618.
-
 ## R1.5: the 65th compromise
 
 The list accepts a 64th distinct compromised authority key, but a 65th is
 refused before its key is recorded. An entry refused at this early step is not
 retained. A real 65th compromise cannot be admitted while preserving the first
 64. The cap bounds store state rather than resolving that availability and
-security conflict. Sources: `pkgs/ranet3/trust/order.go`,
-`pkgs/ranet3/internal/client/truststate.go`,
+security conflict. Sources: `pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: local cap and order
 assertions, not a deployed compromise response.
-
-Contract: TD:144-153,194,604.
 
 ## R1.6: a stored image not serving
 
@@ -122,8 +111,6 @@ that the store's path is unchanged. Sources:
 assertions and source ordering, not crash durability or a complete running
 consumer sequence.
 
-Contract: TD:167-172,454,608-609.
-
 ## R1.7: a foreign-mesh file
 
 A valid signed file naming another mesh fails a pinned node's reload whole.
@@ -136,8 +123,6 @@ mesh's policy but makes an incorrect file an availability failure. Sources:
 [trust order](../trust.md#order-and-refusals). Evidence: specified refusal
 semantics and local signed-input assertions. No live activation result.
 
-Contract: TD:471,616.
-
 ## R1.8: unreadable store
 
 An unreadable store refuses start and remains byte for byte unchanged. The
@@ -147,8 +132,6 @@ accepted height and compromised-key list. Sources:
 `pkgs/ranet3/internal/client/truststate.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: D14 source contract and
 isolated byte-preservation checks.
-
-Contract: TD:473,610-611.
 
 ## R1.9: no expiry or prefix admission
 
@@ -163,8 +146,6 @@ membership and prefix control as separate risks. Sources:
 `pkgs/ranet3/trust/order.go`, [trust order](../trust.md#order-and-refusals),
 [limits](limits.md#configuration-bounds). Evidence: protocol and source rules,
 not a signed Nix, host-network or platform result.
-
-Contract: TD:47,126,323-324,575,384.
 
 ## R1.10: replaying an older configuration
 
@@ -203,10 +184,3 @@ store also ends it, at the cost R1.2 gives. Sources:
 `pkgs/ranet3/trust/store.go`, `pkgs/ranet3/internal/client/truststate.go`,
 `pkgs/ranet3/internal/client/trustsigner.go`. Evidence: local start, reload and
 recovery tests on a store under a key no configuration names, not a deployment.
-
-These eleven risks are not eleven completed qualification rows. Four isolated
-membership/reset consumer tests passed on the signed Trust D source. Complete
-public start/reload/reset, status/debug/events and command consumers, concurrent
-publication and adoption, signed Nix inputs, native and platform confinement,
-and peak-memory measurement remain separate. None of the historical probe
-figures establishes a current peak or a small-device budget.

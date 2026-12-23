@@ -37,25 +37,19 @@ const (
 // means that the configured file did not verify under an eligible signer.
 // SignatureFloor is the configured least family of a snapshot's signer.
 type OrderInput struct {
-	Start, ConfigRefused, StoreUnreadable, CapRefused bool
-	Overlap, ConfigChecksRefused                      bool
-	Held, Offered                                     *Verified
-	HeldSignerEligible, HeldSignerCompromised         bool
-	Floor, EntryHeight                                uint64
-	SignatureFloor                                    Family
+	Overlap, ConfigChecksRefused              bool
+	Held, Offered                             *Verified
+	HeldSignerEligible, HeldSignerCompromised bool
+	Floor, EntryHeight                        uint64
+	SignatureFloor                            Family
 }
 
-// Order returns the first holding row, before persistence or application.
+// Order returns the first holding row of a load that C1 or D14 did not end,
+// before persistence or application.
 // Under a signature floor D26 refuses an F signed below it, and D25 refuses a
 // held S signed below it at every row that does not replace S with F.
 func Order(in OrderInput) Row {
 	switch {
-	case in.ConfigRefused:
-		return C1
-	case in.StoreUnreadable && in.Start:
-		return D14
-	case in.CapRefused:
-		return C1
 	case in.Overlap:
 		return D16
 	case in.ConfigChecksRefused:

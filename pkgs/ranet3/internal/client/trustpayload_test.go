@@ -9,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,7 +155,8 @@ func TestDebugTrustWithoutDebugViewShowsOnlyThePath(t *testing.T) {
 	}
 }
 
-// A reload refused before it looks at any trust state changes nothing of what a reset waits for, so the status keeps it
+// A reload refused before it looks at any trust state changes nothing of what a reset waits for, so the status keeps it,
+// whatever row the load before that one gave
 func TestTrustStatusKeepsTheResetFactsOverAReloadThatReadsNoTrust(t *testing.T) {
 	f := localTrustFixtureOf(t)
 	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
@@ -172,6 +175,12 @@ func TestTrustStatusKeepsTheResetFactsOverAReloadThatReadsNoTrust(t *testing.T) 
 	if before == nil || before.Reset == nil || before.Reset.Ready != keyFingerprint(f.oldKey.DER) || before.FloorStatus == "" {
 		t.Fatalf("status before the reload: %+v", before)
 	}
+	next := *f.cfg
+	next.Auth.Authority = append(slices.Clone(next.Auth.Authority), *f.firstProof.Payload.Document.Nodes[0].Key)
+	writeConfig(t, f.configPath, &next)
+	if err := c.ReloadFrom(f.configPath); err == nil || !strings.HasPrefix(err.Error(), "trust: reload refused: D16: ") {
+		t.Fatalf("reload with an enrolled authority key: %v", err)
+	}
 	if err := os.WriteFile(f.configPath, []byte("unexpected: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -185,5 +194,108 @@ func TestTrustStatusKeepsTheResetFactsOverAReloadThatReadsNoTrust(t *testing.T) 
 	if after.Reset == nil || *after.Reset != *before.Reset || after.FloorStatus != before.FloorStatus ||
 		after.StoredHeightStatus != before.StoredHeightStatus || after.FileMeshStatus != before.FileMeshStatus {
 		t.Fatalf("reset facts went from %+v to %+v", before, after)
+	}
+}
+
+// What a reset waits for is a fact about the snapshot in force, so the status gives it at every row that refuses a load
+// while a compromised signer's snapshot serves, and no longer once another snapshot does
+func TestTrustStatusGivesTheResetFactsWhileACompromisedSignersSnapshotServes(t *testing.T) {
+	const noFloor = "floor not yet recorded"
+	_, pqKey := localMLDSAAuthority(t, trustdoc.MLDSA65, 0x77)
+	text := func(key trustdoc.AuthorityKey) string { return base64.StdEncoding.EncodeToString(key.DER) }
+	underPQFloor := func(f localTrustFixture, next *config.Config) {
+		next.Auth.Authority = append(next.Auth.Authority, text(pqKey))
+		next.Auth.Floor = "pq"
+	}
+	offerReplacement := func(t *testing.T, f localTrustFixture) {
+		if err := os.WriteFile(f.cfg.Auth.Trust, f.replacement, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refusedWrites := trustPersistence{replace: func(string, []byte) error { return os.ErrPermission }, syncDir: statefile.SyncDirectory}
+	for _, tc := range []struct {
+		name        string
+		row         trustdoc.Row
+		change      func(*testing.T, localTrustFixture, *config.Config)
+		base        error
+		persistence trustPersistence
+		apply       string
+		waits       func(localTrustFixture) string
+		floor       string
+	}{
+		{name: "recovery not stored", row: trustdoc.D15, change: func(t *testing.T, f localTrustFixture, next *config.Config) {
+			next.Auth.Revoked = []config.RevokedKey{{Key: text(f.oldKey), Height: 2}}
+			offerReplacement(t, f)
+		}, persistence: refusedWrites, waits: func(f localTrustFixture) string { return keyFingerprint(f.oldKey.DER) + " not persisted" }},
+		{name: "recovery not applied", row: trustdoc.D9, change: func(t *testing.T, f localTrustFixture, next *config.Config) {
+			next.Auth.Revoked = []config.RevokedKey{{Key: text(f.oldKey), Height: 2}}
+			offerReplacement(t, f)
+		}, persistence: syncedTrustStore, apply: "retable", waits: func(f localTrustFixture) string { return "store's signer is " + keyFingerprint(f.newKey.DER) }},
+		{name: "enrolled authority", row: trustdoc.D16, change: func(_ *testing.T, f localTrustFixture, next *config.Config) {
+			next.Auth.Authority = append(next.Auth.Authority, *f.firstProof.Payload.Document.Nodes[0].Key)
+		}, persistence: syncedTrustStore, floor: noFloor},
+		{name: "refused configuration", row: trustdoc.D19, change: func(*testing.T, localTrustFixture, *config.Config) {},
+			base: errors.New("needs a restart"), persistence: syncedTrustStore, floor: noFloor},
+		{name: "stored signer below floor", row: trustdoc.D25, change: func(_ *testing.T, f localTrustFixture, next *config.Config) {
+			underPQFloor(f, next)
+		}, persistence: syncedTrustStore, floor: noFloor},
+		{name: "signer below floor", row: trustdoc.D26, change: func(t *testing.T, f localTrustFixture, next *config.Config) {
+			underPQFloor(f, next)
+			offerReplacement(t, f)
+		}, persistence: syncedTrustStore, floor: noFloor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+			f.cfg.Auth.Authority = []string{text(f.newKey)}
+			f.cfg.Auth.Revoked = []config.RevokedKey{{Key: text(f.oldKey), Height: 3}}
+			if err := os.Remove(f.cfg.Auth.Trust); err != nil {
+				t.Fatal(err)
+			}
+			start, _, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+			if err != nil || start.Row != trustdoc.D24 || !start.Applies {
+				t.Fatalf("start under a compromised signer: row %s, applies %t, %v", start.Row, start.Applies, err)
+			}
+			next := *f.cfg
+			next.Auth.Authority = slices.Clone(f.cfg.Auth.Authority)
+			tc.change(t, f, &next)
+			result, err := loadTrust(&next, f.dir, start.Record, start.Held, &TrustChecks{Base: func(*config.Config) error { return tc.base }}, tc.persistence)
+			if err != nil || result.Row != tc.row || result.Applies != (tc.apply != "") {
+				t.Fatalf("reload: row %s, applies %t, %v, want %s", result.Row, result.Applies, err, tc.row)
+			}
+			if tc.apply != "" {
+				if status := frozenTrust(result, result.Prepared).Status(&next); status.Reset != nil || status.FloorStatus != "" {
+					t.Errorf("the status of the snapshot that recovered has reset facts: %+v", status)
+				}
+				result.ApplyFailure(tc.apply)
+			}
+			want := control.TrustReset{Ready: keyFingerprint(f.oldKey.DER)}
+			if tc.waits != nil {
+				want = control.TrustReset{Waits: tc.waits(f)}
+			}
+			status := frozenTrust(result, start.Held).Status(f.cfg)
+			if status.Refused == nil || status.Reset == nil || *status.Reset != want || status.FloorStatus != tc.floor {
+				t.Fatalf("status after the refused load: refused %+v, reset %+v, floor %q, want %+v and %q", status.Refused, status.Reset, status.FloorStatus, want, tc.floor)
+			}
+		})
+	}
+}
+
+// A file with the held digest and another signer replaces a snapshot whose own signer is not listed, which the event tells
+func TestTrustEqualFileOfAListedSignerIsAccepted(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	f.writeStore(t, f.oldKey, f.first, f.firstProof, nil)
+	f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+	signed, _ := signedBy(t, f.firstProof.Payload, f.newPrivate, f.newKey)
+	if err := os.WriteFile(f.cfg.Auth.Trust, signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+	if err != nil || result.Row != trustdoc.D20 || result.Prepared == nil || !bytes.Equal(result.Prepared.Verified.Key.DER, f.newKey.DER) {
+		t.Fatalf("equal file of a listed signer: row %s, prepared %t, %v", result.Row, result.Prepared != nil, err)
+	}
+	want := map[string]string{"path": f.cfg.Auth.Trust, "height": "1", "digest": hex.EncodeToString(f.firstProof.Digest[:])}
+	if len(result.Events) != 1 || result.Events[0].Kind != "trust.accepted" || !equalTrustAttrs(result.Events[0].Attrs, want) {
+		t.Fatalf("events %+v, want trust.accepted with %v", result.Events, want)
 	}
 }

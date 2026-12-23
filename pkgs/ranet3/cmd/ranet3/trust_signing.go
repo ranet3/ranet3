@@ -612,8 +612,8 @@ func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, docume
 	if !bytes.Equal(key.DER, state.authorities[0].DER) {
 		return fmt.Errorf("%s: admin state exists with another signer", dir)
 	}
-	if create.keyType != "" && keyTypeName(key) != create.keyType {
-		return fmt.Errorf("%s: admin state exists with signer type %s", dir, keyTypeName(key))
+	if create.keyType != "" && key.Type() != create.keyType {
+		return fmt.Errorf("%s: admin state exists with signer type %s", dir, key.Type())
 	}
 	requested := []trust.AuthorityKey{key}
 	for _, text := range create.authorities {
@@ -631,25 +631,6 @@ func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, docume
 		return err
 	}
 	return initNotice(stdout, stderr, dir, backup, create.keyPath, key)
-}
-
-func keyTypeName(key trust.AuthorityKey) string {
-	switch key.Algorithm {
-	case -19:
-		return "ed25519"
-	case -9:
-		return "p256"
-	case -51:
-		return "p384"
-	case -48:
-		return "mldsa44"
-	case -49:
-		return "mldsa65"
-	case -50:
-		return "mldsa87"
-	default:
-		panic("unrecognized authority algorithm")
-	}
 }
 
 // initNotice prints the authority value for auth.authority on stdout and the
@@ -732,7 +713,7 @@ func signTrustDocument(w io.Writer, input string, body []byte, document trust.Do
 	if err := trust.CheckOverlap(options.keys, payload); err != nil {
 		return fmt.Errorf("%s: %w", input, err)
 	}
-	publisher, err := openTrustPublisher(options, options.initialize)
+	publisher, err := openTrustPublisher(options)
 	if err != nil {
 		return err
 	}
@@ -940,7 +921,7 @@ func appendPublisherFile(path string, raw []byte) error {
 	return errors.Join(err, file.Close())
 }
 
-func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPublisher, err error) {
+func openTrustPublisher(options publisherOptions) (_ *trustPublisher, err error) {
 	if options.primary == "" || options.backup == "" {
 		return nil, errors.New("publisher: both durable copies are required")
 	}
@@ -979,7 +960,7 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 		}
 	}
 	if missing[0] || missing[1] {
-		if !initialize || !missing[0] || !missing[1] {
+		if !options.initialize || !missing[0] || !missing[1] {
 			return nil, errors.New("publisher: issuance stopped until the journal and signed head are recovered")
 		}
 		for _, dir := range p.dirs {
@@ -993,7 +974,7 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 			}
 		}
 	}
-	if !initialize && len(journals[0]) < journalRecordBytes {
+	if !options.initialize && len(journals[0]) < journalRecordBytes {
 		// nothing here tells whose record the backup holds: an init that stopped can have lost its backup to another mesh
 		return nil, fmt.Errorf("publisher: issuance stopped, %s holds no whole record", filepath.Join(p.dirs[0], "journal"))
 	}

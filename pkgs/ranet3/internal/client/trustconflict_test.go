@@ -5,9 +5,11 @@ package client
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -153,4 +155,76 @@ func TestTrustConflictPersistenceFailureStillRefuses(t *testing.T) {
 		}
 	}
 	t.Fatal("evidence failure was not reported")
+}
+
+// The evidence is of the last refusal: a pair stays only while the held and the offered snapshot are both the ones in it
+func TestTrustConflictEvidenceIsOfTheLastRefusal(t *testing.T) {
+	type snapshot struct {
+		signed []byte
+		proof  trustdoc.Verified
+	}
+	type pair struct {
+		row           trustdoc.Row
+		held, offered snapshot
+	}
+	f := localTrustFixtureOf(t)
+	byOld := func(payload trustdoc.Payload) snapshot {
+		signed, proof := signedBy(t, payload, f.oldPrivate, f.oldKey)
+		return snapshot{signed, proof}
+	}
+	byNew := func(payload trustdoc.Payload) snapshot {
+		signed, proof := signedBy(t, payload, f.newPrivate, f.newKey)
+		return snapshot{signed, proof}
+	}
+	named := func(payload trustdoc.Payload, name string) trustdoc.Payload {
+		payload.Document.Nodes = slices.Clone(payload.Document.Nodes)
+		payload.Document.Nodes[1].Name = name
+		return payload
+	}
+	first := f.firstProof.Payload
+	other := named(first, "example/other")
+	otherMesh := first
+	otherMesh.Mesh[0] ^= 1
+	next, wrongParent := f.newProof.Payload, f.newProof.Payload
+	wrongParent.Previous = new([32]byte)
+	conflict := pair{trustdoc.D5, byOld(first), byOld(other)}
+	for name, pairs := range map[string][2]pair{
+		"another file at the same height":        {conflict, {trustdoc.D5, byOld(first), byOld(named(first, "example/third"))}},
+		"another mesh at the same height":        {conflict, {trustdoc.D5, byOld(otherMesh), byOld(named(otherMesh, "example/other"))}},
+		"the same file after the right one":      {{trustdoc.D6, byOld(first), byOld(wrongParent)}, {trustdoc.D5, byOld(next), byOld(wrongParent)}},
+		"a file at another height, wrong parent": {conflict, {trustdoc.D6, byOld(first), byOld(wrongParent)}},
+		"the same file by another signer":        {conflict, {trustdoc.D5, byOld(first), byNew(other)}},
+		"the same store by another signer":       {conflict, {trustdoc.D5, byNew(first), byOld(other)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			f.cfg.Auth.Authority = append(f.cfg.Auth.Authority, base64.StdEncoding.EncodeToString(f.newKey.DER))
+			path := filepath.Join(f.dir, trustConflictName)
+			for _, pair := range pairs {
+				f.writeStore(t, pair.held.proof.Key, pair.held.signed, pair.held.proof, nil)
+				if err := os.WriteFile(f.cfg.Auth.Trust, pair.offered.signed, 0600); err != nil {
+					t.Fatal(err)
+				}
+				var kept []byte
+				for _, told := range []string{", evidence written to ", ", evidence already in "} {
+					result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+					if err != nil || result.Row != pair.row || !strings.HasSuffix(result.Failure, told+path) {
+						t.Fatalf("refused start: row %s, failure %q, %v, want %s and %q", result.Row, result.Failure, err, pair.row, told+path)
+					}
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					evidence, err := trustdoc.DecodeConflict(raw)
+					if err != nil || !bytes.Equal(evidence.Held.Signed, pair.held.signed) || !bytes.Equal(evidence.Offered.Signed, pair.offered.signed) {
+						t.Fatalf("the evidence is not of this refusal: %v", err)
+					}
+					if kept != nil && !bytes.Equal(raw, kept) {
+						t.Fatal("a repeated refusal rewrote the evidence")
+					}
+					kept = raw
+				}
+			}
+		})
+	}
 }

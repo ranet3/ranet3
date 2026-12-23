@@ -41,14 +41,8 @@ func ParseNodeKey(text string) (NodeKey, error) {
 		}
 		algorithm = Ed25519
 	case *mldsa.PublicKey:
-		switch key.Parameters() {
-		case mldsa.MLDSA44():
-			algorithm = MLDSA44
-		case mldsa.MLDSA65():
-			algorithm = MLDSA65
-		case mldsa.MLDSA87():
-			algorithm = MLDSA87
-		default:
+		var ok bool
+		if algorithm, ok = mldsaDevice(key.Parameters()); !ok {
 			return NodeKey{}, errors.New("trust: unsupported ML-DSA node key")
 		}
 		info, _ := algorithm.Info()

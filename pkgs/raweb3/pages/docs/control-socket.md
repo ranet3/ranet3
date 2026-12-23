@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-22
+updated: 2026-12-23
 order: 80
 ---
 
@@ -343,9 +343,10 @@ The `trust` status member reports the verified held snapshot, never the
 unverified offered document. With no held snapshot it retains `path` and
 `compromised`, and omits height, previous, digest, read time and counts. Each
 `compromised` entry has a base64 DER `key`, optional `floor` and `entry` as a
-height or `removed`. `not_persisted` has `keys` and `stage`. At D24 `reset` has
-exactly one of `ready` or `waits`. `refused` has `reason`, `at`, and offered
-`height` and `digest` only for a verified candidate. At D24, `floor_status`,
+height or `removed`. `not_persisted` has `keys` and `stage`. `reset` is present
+while the held snapshot's signer is a compromised key and has exactly one of
+`ready` or `waits`. `refused` has `reason`, `at`, and offered `height` and
+`digest` only for a verified candidate. Beside `reset`, `floor_status`,
 `stored_height_status` and `file_mesh_status` carry the applicable floor,
 stored-height and file-mesh qualifiers, which the text `Trust` row adds with
 persistence notes. `stored_signer_status` is `signer not listed` while the held

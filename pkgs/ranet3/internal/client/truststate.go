@@ -63,6 +63,15 @@ type TrustEvent struct {
 	Attrs map[string]string
 }
 
+// resetFacts tells how far a reset of a compromised signer's snapshot is prepared. It is empty over any other snapshot
+type resetFacts struct {
+	FloorStatus        string
+	StoredHeightStatus string
+	FileMeshStatus     string
+	ResetReady         string
+	ResetWaits         string
+}
+
 type TrustResult struct {
 	Start              bool
 	Row                trustdoc.Row
@@ -79,13 +88,9 @@ type TrustResult struct {
 	Failure            string
 	PersistenceFailure string
 	FailureStage       statefile.Stage
-	FloorStatus        string
-	StoredHeightStatus string
-	FileMeshStatus     string
-	ResetReady         string
-	ResetWaits         string
 	CanFallback        bool
 	skippedPeers       []error
+	resetFacts
 
 	// failureErr preserves the refusal cause for errors.Is while Failure is diagnostic
 	failureErr error
@@ -313,9 +318,8 @@ type trustPersistence struct {
 	syncDir func(string) error
 }
 
-// LoadTrust prepares a local decision and disk record without publishing it.
-// previous is nil only at a start. Base checks cannot read membership, while
-// Members checks the index the selected row would run.
+// TrustChecks are the caller's own checks of a load. Base cannot read
+// membership, while Members checks the index the selected row would run.
 type TrustChecks struct {
 	Base    func(*config.Config) error
 	Members func(*trustdoc.Index) error
@@ -360,6 +364,8 @@ var readAuthKey = trustdoc.LoadPrivateKeys
 // syncedTrustStore writes the store as every product load does, through a synced rename
 var syncedTrustStore = trustPersistence{statefile.ReplaceSynced, statefile.SyncDirectory}
 
+// LoadTrust prepares a local decision and disk record without publishing it.
+// previous is nil only at a start.
 func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *TrustHeld, checks *TrustChecks) (TrustResult, error) {
 	return loadTrust(cfg, dir, previous, serving, checks, syncedTrustStore)
 }
@@ -490,7 +496,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 			}
 		}
 	}
-	input := trustdoc.OrderInput{Start: start, Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil, SignatureFloor: signatureFloor}
+	input := trustdoc.OrderInput{Held: verifiedTrust(result.Held), Offered: verifiedTrust(result.Offered), HeldSignerEligible: eligibleSigner, HeldSignerCompromised: compromised, Floor: floor, EntryHeight: entryHeight, Overlap: overlap != nil, SignatureFloor: signatureFloor}
 	if !input.Overlap {
 		err := checkTrustBase(cfg)
 		if err == nil && checks != nil && checks.Base != nil {
@@ -600,6 +606,9 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 	if result.FailureStage != "" && (previous.Marker != nil && !previous.Marker.Synced ||
 		len(notPersisted(previous.List, previous.Marker)) != 0) {
 		previous.FailureStage = result.FailureStage
+	}
+	if compromised {
+		result.resetFacts = judgeReset(previous.Marker, result.Held, result.Offered, result.NotPersisted, floor, entryHeight)
 	}
 	result.finishTrust(cfg.Auth.Trust, path, floor, entryHeight, result.Held)
 	result.keepConflict(dir, persistence)

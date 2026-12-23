@@ -4,6 +4,7 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -17,7 +18,7 @@ func retainTrustConflict(path string, held, offered *TrustHeld, persistence trus
 	raw, err := readTrustBytes(path, trustdoc.MaxConflictBytes)
 	if err == nil {
 		previous, err := trustdoc.DecodeConflict(raw)
-		if err == nil && previous.Offered.Verified.Payload.Height == offered.Verified.Payload.Height {
+		if err == nil && sameSnapshot(previous.Held.Verified, held) && sameSnapshot(previous.Offered.Verified, offered) {
 			return false, persistence.syncDir(path)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errTrustSizeLimit) {
@@ -32,6 +33,11 @@ func retainTrustConflict(path string, held, offered *TrustHeld, persistence trus
 		return false, err
 	}
 	return true, persistence.replace(path, raw)
+}
+
+// sameSnapshot reports whether kept is the payload of snapshot under the same signer. A digest covers the payload alone
+func sameSnapshot(kept *trustdoc.Verified, snapshot *TrustHeld) bool {
+	return kept.Digest == snapshot.Verified.Digest && bytes.Equal(kept.Key.DER, snapshot.Verified.Key.DER)
 }
 
 func (r *TrustResult) keepConflict(dir string, persistence trustPersistence) {
@@ -55,6 +61,6 @@ func (r *TrustResult) keepConflict(dir string, persistence trustPersistence) {
 		r.Events = append(r.Events, TrustEvent{Kind: "trust.evidence", Attrs: attrs})
 		r.Failure += ", evidence written to " + path
 	default:
-		r.Failure += ", evidence at this height already in " + path
+		r.Failure += ", evidence already in " + path
 	}
 }

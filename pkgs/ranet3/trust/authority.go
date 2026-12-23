@@ -28,6 +28,12 @@ type AuthorityKey struct {
 	Algorithm COSEAlgorithm
 }
 
+// Type is the name the key's type is generated under
+func (k AuthorityKey) Type() string {
+	profile, _ := k.Algorithm.profile()
+	return profile.keyType
+}
+
 func ParseAuthorityKey(text string) (AuthorityKey, error) {
 	der, err := base64.StdEncoding.Strict().DecodeString(text)
 	if err != nil || base64.StdEncoding.EncodeToString(der) != text {

@@ -107,7 +107,7 @@ func trustFacts(w io.Writer, verified trust.Verified, mesh, first bool) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(w, "digest %x\nalgorithm %s\nkey SHA256:%s\n", verified.Digest, trustAlgorithm(verified.Key.Algorithm), base64.RawStdEncoding.EncodeToString(fingerprint[:])); err != nil {
+	if _, err := fmt.Fprintf(w, "digest %x\nalgorithm %s (%d)\nkey SHA256:%s\n", verified.Digest, verified.Key.Algorithm, verified.Key.Algorithm, base64.RawStdEncoding.EncodeToString(fingerprint[:])); err != nil {
 		return err
 	}
 	if mesh {
@@ -115,25 +115,6 @@ func trustFacts(w io.Writer, verified trust.Verified, mesh, first bool) error {
 		return err
 	}
 	return nil
-}
-
-func trustAlgorithm(algorithm trust.COSEAlgorithm) string {
-	switch algorithm {
-	case -19:
-		return "Ed25519 (-19)"
-	case -9:
-		return "ESP256 (-9)"
-	case -51:
-		return "ESP384 (-51)"
-	case -48:
-		return "ML-DSA-44 (-48)"
-	case -49:
-		return "ML-DSA-65 (-49)"
-	case -50:
-		return "ML-DSA-87 (-50)"
-	default:
-		panic("unrecognized verified authority algorithm")
-	}
 }
 
 func trustShowCommand() *cobra.Command {

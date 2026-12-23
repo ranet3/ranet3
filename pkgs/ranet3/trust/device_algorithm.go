@@ -23,7 +23,6 @@ const (
 // DeviceAlgorithmInfo holds the fixed key and signature sizes of one algorithm.
 type DeviceAlgorithmInfo struct {
 	Name          string
-	OID           string
 	Parameters    mldsa.Parameters
 	PublicKeySize int
 	SignatureSize int
@@ -34,14 +33,24 @@ func (a DeviceAlgorithm) Info() (DeviceAlgorithmInfo, error) {
 	case Ed25519:
 		return DeviceAlgorithmInfo{Name: "ed25519", PublicKeySize: ed25519.PublicKeySize, SignatureSize: ed25519.SignatureSize}, nil
 	case MLDSA44:
-		return DeviceAlgorithmInfo{Name: "mldsa44", OID: "2.16.840.1.101.3.4.3.17", Parameters: mldsa.MLDSA44(), PublicKeySize: mldsa.MLDSA44PublicKeySize, SignatureSize: mldsa.MLDSA44SignatureSize}, nil
+		return DeviceAlgorithmInfo{Name: "mldsa44", Parameters: mldsa.MLDSA44(), PublicKeySize: mldsa.MLDSA44PublicKeySize, SignatureSize: mldsa.MLDSA44SignatureSize}, nil
 	case MLDSA65:
-		return DeviceAlgorithmInfo{Name: "mldsa65", OID: "2.16.840.1.101.3.4.3.18", Parameters: mldsa.MLDSA65(), PublicKeySize: mldsa.MLDSA65PublicKeySize, SignatureSize: mldsa.MLDSA65SignatureSize}, nil
+		return DeviceAlgorithmInfo{Name: "mldsa65", Parameters: mldsa.MLDSA65(), PublicKeySize: mldsa.MLDSA65PublicKeySize, SignatureSize: mldsa.MLDSA65SignatureSize}, nil
 	case MLDSA87:
-		return DeviceAlgorithmInfo{Name: "mldsa87", OID: "2.16.840.1.101.3.4.3.19", Parameters: mldsa.MLDSA87(), PublicKeySize: mldsa.MLDSA87PublicKeySize, SignatureSize: mldsa.MLDSA87SignatureSize}, nil
+		return DeviceAlgorithmInfo{Name: "mldsa87", Parameters: mldsa.MLDSA87(), PublicKeySize: mldsa.MLDSA87PublicKeySize, SignatureSize: mldsa.MLDSA87SignatureSize}, nil
 	default:
 		return DeviceAlgorithmInfo{}, fmt.Errorf("trust: unknown device algorithm %d", a)
 	}
+}
+
+// mldsaDevice finds the device algorithm of an ML-DSA parameter set
+func mldsaDevice(parameters mldsa.Parameters) (DeviceAlgorithm, bool) {
+	for algorithm := MLDSA44; algorithm <= MLDSA87; algorithm++ {
+		if info, err := algorithm.Info(); err == nil && info.Parameters == parameters {
+			return algorithm, true
+		}
+	}
+	return 0, false
 }
 
 func mustDeviceName(algorithm DeviceAlgorithm) string {

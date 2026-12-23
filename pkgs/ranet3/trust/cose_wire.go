@@ -34,30 +34,33 @@ const (
 )
 
 // coseProfile is one algorithm's protected header, matched byte for byte, and
-// its exact signature length. set is its ML-DSA parameter set, zero for a
+// its exact signature length. name is the registered COSE name and keyType the
+// one a key is generated under. set is its ML-DSA parameter set, zero for a
 // classical algorithm.
 type coseProfile struct {
 	algorithm     COSEAlgorithm
+	name          string
+	keyType       string
 	protected     []byte
 	signatureSize int
 	set           DeviceAlgorithm
 }
 
 var coseProfiles = [...]coseProfile{
-	{algorithm: algorithmEd25519, protected: protectedEd, signatureSize: ed25519.SignatureSize},
-	{algorithm: algorithmESP256, protected: protectedP256, signatureSize: 64},
-	{algorithm: algorithmESP384, protected: protectedP384, signatureSize: 96},
-	mldsaProfile(algorithmMLDSA44, protectedMLDSA44, MLDSA44),
-	mldsaProfile(algorithmMLDSA65, protectedMLDSA65, MLDSA65),
-	mldsaProfile(algorithmMLDSA87, protectedMLDSA87, MLDSA87),
+	{algorithm: algorithmEd25519, name: "Ed25519", keyType: "ed25519", protected: protectedEd, signatureSize: ed25519.SignatureSize},
+	{algorithm: algorithmESP256, name: "ESP256", keyType: "p256", protected: protectedP256, signatureSize: 64},
+	{algorithm: algorithmESP384, name: "ESP384", keyType: "p384", protected: protectedP384, signatureSize: 96},
+	mldsaProfile(algorithmMLDSA44, "ML-DSA-44", protectedMLDSA44, MLDSA44),
+	mldsaProfile(algorithmMLDSA65, "ML-DSA-65", protectedMLDSA65, MLDSA65),
+	mldsaProfile(algorithmMLDSA87, "ML-DSA-87", protectedMLDSA87, MLDSA87),
 }
 
-func mldsaProfile(algorithm COSEAlgorithm, protected []byte, set DeviceAlgorithm) coseProfile {
+func mldsaProfile(algorithm COSEAlgorithm, name string, protected []byte, set DeviceAlgorithm) coseProfile {
 	info, err := set.Info()
 	if err != nil {
 		panic(err)
 	}
-	return coseProfile{algorithm: algorithm, protected: protected, signatureSize: info.SignatureSize, set: set}
+	return coseProfile{algorithm: algorithm, name: name, keyType: info.Name, protected: protected, signatureSize: info.SignatureSize, set: set}
 }
 
 func (a COSEAlgorithm) profile() (coseProfile, bool) {
@@ -67,6 +70,22 @@ func (a COSEAlgorithm) profile() (coseProfile, bool) {
 		}
 	}
 	return coseProfile{}, false
+}
+
+// String gives the registered COSE name, empty for a value that verifies nothing
+func (a COSEAlgorithm) String() string {
+	profile, _ := a.profile()
+	return profile.name
+}
+
+// COSEAlgorithmNamed is the algorithm whose String is name, zero for any other name
+func COSEAlgorithmNamed(name string) COSEAlgorithm {
+	for _, profile := range coseProfiles {
+		if profile.name == name {
+			return profile.algorithm
+		}
+	}
+	return 0
 }
 
 type signedEnvelope struct {
