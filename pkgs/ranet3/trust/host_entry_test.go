@@ -101,7 +101,7 @@ func TestHostEntriesRefused(t *testing.T) {
 	}
 }
 
-// the bytes and the digest are those of the release that took one address of each family
+// a node with one address of each family has these signed bytes and this digest
 func TestOneAddressOfEachFamilyKeepsItsDigest(t *testing.T) {
 	const authored = `{"nodes":[{"addresses":[{"address":"192.0.2.10"},{"address":"2001:db8::10"}],"endpoints":[],"name":"example/gateway"},{"endpoints":[],"name":"example/my-laptop"}],"overlay":["192.0.2.0/24","2001:db8::/48"]}`
 	const payload = "a3010103a20182a3016f6578616d706c652f6761746577617903800482a1016a3139322e302e322e3130a1016c323030313a6462383a3a3130a201716578616d706c652f6d792d6c6170746f70038002826c3139322e302e322e302f32346d323030313a6462383a3a2f3438045000000000000070008000000000000000"
