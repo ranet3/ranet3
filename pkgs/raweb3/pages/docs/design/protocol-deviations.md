@@ -462,6 +462,15 @@ which is the jitter
 asks for. [Limits](limits.md#esp) gives how the asks near the end of the
 sequence numbers and of `cap.crypto.rekey.bytes` are kept apart.
 
+Where neither end holds a Child SA and both create one at once, the original
+initiator of the IKE SA, which is the end that rekeyed it last or else dialed
+it, answers `TEMPORARY_FAILURE` while its own request is on its way, and the
+other end answers as usual, so 1 of the 2 Child SAs is made. Section 2.25.1
+names no such case, and
+[section 2.25](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.25) asks
+for that error of a request "that cannot be completed due to a temporary
+condition such as a rekeying operation."
+
 A node that answers a peer's Child SA rekey installs the new SA before it sends
 the response and keeps sending on the old SA until it is assured the peer can
 receive on the new one, as

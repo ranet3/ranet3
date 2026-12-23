@@ -267,13 +267,13 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 		s.childMu.Unlock()
 		return childUnsentError{err}
 	}
-	s.pendingChildSPI = localSPI
+	s.pendingChildSPI, s.pendingCreation = localSPI, old == nil
 	s.childMu.Unlock()
 	defer func() {
 		s.childMu.Lock()
 		if s.pendingChildSPI == localSPI {
 			s.mux.UnregisterESP(localSPI)
-			s.pendingChildSPI = 0
+			s.pendingChildSPI, s.pendingCreation = 0, false
 		}
 		s.childMu.Unlock()
 	}()
@@ -432,12 +432,18 @@ func (s *Session) handleChildRekey(ctx *ikeContext, msgID uint32, inner []RawPay
 		}
 	}
 	s.childMu.RLock()
-	child, childEntry := s.child, s.childEntryLocked()
+	child, childEntry, creating := s.child, s.childEntryLocked(), s.pendingCreation
 	s.childMu.RUnlock()
 	if !rekeying && (child.LocalSPI != 0 || child.RemoteSPI != 0) {
 		// RFC 7296 section 2.25: "A peer that receives a CHILD_SA_NOT_FOUND notification SHOULD silently delete the Child SA (if it still exists) and send a request to create a new Child SA from scratch (if the Child SA does not yet exist)."
 		// so a request without REKEY_SA makes the one Child SA this end keeps while it has none, and is refused while it has one
 		return s.responseNotify(ctx, msgID, CREATE_CHILD_SA, N_NO_ADDITIONAL_SAS)
+	}
+	// two creations that cross would leave each end with the Child SA the other retires, so the original initiator of the IKE SA refuses the peer's while its own is on its way, here and in replaceKeyedChild, and the other end answers
+	// RFC 7296 section 2.25: "A TEMPORARY_FAILURE notification SHOULD be sent when a peer receives a request that cannot be completed due to a temporary condition such as a rekeying operation."
+	// both ends agree on the role, since each message of the IKE SA carries it in the I bit, of which section 3.1 says: "This bit changes to reflect who initiated the last rekey of the IKE SA."
+	if !rekeying && !ctx.responder && creating {
+		return s.responseNotify(ctx, msgID, CREATE_CHILD_SA, N_TEMPORARY_FAILURE)
 	}
 	var expected *ChildSA
 	if rekeying {

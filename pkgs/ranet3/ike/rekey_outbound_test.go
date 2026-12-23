@@ -2025,7 +2025,7 @@ func heldSession(t *testing.T) (s *Session, plane *outboundPlane, other *transpo
 	s = &Session{mux: mux, child: old, timing: RekeyTiming{ChildRekeyInterval: time.Hour}, childEstablished: established, childGeneration: 7, childKex: keyedEntry{spi: old.LocalSPI, entry: oldEntry}, rekeyJitterSource: randomRekeyJitter}
 	plane = newOutboundPlane(s)
 	time.Sleep(rekeyAhead)
-	if err := s.replaceKeyedChild(made, kexEntry{}, madeEntry, true); err != nil {
+	if err := s.replaceKeyedChild(made, kexEntry{}, madeEntry, &ikeContext{}); err != nil {
 		t.Fatal(err)
 	}
 	if out := plane.sending(); out != old.RemoteSPI {

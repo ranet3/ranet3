@@ -252,7 +252,7 @@ func TestPQRequiredNeverInstallsAChildSAItRefuses(t *testing.T) {
 		{keying: kexEntry{group: DH_ECP_384}},
 		{keying: p384WithMLKEM1024, entry: kexEntry{group: DH_ECP_384}},
 	} {
-		err := s.replaceKeyedChild(ChildSA{LocalSPI: 31, RemoteSPI: 32}, keyed.keying, keyed.entry, false)
+		err := s.replaceKeyedChild(ChildSA{LocalSPI: 31, RemoteSPI: 32}, keyed.keying, keyed.entry, nil)
 		if !errors.Is(err, ErrPQUnmet) {
 			t.Errorf("a Child SA keyed by %s was refused with %v, want %v", keyedBy(keyed), err, ErrPQUnmet)
 		}
@@ -289,7 +289,7 @@ func testPQRequiredTurnedOnAsAChildSAInstallsLeavesNoChildSAItRefuses(t *testing
 		}
 		return read
 	}
-	err := s.replaceKeyedChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256, LocalSPI: 41, RemoteSPI: 42}, p384WithMLKEM1024, kexEntry{group: DH_ECP_384}, true)
+	err := s.replaceKeyedChild(ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256, LocalSPI: 41, RemoteSPI: 42}, p384WithMLKEM1024, kexEntry{group: DH_ECP_384}, s.current)
 	if !reloaded {
 		t.Fatal("the Child SA install read no lists")
 	}
