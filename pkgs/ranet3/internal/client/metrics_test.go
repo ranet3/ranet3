@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -229,6 +230,31 @@ func TestMetricsRendersWhatTheHubRefused(t *testing.T) {
 	}
 }
 
+// the scrape carries what the kernel dropped at the shared sockets and at those connected to one peer, each under its own label
+func TestMetricsCountWhatTheKernelDroppedAtTheSockets(t *testing.T) {
+	var out strings.Builder
+	renderSocketDrops(&out, transport.SocketDrops{Shared: 95, Pair: 7})
+	for _, line := range []string{"# TYPE ranet3_receive_socket_dropped_total counter",
+		`ranet3_receive_socket_dropped_total{socket="shared"} 95`, `ranet3_receive_socket_dropped_total{socket="pair"} 7`} {
+		if !strings.Contains(out.String(), line+"\n") {
+			t.Errorf("the scrape does not carry %q:\n%s", line, out.String())
+		}
+	}
+}
+
+// a scrape carries the series from the start where transport reads the count from Linux, at 0 on a node whose sockets dropped nothing, and on no other platform, whose kernel hands no count
+// android builds transport's linux files, and so reads it too
+func TestMetricsCarryTheKernelsDropsOnLinuxAlone(t *testing.T) {
+	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
+	var out strings.Builder
+	testClient(t).Metrics(&out)
+	for _, socket := range []string{"shared", "pair"} {
+		if line := fmt.Sprintf("ranet3_receive_socket_dropped_total{socket=%q} 0\n", socket); strings.Contains(out.String(), line) != linux {
+			t.Errorf("the scrape on %s carries %q %t, want it on linux and android alone", runtime.GOOS, line, strings.Contains(out.String(), line))
+		}
+	}
+}
+
 // the scrape counts the sockets connected to one busy peer each, those a send or a read failed on and handed back to the shared socket, and the connects that failed
 // a change of the network closes the socket and counts no fallback
 func TestMetricsCountTheSocketsConnectedToOnePeer(t *testing.T) {
@@ -249,6 +275,8 @@ func TestMetricsCountTheSocketsConnectedToOnePeer(t *testing.T) {
 		"# TYPE ranet3_transport_pair_fallbacks_total counter", "ranet3_transport_pair_fallbacks_total 0",
 		"# TYPE ranet3_transport_pair_connects_failed_total counter", "ranet3_transport_pair_connects_failed_total 0")
 	hub.NetworkChanged()
+	// the socket is read empty before it closes
+	waitFor(t, networkChangeBudget, "the socket to close", func() bool { return hub.PairSockets() == 0 })
 	scrape("ranet3_transport_pair_sockets 0", "# TYPE ranet3_transport_pair_fallbacks_total counter", "ranet3_transport_pair_fallbacks_total 0")
 }
 

@@ -2645,7 +2645,7 @@ func TestDaemonAskedToStopBesideAnUnreadFilterRequest(t *testing.T) {
 // the switch left. Its flag outlives both, and the next start deletes the switch ahead of the antispoof filter, which a fault
 // still standing has it refuse, and otherwise comes up down.
 func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testing.T) {
-	for _, failure := range []string{"an unread filter request", "a lost tun"} {
+	for _, failure := range []string{"an unread filter request", "a lost tun", "a failed shared socket"} {
 		for _, when := range []string{"during a pass", "behind the stop"} {
 			t.Run(failure+", "+when, func(t *testing.T) {
 				ownNamespace(t, func(t *testing.T) {
@@ -2672,10 +2672,14 @@ func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testi
 					chains := switchChains(t)
 					heal := func() error { return nil }
 					fail := func() {
-						if failure == "a lost tun" {
+						switch failure {
+						case "a lost tun":
 							if err := netnstest.DelLink(daemonTUN); err != nil {
 								t.Fatalf("delete the tun: %v", err)
 							}
+							return
+						case "a failed shared socket":
+							failRead(t, os.Getpid())
 							return
 						}
 						file, err := os.ReadFile(f.opts.configPath)
@@ -2721,7 +2725,7 @@ func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testi
 						}
 					}
 					var again atomic.Pointer[events.Bus]
-					if failure != "a lost tun" {
+					if failure == "an unread filter request" {
 						if got := exited(t, runAsync(f, watched(&again))); got != 1 || recorded(&again, "daemon.started") != 0 {
 							t.Errorf("a start while the fault stands exited %d after %d starts, want 1 and none", got, recorded(&again, "daemon.started"))
 						}

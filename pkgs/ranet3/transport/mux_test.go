@@ -1070,7 +1070,7 @@ func refusedByLabel(h *Hub) map[string]uint64 {
 // "arrived here and went nowhere" rather than two halves of one.
 // each read's refusals count under their own labels, the second read's added to the first's
 func TestWhatTheReceiverRefusedReachesTheCounter(t *testing.T) {
-	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), failed: make(chan struct{}), started: time.Now()}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
 	for i := range h.reported {
 		h.reported[i].Store(-int64(dropReportInterval))
@@ -1110,7 +1110,7 @@ func TestWhatTheReceiverRefusedReachesTheCounter(t *testing.T) {
 // one too short to name an SPI, an IKE one too short to name its SPI, one of an SA no mux holds with no endpoint, one with an endpoint for the full queue, and ESP of an SPI no mux holds
 // beside the keepalive, which counts as none of them
 func TestEachRefusalIsCountedUnderItsCause(t *testing.T) {
-	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+	h := &Hub{bind: closedBind{}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), failed: make(chan struct{}), started: time.Now()}
 	h.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}, listen: make(chan Unclaimed)})
 	for i := range h.reported {
 		h.reported[i].Store(-int64(dropReportInterval))
@@ -1196,7 +1196,7 @@ func TestFailedBindOpenPreservesBothCloseErrors(t *testing.T) {
 // status, rather than nil because the socket was already closed
 func TestCloseAfterAFailedReadReportsTheSocketCloseFailure(t *testing.T) {
 	bindErr := errors.New("bind close failed")
-	hub := &Hub{bind: failingCloseBind{err: bindErr}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), started: time.Now()}
+	hub := &Hub{bind: failingCloseBind{err: bindErr}, muxes: make(map[*Mux]struct{}), done: make(chan struct{}), failed: make(chan struct{}), started: time.Now()}
 	hub.tables.Store(&spiTables{ike: map[uint64]*Mux{}, esp: map[uint32]*Mux{}})
 	hub.readFailed(errors.New("read refused"))
 	select {

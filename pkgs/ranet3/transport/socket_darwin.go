@@ -441,8 +441,13 @@ func (b *darwinBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	return &darwinPair{socket: socket, bind: b, address: local}, retryICMP(socket.receiver()), nil
+	reader := &pairReader{socket.conn, socket.raw}
+	return &darwinPair{pairReader: reader, socket: socket, bind: b, address: local}, reader.receiver(retryICMP(socket.receiver())), nil
 }
+
+// leavePeer leaves the socket connected, since darwin's udp_disconnect and udp6_disconnect clear the address it is bound to, and a connect to another address runs them first
+// what comes between the last look at the queue and the close is lost
+func leavePeer(syscall.RawConn) {}
 
 // fragments reports whether IPv4 fragments, since IP_DONTFRAG holds for a whole socket
 // an IPv6 mux fragments its own datagrams alone, so an IPv6 pair keeps DF
@@ -452,6 +457,7 @@ func (b *darwinBind) fragments(remote netip.AddrPort) bool {
 
 // darwinPair is a socket connected to one peer, bound to the pin of the endpoints it carries, so its sends name no source
 type darwinPair struct {
+	*pairReader
 	socket  *darwinSocket
 	bind    *darwinBind
 	address netip.Addr
@@ -836,14 +842,21 @@ func (b *darwinBind) dontFragment(endpoint Endpoint) bool {
 // receiver reads one datagram per call into a block of the hub's pool, and
 // into a fresh one where a batch still retains the block of the call before.
 // Only an IKE datagram gets an endpoint, which the hub reads for nothing else.
-func (s *darwinSocket) receiver() receiveFunc {
+func (s *darwinSocket) receiver() receiveFunc { return s.receiveFrom(s.conn.ReadMsgUDPAddrPort) }
+
+// receiveFrom is receiver over read, which a test answers in place of darwin
+func (s *darwinSocket) receiveFrom(read func(b, oob []byte) (n, oobn, flags int, from netip.AddrPort, err error)) receiveFunc {
 	var block *rxBlock
 	oob := make([]byte, controlMessageSize)
 	return func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
 		pool.refill(&block)
 		buf := block.data
-		n, oobn, flags, from, err := s.conn.ReadMsgUDPAddrPort(buf, oob)
-		if err != nil {
+		var n, oobn, flags int
+		var from netip.AddrPort
+		if err := pastTransient(func() (err error) {
+			n, oobn, flags, from, err = read(buf, oob)
+			return err
+		}); err != nil {
 			return 0, err
 		}
 		// a datagram whose control message was cut or will not parse has no known outer ECN field, and an IKE one no address to be answered from

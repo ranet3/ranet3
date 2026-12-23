@@ -7,8 +7,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
+	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // heldSPI is the SPI of the datagrams the darwin receiver's refill test reads
@@ -138,4 +142,32 @@ func TestDarwinCopiesEachDatagramOutOfItsBlock(t *testing.T) {
 	}
 	batch.Release()
 	queued(t, muxes[0]).Release()
+}
+
+// darwin's receiver reads again after a read that failed for a lack of memory, as Go's net hands it, and hands out the datagram the next one brings
+// any other error ends the read at once
+func TestDarwinReadsAgainWhenShortOfMemory(t *testing.T) {
+	refused := func(errno unix.Errno) error {
+		return &net.OpError{Op: "read", Net: "udp4", Err: os.NewSyscallError("recvmsg", errno)}
+	}
+	source := netip.MustParseAddrPort("192.0.2.1:4500")
+	answers := []error{refused(unix.ENOMEM), refused(unix.ENOBUFS), nil, refused(unix.EIO)}
+	reads := 0
+	receive := (&darwinSocket{}).receiveFrom(func(b, _ []byte) (int, int, int, netip.AddrPort, error) {
+		err := answers[reads]
+		reads++
+		if err != nil {
+			return 0, 0, 0, netip.AddrPort{}, err
+		}
+		return copy(b, binary.BigEndian.AppendUint32(nil, heldSPI)), 0, 0, source, nil
+	})
+	var pool blockPool
+	bufs, sizes, endpoints, records := make([][]byte, 1), make([]int, 1), make([]Endpoint, 1), make([]receiveRecord, 1)
+	read := func() (int, error) { return receive(&pool, bufs, sizes, endpoints, records, new(refusals)) }
+	if n, err := read(); n != 1 || err != nil || reads != 3 || binary.BigEndian.Uint32(bufs[0]) != heldSPI || records[0].source != source {
+		t.Errorf("after %d reads the receiver handed out %d datagrams, %x from %s, and %v, want the one the third read brings", reads, n, bufs[0], records[0].source, err)
+	}
+	if n, err := read(); n != 0 || !errors.Is(err, unix.EIO) || reads != 4 {
+		t.Errorf("after %d reads the receiver handed out %d datagrams and %v, want %v from the fourth", reads, n, err, unix.EIO)
+	}
 }

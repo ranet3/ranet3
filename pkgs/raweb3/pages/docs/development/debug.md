@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-23
 order: 30
 ---
 
@@ -749,6 +749,7 @@ connections to the reads.
 | `transport.endpoint.unsegmented`          | sends to a peer stopped segmenting, since its route refused a segment                                                                                                                                                                                                                                                                                                                                                                                             |
 | `transport.pair.connected`, `.closed`     | a busy peer got a socket connected to it, or that socket closed, with why                                                                                                                                                                                                                                                                                                                                                                                         |
 | `transport.pair.failed`                   | a socket for a busy peer failed to connect, its pairs left on the shared socket                                                                                                                                                                                                                                                                                                                                                                                   |
+| `transport.socket.failed`                 | [the socket every session shares failed](../service.md#restarts-and-the-network), and the node then stops                                                                                                                                                                                                                                                                                                                                                         |
 | `pmtu.changed`                            | a session's path MTU budget moved, with the size before and the reason                                                                                                                                                                                                                                                                                                                                                                                            |
 | `pmtu.floor`                              | a session's path went under 1280 bytes in one datagram, or came back                                                                                                                                                                                                                                                                                                                                                                                              |
 | `pmtu.steering`                           | a session fell under what a steered 1280-byte packet needs, or rose back                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -892,6 +893,7 @@ Each kind carries these attributes:
 | `transport.pair.connected`                    | `local`, `remote`                                                                                                                                                                                                                                                                                          |
 | `transport.pair.closed`                       | `local`, `remote`, `reason`, and `err` when the reason is `failed`                                                                                                                                                                                                                                         |
 | `transport.pair.failed`                       | `local`, empty where the route was to pick it, `remote`, `err`                                                                                                                                                                                                                                             |
+| `transport.socket.failed`                     | `port`, `err`                                                                                                                                                                                                                                                                                              |
 | `pmtu.changed`                                | `endpoint`, `budget`, `budget_was`, `reason`                                                                                                                                                                                                                                                               |
 | `pmtu.floor`                                  | `endpoint`, `under`                                                                                                                                                                                                                                                                                        |
 | `pmtu.steering`                               | `budget`, `need`, `under`                                                                                                                                                                                                                                                                                  |
@@ -1159,8 +1161,10 @@ in `remote` the peer it is connected to. The `reason` of a
 sweep, `released` once the last session sending on it ended or moved, on macOS
 to another interface the selection named among them, `network` for a move of the
 host's default or one of its addresses, `failed` for a send or a read on it that
-failed, and `closed` when the transport closed. Neither an ICMP error an earlier
-datagram drew nor a refusal of the socket's segments counts as `failed`, as
+failed, and `closed` when the transport closed. A socket that closes for one of
+the first three is read empty before that, which its event waits for, 100
+milliseconds at most. Neither an ICMP error an earlier datagram drew nor a
+refusal of the socket's segments counts as `failed`, as
 [platforms](../platforms.md#sockets-connected-to-1-peer) describes. Each
 `failed` also counts in `ranet3_transport_pair_fallbacks_total`, and
 `ranet3_transport_pair_sockets` counts the sockets open, as
@@ -1168,6 +1172,10 @@ datagram drew nor a refusal of the socket's segments counts as `failed`, as
 connect that failed, with the address it was to bind in `local`, and counts in
 `ranet3_transport_pair_connects_failed_total`. The peer's pairs stay on the
 shared socket.
+
+A `transport.socket.failed` is recorded once, before the node starts the
+shutdown it ends with, as [the service](../service.md#restarts-and-the-network)
+gives. `port` is the node's, and `err` is the error the read returned.
 
 A move of the host's default or one of its addresses also wakes every dialer,
 and a change of links alone wakes none and probes no session. A

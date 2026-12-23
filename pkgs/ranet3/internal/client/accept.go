@@ -60,7 +60,7 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 				c.wakeDialers(c.matchingDialers(identity.Path(accepted.Peer, accepted.Local), false))
 			}
 			// losing to a session the other end also prefers is ordinary on a full mesh
-			if err != nil && !errors.Is(err, errSessionEstablished) && ctx.Err() == nil {
+			if err != nil && !errors.Is(err, errSessionEstablished) && ctx.Err() == nil && !c.transportLost() {
 				slog.Log(ctx, endLevel(err), fmt.Sprintf("peer %s: %v", identity.Path(accepted.Peer, accepted.Local), err))
 			}
 		})

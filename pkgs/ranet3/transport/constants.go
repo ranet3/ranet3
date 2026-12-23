@@ -51,6 +51,8 @@ const (
 	// socketBufferSize is the bytes asked for as each socket's send and receive buffer
 	// the most a default macOS takes, the size wireguard-go asks for, which linux grants past its mem_max sysctls only with CAP_NET_ADMIN
 	socketBufferSize = 7 << 20
+	// transientReadBackoff spaces the reads of a socket that fail for a lack of memory, so one that never ends does not spin and delays a close by at most one
+	transientReadBackoff = time.Millisecond
 	// ephemeralPortRetries is how many ports a hub asked for any port tries
 	// the port the IPv4 bind gets may be taken for IPv6, and each try draws another
 	ephemeralPortRetries = 10
@@ -63,6 +65,9 @@ const (
 	// pairIdle is how often the pairs are swept, which closes a socket that carried nothing since the sweep before
 	// and starts every count toward a socket over, so only a pair busy within one sweep opens one
 	pairIdle = 30 * time.Second
+	// pairEmptying is the most time a socket its pair let go of takes for what is queued in it, which a peer that goes on sending would otherwise hold open
+	// a full pairBuffer takes a fraction of it
+	pairEmptying = 100 * time.Millisecond
 	// pairBuffer is the bytes asked for as the send and receive buffer of a socket connected to one peer
 	// a smaller one slows a peer's upload over Wi-Fi
 	pairBuffer = 4 << 20

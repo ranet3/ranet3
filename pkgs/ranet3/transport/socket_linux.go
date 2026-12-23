@@ -123,6 +123,8 @@ type udpBind struct {
 	port uint16
 	// prepare readies every socket the bind opens
 	prepare underlay.Prepare
+	// drops follows each socket the bind opens until it closes
+	drops dropTally
 }
 
 func (b *udpBind) ParseEndpoint(s string) (Endpoint, error) {
@@ -137,6 +139,7 @@ func (b *udpBind) Close() error {
 	var errs []error
 	for _, socket := range []*udpSocket{b.v4, b.v6} {
 		if socket != nil {
+			b.drops.leave(socket)
 			errs = append(errs, socket.conn.Close())
 		}
 	}
@@ -163,7 +166,8 @@ func openPacketBind(port uint16, prepare underlay.Prepare, _ Selection, events f
 
 func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string, ...slog.Attr)) (packetBind, []receiveFunc, uint16, error) {
 	b := &udpBind{events: events, started: time.Now(), pathMTU: func(ep *udpEndpoint) (int, error) { return routeMTU(ep, prepare) },
-		discover: setDiscovery, cookie: namespaceCookie, prepare: prepare}
+		discover: setDiscovery, cookie: namespaceCookie, prepare: prepare,
+		drops: dropTally{read: socketDropped, open: make(map[*udpSocket]*dropReading)}}
 	var receivers []receiveFunc
 	for i, network := range []string{"udp4", "udp6"} {
 		lc := net.ListenConfig{Control: socketControl(i == 1, prepare, netip.AddrPort{}, socketBufferSize, false)}
@@ -193,6 +197,7 @@ func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string,
 		} else {
 			b.v4 = socket
 		}
+		b.drops.follow(socket, &b.drops.total.Shared)
 		port = uint16(pc.LocalAddr().(*net.UDPAddr).Port)
 		receivers = append(receivers, socket.receiver(espSendBatch))
 	}
@@ -320,7 +325,20 @@ func (b *udpBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	return &udpPair{socket: socket, bind: b, address: local}, retryICMP(socket.receiver(pairReadMessages)), nil
+	b.drops.follow(socket, &b.drops.total.Pair)
+	reader := &pairReader{socket.conn, socket.raw}
+	return &udpPair{pairReader: reader, socket: socket, bind: b, address: local}, reader.receiver(retryICMP(socket.receiver(pairReadMessages))), nil
+}
+
+// leavePeer connects raw's socket to its own address in the place of its peer's, so what the peer sends from now on goes to another socket
+// what comes between the last look at the queue and the close would be lost otherwise, and before linux 5.4 it still is where a hash picks the socket among those bound to its address
+// nothing comes to an address the host lost, from which IPv4 refuses the connect and IPv6 may not
+func leavePeer(raw syscall.RawConn) {
+	_ = raw.Control(func(fd uintptr) {
+		if own, err := unix.Getsockname(int(fd)); err == nil {
+			_ = unix.Connect(int(fd), own)
+		}
+	})
 }
 
 // errOtherNamespace refuses a socket that is not in its listener's network namespace
@@ -400,6 +418,7 @@ func (b *udpBind) routeSource(network string, remote netip.AddrPort) (netip.Addr
 // udpPair is a socket connected to one peer, which segments by the record the bind keeps of that peer's path
 // its sends carry no control message, which would cost the socket the cached route that keeps its transmit queue
 type udpPair struct {
+	*pairReader
 	socket  *udpSocket
 	bind    *udpBind
 	address netip.Addr
@@ -417,7 +436,10 @@ func (p *udpPair) transmit(packets [][]byte, endpoint Endpoint) (int, bool, erro
 
 func (p *udpPair) local() netip.Addr { return p.address }
 
-func (p *udpPair) Close() error { return p.socket.conn.Close() }
+func (p *udpPair) Close() error {
+	p.bind.drops.leave(p.socket)
+	return p.socket.conn.Close()
+}
 
 // receiver reads a full recvmmsg vector even when UDP_GRO is enabled. Each
 // message may contain many datagrams. A message whose datagrams do not all fit

@@ -131,6 +131,9 @@ func (c *Client) Metrics(w io.Writer) {
 	c.renderPathMTU(w)
 	c.renderSenders(w)
 	c.renderReceiveCounters(w)
+	if drops, ok := c.hub.SocketDrops(); ok {
+		renderSocketDrops(w, drops)
+	}
 	c.renderReceiveStorage(w)
 	c.renderPairSockets(w)
 	c.renderSegmentCounters(w)
@@ -482,6 +485,14 @@ func unixOrZero(at time.Time) int64 {
 	return at.Unix()
 }
 
+// renderSocketDrops writes what the kernel dropped at the hub's sockets, the daemon's own drops left to renderReceiveCounters
+func renderSocketDrops(w io.Writer, drops transport.SocketDrops) {
+	fmt.Fprint(w, "# HELP ranet3_receive_socket_dropped_total Drops the kernel counted at the UDP sockets before the daemon read them, for a full receive buffer or any other reason, by socket.\n")
+	fmt.Fprint(w, "# TYPE ranet3_receive_socket_dropped_total counter\n")
+	fmt.Fprintf(w, "ranet3_receive_socket_dropped_total{socket=\"shared\"} %d\n", drops.Shared)
+	fmt.Fprintf(w, "ranet3_receive_socket_dropped_total{socket=\"pair\"} %d\n", drops.Pair)
+}
+
 // renderReceiveCounters writes the three the hub keeps. They are separate
 // series on purpose: a rising dropped means this node is behind on receive,
 // which is the only signal there is for that, and its cause label names the check that dropped. A rising refused means somebody
@@ -529,14 +540,14 @@ func (c *Client) renderReceiveStorage(w io.Writer) {
 }
 
 // renderPairSockets writes the sockets the hub holds connected to one busy peer each, under the prefix of their transport.pair events
-// a fallback and a failed connect each leave the peer's sends on the shared socket, which carries them, until the next sweep
+// a fallback and a failed connect each leave the peer's sends on the shared socket, which carries them, until the next sweep or change of the network
 func (c *Client) renderPairSockets(w io.Writer) {
 	sockets, fallbacks, failed := c.hub.PairSockets(), c.hub.PairFallbacks(), c.hub.PairConnectsFailed()
 	fmt.Fprint(w, "# HELP ranet3_transport_pair_sockets Sockets open or opening that are connected to one busy peer each.\n")
 	fmt.Fprint(w, "# TYPE ranet3_transport_pair_sockets gauge\n")
 	fmt.Fprintf(w, "ranet3_transport_pair_sockets %d\n", sockets)
 
-	fmt.Fprint(w, "# HELP ranet3_transport_pair_fallbacks_total Sockets connected to one peer that a send or a read failed on, whose pairs went back to the shared socket.\n")
+	fmt.Fprint(w, "# HELP ranet3_transport_pair_fallbacks_total Sockets connected to one peer that closed because a send or a read on them failed.\n")
 	fmt.Fprint(w, "# TYPE ranet3_transport_pair_fallbacks_total counter\n")
 	fmt.Fprintf(w, "ranet3_transport_pair_fallbacks_total %d\n", fallbacks)
 

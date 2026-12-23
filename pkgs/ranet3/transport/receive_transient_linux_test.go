@@ -108,9 +108,6 @@ func TestSharedReceiveReadsBothMuxesAfterTransientError(t *testing.T) {
 					t.Fatal("a mux did not receive after the transient error")
 				}
 			}
-			if got := reader.transientReads.Load(); got != 1 {
-				t.Fatalf("counted %d transient reads, want 1", got)
-			}
 		})
 	}
 }
@@ -128,24 +125,27 @@ func transientTestReader(t *testing.T) (*udpReader, *net.UDPConn) {
 
 func TestSharedReceiveOtherErrorsRemainFatal(t *testing.T) {
 	reader, _ := transientTestReader(t)
+	reads := 0
 	reader.receive = func(uintptr) bool {
+		reads++
 		reader.err = unix.EIO
 		return true
 	}
 	if _, err := reader.read(); !errors.Is(err, unix.EIO) {
 		t.Fatalf("read returned %v, want EIO", err)
 	}
-	if got := reader.transientReads.Load(); got != 0 {
-		t.Fatalf("counted %d transient reads for EIO", got)
+	if reads != 1 {
+		t.Fatalf("EIO was read %d times, want once", reads)
 	}
 }
 
 func TestSharedReceiveStopsOnCloseDuringTransientErrors(t *testing.T) {
 	reader, conn := transientTestReader(t)
 	injected := make(chan struct{})
+	reads := 0
 	reader.receive = func(uintptr) bool {
 		reader.err = unix.ENOBUFS
-		if reader.transientReads.Load() == 0 {
+		if reads++; reads == 1 {
 			close(injected)
 		}
 		return true
@@ -170,8 +170,5 @@ func TestSharedReceiveStopsOnCloseDuringTransientErrors(t *testing.T) {
 		}
 	case <-time.After(transientCloseBudget):
 		t.Fatal("the transient retry did not stop after close")
-	}
-	if got := reader.transientReads.Load(); got != 1 {
-		t.Fatalf("counted %d transient reads, want 1", got)
 	}
 }
