@@ -336,10 +336,10 @@ func TestRefusedReloadNamesTheRequestItCost(t *testing.T) {
 				p.settle(stays, nil)
 				p.publish()
 				p.want(t, "with the table handed over again", waits)
-				says("with the table handed over again", "", true)
+				says("with the table handed over again", "", false)
 				settle(p.stamp())
 				p.want(t, "once that is in", tc.ends)
-				says("once that is in", "", true)
+				says("once that is in", "", false)
 			})
 		}
 	}
@@ -382,6 +382,100 @@ func TestReloadRefusedBehindALostTableKeepsItsOwnRow(t *testing.T) {
 			p.reload(t, func(*config.Config) {})
 			if got := len(p.leaf.tables); got != tables+1 {
 				t.Errorf("the next reload handed %d tables over, want one", got-tables)
+			}
+		})
+	}
+}
+
+// A node without cap.exit names the reload that cost it its table as any other does, since no pass will, whatever that reload asked for and
+// however late the table before it was refused. With that handed over again it follows no exit, so nothing tells of one.
+func TestRefusedReloadNamesTheTableItCostANodeWithoutAnExit(t *testing.T) {
+	const line, again = "the reconciler is not done with the cap.table asked for", "the next reload hands over again"
+	refused := errors.New("the trial fails")
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+		late   bool
+		// owed says that the device refused a larger mtu
+		owed bool
+	}{
+		{"a reload that asks for an exit", publishNear, false, false},
+		{"a reload that asks for an exit, refused late", publishNear, true, false},
+		{"a reload of cap.table and link.mtu", publishSmaller, false, false},
+		{"a reload of cap.table and link.mtu, refused late", publishSmaller, true, false},
+		{"a reload of cap.table and link.mtu, with a larger mtu owed", publishSmaller, false, true},
+		{"a reload of cap.table and link.mtu, refused late with a larger mtu owed", publishSmaller, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ends := publishWithoutAnExit(t, tc.owed)
+			// With the start settled the client reads no more reports by itself.
+			before := len(p.published())
+			written := capturedLog(t)
+			p.follow(t)
+			p.reload(t, publishEqual)
+			stays := loseTable(t, p, tc.change, tc.late, refused)
+			p.decided(t, p.settle(stays, func(r *kernel.ExitReport) { r.Outdated = true }))
+			row := func(lost bool) bool {
+				late := p.c.lateReload.Load()
+				return late != nil && late.State == control.ReloadRefused && late.Path == p.path && strings.Contains(late.Error, refused.Error()) && strings.HasSuffix(late.Error, again) == lost
+			}
+			if !tc.late && !row(false) {
+				t.Errorf("behind a report from before a start the status keeps %+v, want the refusal alone", p.c.lateReload.Load())
+			}
+			p.settle(stays, aheadOff)
+			waitFor(t, 5*time.Second, "the status to name the refused reload", func() bool { return row(true) })
+			p.settle(stays, aheadOff)
+			p.publish()
+			if lines := written.lines(line); len(lines) != 1 || !strings.Contains(lines[0], tableLost+p.path) || !row(true) {
+				t.Errorf("the log tells of the table in %q and the status keeps %+v, want one line that names the refused reload", lines, p.c.lateReload.Load())
+			}
+			if pending := p.c.requestedExit(nil).Pending; pending == nil || pending.Step != "next reload" {
+				t.Errorf("the status waits for %+v, want the next reload", pending)
+			}
+			tables := len(p.leaf.tables)
+			p.reload(t, func(*config.Config) {})
+			if got := len(p.leaf.tables); got != tables+1 {
+				t.Fatalf("the next reload handed %d tables over, want one", got-tables)
+			}
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			p.want(t, "with the table handed over again", ends)
+			if !row(false) {
+				t.Errorf("with the table handed over again the status keeps %+v, want the refusal alone", p.c.lateReload.Load())
+			}
+			// The device refuses the larger mtu again behind the table handed over again.
+			records := 0
+			if tc.owed {
+				records = 1
+			}
+			if got, lines := len(p.published())-before, written.count("the tun follows the requested exit"); got != records || lines != 0 {
+				t.Errorf("the node recorded %d times and logged %d lines on an exit it follows, want %d and none", got, lines, records)
+			}
+			if lines := written.count("the tun waits for the reconciler"); lines != 0 {
+				t.Errorf("the log has %d lines on an exit the node waits for", lines)
+			}
+		})
+	}
+}
+
+// A client whose request is settled reads no more reports by itself. A refused
+// reload ends what settled the request, so the client reads on until a report
+// settles it again, also where the tun keeps its exit and waits for nothing.
+func TestRefusedReloadHasASettledClientReadOn(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused late %t", late), func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			read := p.settle(p.stamp(), nil)
+			p.follow(t)
+			p.decided(t, read)
+			refuseReload(t, p, publishTable, late, errors.New("the trial fails"))
+			p.decided(t, p.settle(p.stamp(), func(r *kernel.ExitReport) { r.Outdated = true }))
+			p.want(t, "behind the refusal", publishWant{sids: 1, mtu: 1336})
+			p.decided(t, p.settle(p.stamp(), nil))
+			p.c.reloadMu.Lock()
+			defer p.c.reloadMu.Unlock()
+			if !p.c.settled {
+				t.Error("the report on the table before did not settle the request again")
 			}
 		})
 	}
@@ -698,6 +792,12 @@ func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 					stands = publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
 				}
 				p.want(t, "after the refusal", stands)
+				if exit := p.c.requestedExit(nil); !tc.keeps && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
+					t.Errorf("the tun refuses and the status is %+v", exit)
+				}
+				if got := p.c.exitView().owed; got != stands.owed {
+					t.Errorf("a reader is told that the tun waits for its exit %t, want %t", got, stands.owed)
+				}
 				reads := func(change uint64, edit func(*kernel.ExitReport)) {
 					p.settle(change, func(r *kernel.ExitReport) {
 						if start.clean != nil {

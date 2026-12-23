@@ -78,7 +78,7 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	adapter.DropHold = func() {}
 	c.SetReconciler(adapter)
 	// A start refuses a default until a report settles it.
-	c.steeringPending, c.led = true, selected.catches()
+	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
 	p.settle(1, nil)
 	p.publish()
@@ -460,6 +460,13 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			p.reload(t, tc.change)
 			waits := publishWant{sids: publishRefuses, mtu: tc.small, waiting: tc.mtu, owed: true}
 			p.want(t, "before any pass", waits)
+			owes := func(when string, exit bool) {
+				t.Helper()
+				if debug := p.c.DebugExit(); debug.Owed != exit || debug.Waiting == nil || debug.Waiting.MTU != tc.mtu {
+					t.Errorf("%s the debug view has the exit owed %t and %+v waiting, want %t and an MTU of %d", when, debug.Owed, debug.Waiting, exit, tc.mtu)
+				}
+			}
+			owes("before any pass", true)
 			p.dev.writes = nil
 			writes := []int{tc.mtu}
 			if tc.moves {
@@ -490,6 +497,16 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			small, mtu := strconv.Itoa(tc.small), strconv.Itoa(tc.mtu)
 			if got := p.published(); len(got) != 1 || got[0]["mtu"] != small || got[0]["waiting"] != mtu || !strings.Contains(got[0]["err"], refused.Error()) {
 				t.Errorf("three equal refusals were recorded as %v, want one", got)
+			}
+			// The exit is in, so a pass that fails behind it has the tun wait for nothing.
+			owes("after a refused growth", false)
+			written := capturedLog(t)
+			p.settle(p.stamp(), func(r *kernel.ExitReport) { r.RouteError = "the write failed" })
+			p.publish()
+			p.want(t, "after a failed pass", waits)
+			owes("after a failed pass", false)
+			if waiting, lines := p.c.exitWaits.Load(), written.count("the tun waits for the reconciler"); waiting != nil || lines != 0 {
+				t.Errorf("after a failed pass the exit in force waits for %+v, with %d lines in the log", waiting, lines)
 			}
 			p.dev.set = nil
 			p.settle(p.stamp(), nil)
@@ -743,6 +760,195 @@ func TestPublishExitLeavesANodeWithoutAnExitAlone(t *testing.T) {
 	}
 }
 
+// A node without cap.exit waits for no exit, also where the first pass of a start fails or the exit it had is not out yet. The pass logs its own
+// error and the status names it.
+func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
+	const failed = "the write failed"
+	for name, tc := range map[string]struct {
+		exit   *exitchoice.File
+		starts func(*testing.T, *publishCase)
+		// tells counts the lines that the tun follows the request, one where the node had an exit
+		tells int
+	}{
+		"a start of the daemon": {nil, func(_ *testing.T, p *publishCase) {
+			p.c.reloadMu.Lock()
+			defer p.c.reloadMu.Unlock()
+			p.c.steeringPending = true
+			p.c.Mesh.SetSteering(p.c.requested.steering.WithRefusal())
+			p.c.noteExit()
+		}, 0},
+		"up": {nil, func(t *testing.T, p *publishCase) {
+			for _, ask := range []func(context.Context) (control.Result, error){p.c.Down, p.c.Up} {
+				if _, err := ask(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
+		"enable reconciler": {nil, func(t *testing.T, p *publishCase) {
+			for _, on := range []bool{false, true} {
+				if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, on); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
+		"a file that drops the exit": {publishExitOf("near", "none", "near", "far"), func(t *testing.T, p *publishCase) {
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := publishOf(t, tc.exit)
+			before := len(p.published())
+			written := capturedLog(t)
+			tc.starts(t, p)
+			for range 2 {
+				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RouteError = false, failed })
+				p.publish()
+				if waits := p.c.exitWaits.Load(); waits != nil || !p.c.exitView().owed {
+					t.Errorf("behind a failed pass the node waits for %+v and owes the tun its request %t, want no exit and true", waits, p.c.exitView().owed)
+				}
+			}
+			if pending := p.c.requestedExit(nil).Pending; pending == nil || pending.Error != failed {
+				t.Errorf("behind a failed pass the status waits for %+v, want the pass's error", pending)
+			}
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			p.want(t, "once a pass is through", publishWant{mtu: 1400})
+			if waits := written.count("the tun waits for the reconciler"); waits != 0 {
+				t.Errorf("the log has %d lines on an exit the node waits for", waits)
+			}
+			if got, lines := len(p.published())-before, written.count("the tun follows the requested exit"); got != tc.tells || lines != tc.tells {
+				t.Errorf("the node recorded %d times and logged %d lines that the tun follows its request, want %d", got, lines, tc.tells)
+			}
+		})
+	}
+}
+
+// On a file without cap.exit the tun can wait for a pass that failed at nothing. The log then has its cause once, in words that name no exit.
+// A pass that failed logs its own error. The first pass of a start that puts its rules in by steps names no cause, and neither does the drain
+// behind all of them before its time.
+func TestPublishExitLogsWhatALaterTableWaitsForWithoutAnExit(t *testing.T) {
+	const line, unlisted, left = "the reconciler is not done with the cap.table asked for", "tun addresses were not listed", "an address stayed"
+	p := publishOf(t, nil)
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	written := capturedLog(t)
+	p.follow(t)
+	for table := range 2 {
+		p.reload(t, publishTable)
+		for _, step := range []struct {
+			name, cause string
+			edit        func(*kernel.ExitReport)
+			lines       int
+		}{
+			{"a pass without a listing", unlisted, func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, unlisted }, 1},
+			{"a second one", unlisted, func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, unlisted }, 1},
+			{"a pass that left something of a refused table", left, func(r *kernel.ExitReport) { r.Left = left }, 2},
+			{"a pass that put the table in", left, func(*kernel.ExitReport) {}, 2},
+		} {
+			p.decided(t, p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); step.edit(r) }))
+			if lines := written.lines(line); len(lines) != 2*table+step.lines || !strings.Contains(lines[len(lines)-1], step.cause) {
+				t.Fatalf("behind %s of table %d the log has %q, want %d lines and %q last", step.name, table+2, lines, 2*table+step.lines, step.cause)
+			}
+		}
+	}
+	if waits, lines := p.c.exitWaits.Load(), written.count("the tun waits for the reconciler"); waits != nil || lines != 0 {
+		t.Errorf("the node waits for %+v with %d lines on it, want no exit", waits, lines)
+	}
+}
+
+// publishWithoutAnExit is a node on a file without cap.exit whose table is in. Where owed, a reload took an exit out and the device refused the
+// larger mtu behind that. ends is the state of its tun.
+func publishWithoutAnExit(t *testing.T, owed bool) (p *publishCase, ends publishWant) {
+	t.Helper()
+	if owed {
+		p, ends = publishOf(t, publishExitOf("near", "none", "near", "far")), publishWant{mtu: 1336, waiting: 1400, owed: true}
+		p.dev.set = func(int) error { return errors.New("the device refused the mtu") }
+		p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+	} else {
+		p, ends = publishOf(t, nil), publishWant{mtu: 1400}
+	}
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	return p, ends
+}
+
+// A tun whose device refused the larger mtu still follows its request, so a later pass on a table that was in tells of it as on any other node.
+func TestPublishExitLogsWhatATableThatWasInWaitsForWithoutAnExit(t *testing.T) {
+	const line, unlisted = "the reconciler is not done with the cap.table asked for", "tun addresses were not listed"
+	for _, owed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a larger mtu owed %t", owed), func(t *testing.T) {
+			p, ends := publishWithoutAnExit(t, owed)
+			p.want(t, "with the table in", ends)
+			written := capturedLog(t)
+			for range 2 {
+				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RoutePending = false, unlisted })
+				p.publish()
+			}
+			if lines := written.lines(line); len(lines) != 1 || !strings.Contains(lines[0], unlisted) {
+				t.Errorf("the log tells of the table in %q, want one line with %q", lines, unlisted)
+			}
+			if waits, lines := p.c.exitWaits.Load(), written.count("the tun waits for the reconciler"); waits != nil || lines != 0 {
+				t.Errorf("the node waits for %+v with %d lines on it, want no exit", waits, lines)
+			}
+			p.want(t, "behind the later passes", ends)
+		})
+	}
+}
+
+func TestPublishExitLogsWhatATableWaitsForWithoutAnExit(t *testing.T) {
+	const line, unlisted, left = "the reconciler is not done with the cap.table asked for", "tun addresses were not listed", "an address stayed"
+	written := capturedLog(t)
+	p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+	drains := slowDrains(p)
+	p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+	pending := func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, unlisted }
+	for _, step := range []struct {
+		name  string
+		edit  func(*kernel.ExitReport)
+		lines int
+	}{
+		{"a first pass whose rules go in by steps", func(r *kernel.ExitReport) { r.RulesJudged = false }, 0},
+		{"a pass that failed", func(r *kernel.ExitReport) { pending(r); r.RouteError = "the write failed" }, 0},
+		{"a pass from before a stop", func(r *kernel.ExitReport) { pending(r); r.Outdated = true }, 0},
+		{"a pass on another table", func(r *kernel.ExitReport) { pending(r); r.Change++ }, 0},
+		{"a pass without a listing", pending, 1},
+		{"a second one", pending, 1},
+		{"a pass that failed again", func(r *kernel.ExitReport) { pending(r); r.RouteError = "the write failed" }, 1},
+		{"a third without a listing", pending, 1},
+		{"a pass that left something of a refused table", func(r *kernel.ExitReport) { r.Left = left }, 2},
+	} {
+		p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); step.edit(r) })
+		p.publish()
+		if lines := written.count(line); lines != step.lines {
+			t.Fatalf("behind %s the log has %d lines, want %d", step.name, lines, step.lines)
+		}
+		if waits := p.c.exitWaits.Load(); waits != nil || len(drains) != 0 {
+			t.Fatalf("behind %s the node waits for %+v with %d drains, want no exit and no drain", step.name, waits, len(drains))
+		}
+	}
+	if lines := written.lines(line); !strings.Contains(lines[0], unlisted) || !strings.Contains(lines[1], left) {
+		t.Errorf("the log names the causes in %q", lines)
+	}
+	const drained = "the tun does not follow the exit asked for yet"
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	over := drainAsked(t, drains)
+	if waits := p.c.exitWaits.Load(); waits != nil || written.count(drained) != 0 {
+		t.Errorf("as the drain begins the node waits for %+v with %d lines on it, want neither", waits, written.count(drained))
+	}
+	p.c.drain.late = time.Now()
+	p.publish()
+	if waits := p.c.exitWaits.Load(); waits == nil || !waits.drain || written.count(drained) != 1 {
+		t.Errorf("past the drain's patience the node waits for %+v with %d lines on it, want the drain in one", waits, written.count(drained))
+	}
+	close(over)
+	p.publish()
+	p.want(t, "once it is drained", publishWant{mtu: 1400})
+	if lines := written.count("the tun waits for the reconciler"); lines != 0 {
+		t.Errorf("the log has %d lines on an exit the node waits for", lines)
+	}
+}
+
 // publishPending leaves a reload pending on the second table after the start.
 func publishPending(t *testing.T, p *publishCase, change func(*config.Config)) (answer chan error) {
 	t.Helper()
@@ -755,6 +961,49 @@ func publishPending(t *testing.T, p *publishCase, change func(*config.Config)) (
 		t.Fatalf("the reload was recorded in state %q, want pending", state)
 	}
 	return answer
+}
+
+// The path in the status is that of the last pass, which can have run for another request than the one the tun waits for. What that one waits for
+// tells nothing of this path.
+func TestStatusGivesNoPathTheCauseOfAnotherRequest(t *testing.T) {
+	near, far := []string{"3fff:b:0:306::3"}, []string{"3fff:b:0:306::3", "3fff:b:0:206::1"}
+	const held = "another route holds the key ::/0"
+	for name, order := range map[string]func(t *testing.T, p *publishCase, says func(when string, path []string, cause string)){
+		"the path before a request whose table is lost": func(t *testing.T, p *publishCase, says func(string, []string, string)) {
+			p.reload(t, publishFar)
+			p.settle(loseTable(t, p, publishNear, false, errors.New("the trial fails")), nil)
+			p.publish()
+			says("with the refused table in force", near, "")
+			says("on the path asked for", far, tableLost+p.path+" took the place of its cap.table, which the next reload hands over again")
+		},
+		"the path of a reload that is pending": func(t *testing.T, p *publishCase, says func(string, []string, string)) {
+			p.reload(t, publishFar)
+			p.settle(p.stamp(), func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, held })
+			p.publish()
+			says("before the next reload", far, held)
+			answer := publishPending(t, p, publishNear)
+			says("behind the pass of the pending reload", near, "")
+			answerReload(t, p.c, answer, nil)
+			says("with the reload in", near, "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			var path []string
+			adapter := p.c.reconcilerNow()
+			adapter.Status = func() control.KernelStatus {
+				return control.KernelStatus{Enabled: true, ExitPath: &control.KernelExitPath{SIDs: path, Source: p.c.config().ExitSource().String(), State: "up"}}
+			}
+			p.c.SetReconciler(adapter)
+			order(t, p, func(when string, shown []string, cause string) {
+				t.Helper()
+				path = shown
+				if got := p.c.kernel().ExitPath; got.State != "waiting" || got.Verdict != cause {
+					t.Errorf("%s the status has the path %s with %q, want it waiting with %q", when, got.State, got.Verdict, cause)
+				}
+			})
+		})
+	}
 }
 
 // The pending reload planned its move from the committed mtu, so an earlier

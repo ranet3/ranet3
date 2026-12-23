@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -69,27 +70,35 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 		return steering
 	}
 	const cause = "another route holds the key ::/0"
+	waits := &exitWaiting{change: 2, cause: cause}
 	for _, tc := range []struct {
 		name     string
 		steering *srv6.SteerTable
 		state    string
 		down     string
+		asked    *srv6.SteerTable
 		waits    *exitWaiting
 		want     string
 		verdict  string
 	}{
-		{"the tun steers to it", steer(source, sid), "up", "", nil, "up", ""},
-		{"the tun steers to another one", steer(source, other), "up", "", &exitWaiting{change: 2, cause: cause}, "waiting", cause},
-		{"no pass has judged the change", steer(source, other), "up", "", nil, "waiting", ""},
-		{"the tun steers past it", steer(source, sid, other), "up", "", nil, "waiting", ""},
-		{"the tun steers to it from another source", steer(other, sid), "up", "", nil, "waiting", ""},
-		{"the tun refuses", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", nil, "waiting", ""},
-		{"the tun has no default", nil, "up", "", nil, "waiting", ""},
-		{"a segment does not resolve either", steer(source, other), "down", sid.String(), &exitWaiting{change: 2, cause: cause}, "down", "held"},
+		{"the tun steers to it", steer(source, sid), "up", "", steer(source, sid), nil, "up", ""},
+		{"the tun steers to another one", steer(source, other), "up", "", steer(source, sid), waits, "waiting", cause},
+		{"the tun waited for the change before", steer(source, other), "up", "", steer(source, sid), &exitWaiting{change: 1, cause: cause}, "waiting", ""},
+		{"the change asks for another one", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", steer(source, other), waits, "waiting", ""},
+		{"the change asks for one past it", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", steer(source, sid, other), waits, "waiting", ""},
+		{"the change asks for it from another source", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", steer(other, sid), waits, "waiting", ""},
+		{"the change asks for the mesh's own default", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", nil, waits, "waiting", ""},
+		{"no pass has judged the change", steer(source, other), "up", "", steer(source, sid), nil, "waiting", ""},
+		{"the tun steers past it", steer(source, sid, other), "up", "", steer(source, sid), nil, "waiting", ""},
+		{"the tun steers to it from another source", steer(other, sid), "up", "", steer(source, sid), nil, "waiting", ""},
+		{"the tun refuses", (*srv6.SteerTable)(nil).WithRefusal(), "up", "", steer(source, sid), nil, "waiting", ""},
+		{"the tun has no default", nil, "up", "", steer(source, sid), nil, "waiting", ""},
+		{"a segment does not resolve either", steer(source, other), "down", sid.String(), steer(source, sid), waits, "down", "held"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := reloadFixture(t)
 			c.Mesh.SetSteering(tc.steering)
+			c.exitNow.Store(&exitView{cfg: c.config(), requested: exitSelection{table: new(kernel.Table{}.WithExitChange(2)), steering: tc.asked}})
 			c.exitWaits.Store(tc.waits)
 			c.SetReconciler(Reconciler{
 				Status: func() control.KernelStatus {
@@ -109,5 +118,20 @@ func TestStatusNamesNoPathUpThatTheTUNDoesNotSteerTo(t *testing.T) {
 				t.Errorf("debug rules gives the path as %+v, want %s with %q", got, tc.want, tc.verdict)
 			}
 		})
+	}
+}
+
+// The debug view reads the reconciler's word for a family that gets to the tun as that, and any other as the step that keeps it out.
+func TestDebugExitReadsTheReconcilersLeads(t *testing.T) {
+	for _, lead := range []kernel.ExitLead{kernel.ExitLeadTUN, kernel.ExitLeadNoRule, kernel.ExitLeadNoAddress, kernel.ExitLeadUnread} {
+		var out strings.Builder
+		control.RenderExitDebug(&out, control.ExitDebug{Report: &control.ExitReport{Judged: true, Leads: control.ExitLeads{IPv4: string(lead)}}})
+		want := "not led into the tun: " + string(lead)
+		if lead == kernel.ExitLeadTUN {
+			want = "IPv4 host traffic led into the tun"
+		}
+		if !strings.Contains(strings.ToLower(out.String()), strings.ToLower(want)) || strings.Contains(out.String(), "not led") != (lead != kernel.ExitLeadTUN) {
+			t.Errorf("the view shows the lead %q as %q, want %q", lead, out.String(), want)
+		}
 	}
 }
