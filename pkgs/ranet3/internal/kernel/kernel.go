@@ -703,7 +703,8 @@ type Reconciler struct {
 	// reads them, and nil while the reconciler holds none
 	derived atomic.Pointer[[]Rule]
 	// sourcedSources holds the networks whose standing rules read back in the
-	// last pass. A later over-cap link adds only refusal, never peer admission.
+	// last pass, or those of the filter a start while stopped took over. A later
+	// over-cap link adds only refusal, never peer admission.
 	sourcedSources map[netip.Prefix]struct{}
 	sourcedLimited bool
 	// The published sourced view is immutable. A process that never attempts
@@ -1717,7 +1718,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				// A reload while stopped gets no running pass to protect its key.
 				err = r.holdStopped(errStopped)
 			} else {
-				err = r.withdraw(errStopped)
+				err = errors.Join(r.mendFilter(), r.withdraw(errStopped))
 			}
 			if err == nil {
 				err = r.observeSourced(nil)

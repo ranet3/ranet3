@@ -55,8 +55,9 @@ type netlinkPlatform struct {
 	sourcedPeers []Rule
 	// Refusal stays across failed passes and reload restoration until the key is disarmed.
 	sourcedFilterHeld nftables.Hold
-	// sourcedFilterStood is the filter the last successful stand wrote, which
-	// an observation reads the chains against
+	// sourcedFilterStood is the filter the last successful stand wrote or
+	// found, or the one of an earlier run takeSourcedFilter took over, which an
+	// observation reads the chains against and a stopped pass puts back
 	sourcedFilterStood sourcedFilter
 	sourcedFilterApply func(string, []netip.Prefix, []netip.Prefix) error
 	sourcedFilterRead  func() SourcedFilter
@@ -103,12 +104,13 @@ type netlinkPlatform struct {
 // each optional half is reached only through a type assertion
 // a method renamed on one side would drop it without a word
 var (
-	_ auditor     = (*netlinkPlatform)(nil)
-	_ ruler       = (*netlinkPlatform)(nil)
-	_ lengthKeyer = (*netlinkPlatform)(nil)
-	_ hostScoper  = (*netlinkPlatform)(nil)
-	_ looker      = (*netlinkPlatform)(nil)
-	_ sourcer     = (*netlinkPlatform)(nil)
+	_ auditor             = (*netlinkPlatform)(nil)
+	_ ruler               = (*netlinkPlatform)(nil)
+	_ lengthKeyer         = (*netlinkPlatform)(nil)
+	_ hostScoper          = (*netlinkPlatform)(nil)
+	_ looker              = (*netlinkPlatform)(nil)
+	_ sourcer             = (*netlinkPlatform)(nil)
+	_ sourcedFilterMender = (*netlinkPlatform)(nil)
 )
 
 func (p *netlinkPlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
