@@ -6,15 +6,25 @@
 package netnstest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+)
+
+const (
+	// threadAnswer is how long a test waits for Do, which has nothing to wait for but the function
+	threadAnswer = 10 * time.Second
+	// lateCalls is enough calls that one answered at random shows
+	lateCalls = 1000
 )
 
 func TestMain(m *testing.M) {
@@ -115,6 +125,80 @@ func (r *refusal) Fatal(args ...any) {
 func (r *refusal) Fatalf(format string, args ...any) {
 	r.told = fmt.Sprintf(format, args...)
 	runtime.Goexit()
+}
+
+// failure is the test itself, but for a failure, which it keeps from the test, and Fatal ends the goroutine as a test's does
+type failure struct {
+	testing.TB
+	failed atomic.Bool
+}
+
+func (f *failure) Errorf(string, ...any) { f.failed.Store(true) }
+func (f *failure) Fatal(...any) {
+	f.failed.Store(true)
+	runtime.Goexit()
+}
+
+// answer returns the answer of Do for f, and fails the test where Do does not return
+func (n *Thread) answer(t *testing.T, f func() error) error {
+	t.Helper()
+	answered := make(chan error, 1)
+	go func() { answered <- n.Do(f) }()
+	select {
+	case err := <-answered:
+		return err
+	case <-time.After(threadAnswer):
+		t.Fatal("Do did not return")
+		return nil
+	}
+}
+
+// a function that ends the goroutine of its thread leaves nobody to answer Do, neither that call nor one after it
+func TestDoReturnsWhereAFunctionEndsItsThread(t *testing.T) {
+	for how, end := range map[string]func(testing.TB){
+		"Fatal":  func(tb testing.TB) { tb.Fatal("a failure on the thread") },
+		"Goexit": func(testing.TB) { runtime.Goexit() },
+	} {
+		for made, thread := range map[string]func(testing.TB) *Thread{
+			"StartThread": StartThread,
+			"JoinThread":  func(tb testing.TB) *Thread { return JoinThread(tb, StartThread(tb).Path) },
+		} {
+			t.Run(how+" on a thread of "+made, func(t *testing.T) {
+				EnterEmpty(t)
+				tb := &failure{TB: t}
+				n := thread(tb)
+				failed := errors.New("the function's own error")
+				if first, second := n.answer(t, func() error { return failed }), n.answer(t, func() error { return nil }); first != failed || second != nil || tb.failed.Load() {
+					t.Fatalf("functions that return were answered %v and %v, and the test failed: %v", first, second, tb.failed.Load())
+				}
+				if err := n.answer(t, func() error { end(tb); return nil }); err == nil || !tb.failed.Load() {
+					t.Errorf("the function that ended its thread was answered %v, and the test failed: %v, want an error and a failure", err, tb.failed.Load())
+				}
+				ran := false
+				if err := n.answer(t, func() error { ran = true; return nil }); err == nil || ran {
+					t.Errorf("a function for a thread that ended ran: %v, and was answered %v, want an error", ran, err)
+				}
+			})
+		}
+	}
+}
+
+// a goroutine that outlives its test and calls Do has to show, each time and not at random
+func TestDoPanicsOnceTheTestOfItsThreadIsOver(t *testing.T) {
+	EnterEmpty(t)
+	var n *Thread
+	t.Run("thread", func(t *testing.T) { n = StartThread(t) })
+	for call := range lateCalls {
+		if err, panicked := n.late(); !panicked {
+			t.Fatalf("call %d after the test of the thread was answered %v, want a panic", call, err)
+		}
+	}
+}
+
+// late calls Do and reports whether it panicked
+func (n *Thread) late() (err error, panicked bool) {
+	defer func() { panicked = recover() != nil }()
+	return n.Do(func() error { return nil }), false
 }
 
 // under root a process Main did not start outside the namespace its run started in refuses every way into a network
