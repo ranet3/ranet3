@@ -101,7 +101,7 @@ func RenderStatus(w io.Writer, s Status) {
 		fmt.Fprintln(w, note)
 	}
 	if waiting := s.Kernel.SwitchWaiting; waiting != "" {
-		fmt.Fprintln(w, "Kernel: this host's unbound traffic is refused for a reloaded cap.table that is not in force yet: "+reloadLineBreaks.Replace(waiting))
+		fmt.Fprintln(w, "Kernel: this host's unbound traffic is refused for a changed cap.table that is not in force yet: "+reloadLineBreaks.Replace(waiting))
 	}
 	if s.Reload != nil && (s.Reload.State != ReloadApplied || s.Reload.Error != "") {
 		fmt.Fprintln(w, "Reload: "+reloadNote(*s.Reload))
