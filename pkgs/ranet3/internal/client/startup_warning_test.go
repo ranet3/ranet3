@@ -12,6 +12,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -21,7 +22,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	t.Cleanup(func() { hostForwarding = forwarding })
 	hostForwarding = func() (*bool, *bool) { return nil, nil }
 
-	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit or fallback = "uplink" to allow direct egress without this warning)`
+	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`
 	opts := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
 			return slog.Attr{}
@@ -53,6 +54,12 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	noTable := prepareExitMatrixConfig(nil)
 	noTable.Cap.Table = nil
 	direct := []string{fmt.Sprintf("level=WARN msg=%q", warning)}
+	// no command changes the exit there, so the warning names none
+	const sourcedWarning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit, or set fallback = "uplink" to keep direct egress without this warning)`
+	sourced := prepareExitMatrixConfig(&exitchoice.File{Paths: paths})
+	table := *sourced.Cap.Table
+	table.Sourced = &kernel.Sourced{}
+	sourced.Cap.Table = &table
 	for _, test := range []struct {
 		name string
 		cfg  *config.Config
@@ -62,6 +69,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 		{"plain table", prepareExitMatrixConfig(nil), nil},
 		{"omitted fallback", prepareExitMatrixConfig(&exitchoice.File{}), direct},
 		{"explicit none", prepareExitMatrixConfig(&exitchoice.File{Paths: paths, Fallback: &none}), direct},
+		{"a sourced key", sourced, []string{fmt.Sprintf("level=WARN msg=%q", sourcedWarning)}},
 		{"explicit uplink", prepareExitMatrixConfig(&exitchoice.File{Fallback: &uplink}), nil},
 		{"active auto", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), nil},
 		{"active name", prepareExitMatrixConfig(&exitchoice.File{Paths: paths, Default: &east, Fallback: &none}), nil},
