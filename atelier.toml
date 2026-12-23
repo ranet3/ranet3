@@ -55,3 +55,8 @@ exclude = [
   "packages.*.*",                # the same derivation as legacyPackages.*.ranet3
   "legacyPackages.*.profile.**", # on demand, never in CI
 ]
+
+[settings]
+# /nix takes the space the runner has free. removing the runner's software for
+# more would take longer than all the rest of most linux jobs
+"*.*-linux.**" = { reclaim = "holster" }
