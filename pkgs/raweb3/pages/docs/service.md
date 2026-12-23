@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-22
+updated: 2026-12-23
 order: 40
 ---
 
@@ -388,8 +388,15 @@ missing as the wait for it begins, and `a file the start waited for exists` at
 info once that file is there. Where a stop ends the wait, the daemon closes what
 it has built and exits 0 if those closes succeed. A path the daemon cannot stat
 for a reason other than its absence, such as one under a regular file, ends the
-wait for that file with a warning that holds the error, and the start then fails
-on it.
+wait for that file with a warning that holds the error. The start then fails on
+a key, and on `auth.trust` unless a stored snapshot serves in its place.
+
+A start whose `trust.store` holds a snapshot does not wait for `auth.trust`.
+Where the file is absent or does not verify, the start serves that snapshot if
+[trust order](trust.md#order-and-refusals) lets it serve, warns that it cannot
+use the file, and reads the file at the next reload. Where a tool can install
+the file after the daemon's start, have it ask for a reload once the file is
+there.
 
 During the wait the daemon answers a `ranet3 reload` it gets over the control
 socket by reading the config file again. It reports the loader's refusal or
@@ -534,8 +541,9 @@ The module refuses 2 configurations at evaluation:
 nix-darwin loads its launchd jobs before a secrets tool has installed the key
 and the trust document. The daemon's own wait for them, as
 [restarts and the network](#restarts-and-the-network) gives it, holds the start
-until both exist, whether `settings` or a `configFile` set by hand names them,
-so the daemon does not exit and come back through `KeepAlive` in the meantime.
+until each file it waits for exists, whether `settings` or a `configFile` set by
+hand names them, so the daemon does not exit and come back through `KeepAlive`
+in the meantime.
 
 `openFirewall` lets the binary through the application firewall when the
 configuration is activated. Every build is a store path of its own, and

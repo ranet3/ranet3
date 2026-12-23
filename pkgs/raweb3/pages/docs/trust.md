@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-15
+updated: 2026-12-23
 order: 38
 ---
 
@@ -175,17 +175,28 @@ sign refuse an admin state whose path lies under the daemon's default state
 directory, by name or through a link, and sign refuses an admin state or a
 stored signer that group or other can access. Init refuses a name that already
 holds an admin state, except for an identical request, which delivers the
-recorded first snapshot again. If init stops before it records that snapshot,
-nothing was delivered and the admin state stays refused. Remove it and the
-backup's `journal` and `head`, then run init again.
+recorded first snapshot again. Before it creates an admin state, init refuses a
+backup that already holds a `journal` or a `head`, an output that exists and a
+document that enrolls an authority key. Such a refusal leaves nothing to remove.
 
-`--backup` names the second publisher copy, which must be a different directory
-from the first. Init and every signing write the journal and head to both copies
-before any output. Two copies on one disk guard against a torn or corrupt write
-in one copy, not against losing that disk. Keep the backup on another device to
-guard against that, as init's notice says. The admin state records the backup's
-path, and `trust sign --backup` names it for one call when the device is mounted
-elsewhere. An absent or empty backup stops issuance.
+An admin state can hold the only copy of its mesh's signer. Remove one only
+where no snapshot of the mesh was ever delivered, to its output directory, to a
+path given with `--out` or to a node. For a mesh that has one,
+[publisher state](#publisher-state) says how to restore a copy.
+
+If init stops later, before it records the first snapshot, nothing was delivered
+and the admin state stays refused. Remove it. Where the backup holds a `journal`
+and no `head`, and no other admin state uses that backup, remove that journal
+too. Then run init again. A backup with a `head` holds the copy of a mesh that
+was recorded, so leave both files and give the new mesh another backup.
+
+`--backup` names the second publisher copy, a directory that belongs to one mesh
+alone and differs from the first. Init and every signing write the journal and
+head to both copies before any output. Two copies on one disk guard against a
+torn or corrupt write in one copy, not against losing that disk. Keep the backup
+on another device to guard against that, as init's notice says. The admin state
+records the backup's path, and `trust sign --backup` names it for one call when
+the device is mounted elsewhere. An absent or empty backup stops issuance.
 
 The signer is the mesh's authority private key. A signer that init generated
 exists only in `authority.key`, so copy it once to offline storage, as init's
@@ -236,7 +247,34 @@ shorter exact-prefix copy is extended and synced. If the longer copy ends in a
 partial record, issuance stops with `publisher: incomplete issuance journal`,
 even when the other copy is complete. The partial record is not applied, but an
 interrupted append can lose a requested burn bound. Stop signing and restore the
-torn journal by copying the matching complete journal over it.
+torn journal by copying the matching complete journal over it. An append that
+fails while the command runs, as on a full disk, is cut back to the last whole
+record.
+
+A journal in the admin state that is empty or holds less than one record is not
+extended, and issuance stops with an error that ends in `holds no whole record`.
+Init leaves such a journal where it stops before its first record, and the
+backup can hold the copy of another mesh by then. A restore that stops leaves
+one too, so the files do not tell the two cases apart. Only where no snapshot of
+the mesh was ever delivered does [admin state](#admin-state) say what to remove.
+
+Otherwise keep the admin state and restore its `publisher` directory from the
+mesh's own backup. Before anything is copied, read the last delivered snapshot,
+the backup's `head` and the one in `publisher` with `trust show --mesh` and a
+key of `authority.pub`, and note each height. The backup's `head` has to verify
+and to have the mesh identifier of the delivered snapshot. If it does not, copy
+nothing from that backup. A `head` in `publisher` that does not verify, as a
+full disk can leave one, counts as none. Signing over it stops with
+`publisher: head does not verify`.
+
+- Where `publisher` holds no `head`, copy both files.
+- Where it holds one, copy the journal alone. If the next signing then stops
+  with `publisher: head does not match issuance evidence`, copy the backup's
+  `head` too.
+
+Where the backup's `head` was copied and its height is below the greatest one
+noted, sign with the snapshot it holds as the parent and a `--burn-through` of
+at least the greatest height.
 
 Restoring journal integrity does not authorize new issuance, even if the
 complete copy ends in a commit. Before any new issuance after restoration, carry
@@ -252,7 +290,8 @@ signing options. Set `<bound>` at least as high as both the journal's highest
 recorded height and the highest known uncertain height, including any bound
 supplied to an interrupted `--burn-through`. This rule also applies after
 restoring journal files. Recovery from a fork at height h starts at h+2 or
-higher.
+higher. A bound above 9007199254740989 is refused, since it leaves no height to
+issue.
 
 Missing journals, inconsistent evidence, or a head that cannot be recovered from
 matching signed bytes stop successor issuance. Restore the preserved journal and
@@ -510,10 +549,25 @@ the document as `nodes[<number>]`, counted from 0.
 A stored signer that is compromised (D24) or below `auth.floor` (D25) comes
 first in the [trust order](#order-and-refusals), and the event and the status
 then give that reason in place of the file's. At D24 the error of a refused
-reload still gives the file's, and a start that goes on with the held snapshot
-gives it nowhere. At D25 the error names the floor alone. A refusal that comes
-earlier still in that order, such as a configuration check that fails, hides the
-file's reason until it is repaired.
+reload still gives the file's, and so does the warning of a start that goes on
+with the held snapshot. At D25 the error names the floor alone. A refusal that
+comes earlier still in that order, such as a configuration check that fails,
+hides the file's reason until it is repaired.
+
+A file that verifies can be refused for what the node holds or how it is
+configured. These reasons are in the event and the status of a running daemon,
+and in the error of a refused start or reload:
+
+| Reason                         | What it says                                                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `file of another mesh`         | The file names another mesh than the stored snapshot (D12)                                                       |
+| `conflict`                     | The file has the stored height and another digest (D5, D23)                                                      |
+| `parent`                       | The file is one height above the stored snapshot and names another parent (D6, D23)                              |
+| `older`                        | The file is below the stored height (D4, D22). The rest of the load applies, so no error gives it                |
+| `stored signer compromised`    | The stored snapshot's signer is a compromised key (D24). The error adds `file of another mesh` where it holds    |
+| `stored signer below floor`    | The stored snapshot's signer is below `auth.floor` (D25). The error names the family and the floor               |
+| `signer below floor`           | The file's signer is below `auth.floor` (D26). The error names the file, the family and the floor                |
+| `config error`, `reload error` | The configuration, or a check of it against the snapshot, failed. The error gives the check, no trust event does |
 
 ## Order and refusals
 
@@ -546,17 +600,23 @@ valid reload applies, with a refusal diagnostic. An equal F keeps S, including
 its read time, and clears an earlier refusal. A conflicting digest at the same
 height, wrong previous digest or verified file of another mesh fails a reload
 whole. A foreign-mesh file also refuses a start while leaving S on disk. An
-absent or unverified F with a stored S can still allow a start on S with a
-warning, but fails a reload. A start refused by these rules has no running
-status or debug view.
+absent or unverified F with a stored S can still allow a start on S, but fails a
+reload. Such a start does not wait for F and serves S until a reload reads F. It
+logs
+`start serves the stored trust snapshot, since the trust file cannot be used` at
+warn, with the `path` of F, the [reason](#the-reason-of-a-refused-file) and the
+`height` and `digest` of S. A start refused by these rules has no running
+status, debug view or trust event, so its error alone gives the reason.
 
 For D5 (verified same-height conflict) or D6 (wrong-parent successor), the
 daemon attempts to keep both signed snapshots and their verifying keys in
 `trust.conflict` under its state directory. Other refusals, including D23, do
 not write conflict evidence. This is one bounded evidence pair in total, at most
-128 MiB plus 32 KiB and 16 bytes. A repeated refusal at the same offered height
-keeps the first pair. A refusal at a different height replaces it. The
-`trust.evidence` event reports the path and offered height, and
+128 MiB plus 384 KiB and 16 bytes. A repeated refusal at the same offered height
+keeps the first pair. A refusal at a different height replaces it. The error of
+the refused start or reload says whether the pair was written, was there
+already, is not known durable or could not be kept, with the path. For a reload,
+the `trust.evidence` event reports the path and offered height, and
 `trust.evidence_failed` adds the persistence error as `reason`. Neither event
 changes the refusal or membership. The file contains the full signed inventory
 and needs the same access restrictions as `trust.store`.

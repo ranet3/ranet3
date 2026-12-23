@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-23
 order: 35
 ---
 
@@ -121,9 +121,10 @@ nest the same names. A key not listed here is refused when the file loads.
 | `floor`     | name  | none     | Least snapshot signer family, `pq` or classical    |
 | `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3 |
 
-- At startup the daemon waits for every file `keys` names and for `trust` to
-  exist, as [restarts and the network](service.md#restarts-and-the-network)
-  describes. A reload never waits for either.
+- At startup the daemon waits for every file `keys` names to exist, and for
+  `trust` unless it has a stored snapshot, as
+  [restarts and the network](service.md#restarts-and-the-network) describes. A
+  reload never waits for either.
 
 At least 1 `auth.authority` key is required to start. The daemon verifies the
 signed file against eligible keys, selects it against its stored snapshot and
