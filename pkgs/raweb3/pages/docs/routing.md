@@ -246,11 +246,81 @@ not.
 | Origins of 1 prefix                    | 1024  |
 | Origins of 1 prefix from 1 neighbor    | 256   |
 
+## Direct sessions
+
+Two nodes on one link that reach each other through a third node can take their
+traffic over that link. A node opens such a direct session by itself, with no
+setting for it, once traffic asks for one. Without traffic it sends nothing for
+it, at startup, while idle or after a change of its network.
+
+A packet asks for a direct session where all of these hold:
+
+- It comes out of the tun, from this host or from a network behind it, and goes
+  to another node over a session. A packet this node forwards between two
+  sessions does not count.
+- It follows an ordinary route of the mesh. No steer entry and no exit path
+  takes it, and its route does not
+  [count as a default](#routes-that-count-as-a-default).
+- The [signed document](trust.md#host-addresses) gives its destination to the
+  other node alone, as a single address. An address inside a signed range or a
+  shared one does not count. The configuration's `overlay` has no part in this.
+- Each of the two nodes has a key that no other record of the document holds,
+  both of one algorithm that `cap.crypto.ike.sig` lists at this node.
+- This node holds no session with the other one.
+
+The node then opens an IKE SA to the other one between their overlay addresses,
+over the sessions that carry the traffic, so each node on the way forwards it
+without reading it. The two prove themselves to each other in it before either
+names an address. The node that asked then lists up to 4 of its addresses on
+links other hosts can share, those of its default route's interface first. The
+other one picks the first that is in one of its own networks, and answers with
+its own address there. An address counts only where the node's signed record has
+an endpoint of its family with the port of `link.port`, and none inside the
+overlay does. The node that asked dials the other one from the first address to
+the second, and the two prove themselves again. The other one answers this dial
+with `link.listen` off too, and sends 1 octet to the first node ahead of it,
+which opens a firewall that lets answers in.
+
+The session keeps to this interface and this pair of addresses. Traffic moves to
+it once the other node's host routes arrive over it, by the rules
+[below](#direct-neighbors), and the sessions with the third node stay as they
+are. A direct session ends when:
+
+- it carried no payload in either direction for 10 minutes, looked at once a
+  minute
+- it has no route to an address of the other node 20 seconds after it began
+- this host loses the address or the interface. A link that only went down takes
+  the session's routes out of use at once, and the session ends once its
+  liveness checks fail
+- a configured session with the other node begins
+- a new trust document, or a reload of the `cap.crypto` lists, no longer lets
+  the two prove themselves as they did. This starts no
+  [hold](#direct-neighbors), so the next session's routes are used at once
+- the node goes [down](control-socket.md#taking-a-node-off-the-mesh) or stops
+
+After an attempt that led to no session, or a session that ended by itself
+within 10 minutes or without payload, a node asks the same node again no sooner
+than 62 seconds later. Each further failure doubles the delay, up to 20 minutes,
+and an hour without one or a session of 10 minutes with payload clears it. The
+node that dialed on the link in the failed attempt waits 30 seconds more and
+asks 10 seconds after the next packet, so the other one gets its turn. A node
+that is refused, because the other one holds a configured session with it or is
+busy, waits 62 seconds. A change of this host's network asks each node its
+traffic went to in the last minute without regard to the delay after a failure,
+at most every 10 seconds and no sooner than 22 seconds after the last exchange
+with that node, which can still hold its place there.
+
+The command `ranet3 debug handoff` lists the sessions, the attempts and the
+delays, [the metrics](metrics.md#series) count them, and
+[the limits](design/limits.md#direct-sessions) bound them.
+
 ## Direct neighbors
 
-The Babel speaker applies these rules only to a session registered as a direct
-link. Configured sessions keep the ordinary routing rules. The daemon opens no
-direct sessions, manually or automatically.
+The Babel speaker applies these rules only to a
+[direct session](#direct-sessions). Configured sessions keep the ordinary
+routing rules. A packet for another node that comes over a direct session is
+[dropped](#transit) with no answer. One without a route is answered as on any
+session, and one that a segment of this node sends on goes on.
 
 A direct neighbor may announce an ordinary host route at metric 0 for an address
 that the current signed allocation gives to that peer alone. The most specific
@@ -304,16 +374,18 @@ and the speaker keeps measuring the link. Ordinary route expiry, feasibility and
 hysteresis still apply.
 
 A local link loss or address removal starts the same hold immediately at the end
-that saw it. Selection also waits for evidence after link-up, however long that
-takes. The evidence is an answer to an IKE request first sent successfully since
-link-up, or an IHU that echoes the timestamp of one of the last 16 Hellos queued
-since link-up and arrives within 3 minutes of that Hello. The echo shows that
-the neighbor read that Hello, and says nothing of a Hello whose packet the
-session refused. A stale echo counts only where a Hello queued since link-up
-carries the same 32-bit timestamp, which repeats every 72 minutes. Another local
-loss notice clears the echo history. Until evidence arrives, repeated notices
-and timeouts share the first hold. The far end uses its own timers. Traffic may
-return to transit with per-hop protection at any time.
+that saw it. A session that a trust document or the configuration forbids starts
+none, and leaves one that runs as it is. Selection also waits for evidence after
+link-up, however long that takes. The evidence is an answer to an IKE request
+first sent successfully since link-up, or an IHU that echoes the timestamp of
+one of the last 16 Hellos queued since link-up and arrives within 3 minutes of
+that Hello. The echo shows that the neighbor read that Hello, and says nothing
+of a Hello whose packet the session refused. A stale echo counts only where a
+Hello queued since link-up carries the same 32-bit timestamp, which repeats
+every 72 minutes. Another local loss notice clears the echo history. Until
+evidence arrives, repeated notices and timeouts share the first hold. The far
+end uses its own timers. Traffic may return to transit with per-hop protection
+at any time.
 
 A new session to the same peer on the same path takes over the hold, the wait
 for evidence and the length of the next hold. The speaker keeps them for a path
@@ -447,7 +519,9 @@ draws none but the first check's:
    prefix, or a network or address of this node's own.
 5. With `cap.transit` off, a packet for another node is answered
    administratively prohibited, unless an End.DT46 SID of this node delivering
-   to the mesh took it out of its outer header.
+   to the mesh took it out of its outer header. One that came over a
+   [direct session](#direct-sessions) is dropped with no answer, with
+   `cap.transit` on or off, but for the same End.DT46.
 6. A hop limit or TTL of 1 or less is answered Time Exceeded, before the size is
    looked at.
 7. An IPv4 header with options has them processed. A source route is dropped,
