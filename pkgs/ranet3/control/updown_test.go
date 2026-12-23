@@ -31,6 +31,7 @@ func downStatus() Status {
 		Counts:    Counts{Originated: 1},
 		Originate: []Originated{{Prefix: netip.MustParsePrefix("2001:db8:a::/48")}},
 		Down:      &Down{Since: wentDown, For: Duration(downFor)},
+		Exit:      ExitStatus{Traffic: ExitTrafficUplink},
 	}
 }
 

@@ -1,0 +1,62 @@
+{
+  "exit": {
+    "requested": {
+      "kind": "path",
+      "name": "west",
+      "sids": [
+        "2001:db8:b:106::2",
+        "2001:db8:b:306::3"
+      ]
+    },
+    "applied": {
+      "kind": "none"
+    },
+    "traffic": "refused",
+    "verified": false,
+    "by": "choice",
+    "at": "2026-12-14T23:32:00Z",
+    "default": "east",
+    "pending": {
+      "step": "routes",
+      "error": "netlink: operation not permitted"
+    },
+    "fallback": "none",
+    "switch": "passing",
+    "paths": 2,
+    "defaults": 1
+  },
+  "paths": [
+    {
+      "name": "east",
+      "sids": [
+        "2001:db8:b:206::3"
+      ]
+    },
+    {
+      "name": "west",
+      "sids": [
+        "2001:db8:b:106::2",
+        "2001:db8:b:306::3"
+      ]
+    }
+  ],
+  "change": 7,
+  "applied": 6,
+  "owed": true,
+  "mtu": 1320,
+  "mtu_waiting": {
+    "mtu": 1336
+  },
+  "report": {
+    "change": 7,
+    "stopped": false,
+    "judged": true,
+    "asked": true,
+    "switch": "passing",
+    "route_error": "netlink: operation not permitted",
+    "leads": {
+      "ipv4": "no overlay address",
+      "ipv6": "into the tun"
+    }
+  }
+}

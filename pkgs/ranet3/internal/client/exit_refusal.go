@@ -5,9 +5,7 @@ package client
 
 import (
 	"context"
-	"fmt"
 
-	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/srv6"
 )
@@ -100,6 +98,7 @@ func (c *Client) refuseAhead(run *reloadRun) {
 	run.handed, run.followed, run.carried = true, c.Mesh.Steering(), c.carries
 	c.settled, c.carries = false, run.tun.carries
 	c.led = c.led || run.table.selected.catches()
+	c.exitLeft = c.exitLeft || c.led
 	if run.tun.refuse {
 		c.Mesh.SetSteering(run.followed.WithRefusal())
 	}
@@ -123,6 +122,7 @@ func (c *Client) endRefusal(run *reloadRun, gone bool) {
 		return
 	}
 	run.handed = false
+	defer c.noteExit()
 	switch same := sameRequest(c.requested, run.table.selected); {
 	case gone && c.keepsTun(run):
 		c.carries = run.carried
@@ -148,6 +148,7 @@ func (c *Client) restamp(run *reloadRun) error {
 	if !run.handed {
 		return nil
 	}
+	defer c.noteExit()
 	change, err := c.issueExit()
 	if err == nil {
 		previous := c.requested
@@ -184,17 +185,36 @@ func (c *Client) outdate() {
 // table of run went in and that one could not be put back. The caller holds
 // reloadMu.
 func (c *Client) overtake(run *reloadRun, err error) {
-	c.overtaken = refusedReload(run, fmt.Errorf("%w, and the cap.table asked for before it is not in, which the next reload hands over again", err))
+	c.overtaken, c.costly = refusedReload(run, err), nil
+	// followExit sleeps where the tun has nothing to follow.
+	c.reread()
 }
 
-// lost names the reload that cost the request of read its table, nil where the
-// reconciler can still have it. A report that counts comes from a turn behind
-// the refusal, which had that table or never will.
-func (c *Client) lost(read exitRead) *control.ReloadStatus {
-	if read.changed == nil || read.report.Outdated || read.report.Change == read.change || read.report.Blocked == read.change {
-		return nil
+// handedAgain ends what overtaken is kept for. A status that names the table as
+// lost keeps the refusal alone. The caller holds reloadMu.
+func (c *Client) handedAgain() {
+	if c.costly != nil && c.lateReload.Load() == c.costly {
+		c.lateReload.Store(c.overtaken)
 	}
-	return c.overtaken
+	c.overtaken, c.costly = nil, nil
+}
+
+// noteLost has the status name the reload that cost the request of read its
+// table, and returns that as a cause, empty where the reconciler can still have
+// it. A report that counts comes from a turn behind the refusal, which had that
+// table or never will. The caller holds reloadMu.
+func (c *Client) noteLost(read exitRead) string {
+	by := c.overtaken
+	if by == nil || read.changed == nil || read.report.Outdated || read.report.Change == read.change || read.report.Blocked == read.change {
+		return ""
+	}
+	if c.costly == nil {
+		row := *by
+		row.Error += ", and the cap.table asked for before it is not in, which the next reload hands over again"
+		c.costly = &row
+	}
+	c.lateReload.Store(c.costly)
+	return tableLost + by.Path + " took the place of its cap.table, which the next reload hands over again"
 }
 
 // handsAgain has a reload hand the reconciler its table even where the file
@@ -227,6 +247,7 @@ func (c *Client) unsettle() {
 		}
 	}
 	c.owe()
+	c.noteExit()
 }
 
 // steer installs steering outside a reload, with the sessions' searches on it.

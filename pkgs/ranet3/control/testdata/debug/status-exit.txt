@@ -1,0 +1,207 @@
+== a kill switch no pass came to
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still sends its internet traffic by east, and its kill switch is not confirmed, was asked for east, the file's default
+Exit: waiting for the reconciler's next pass: device or resource busy
+== a kill switch that is gone
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still sends its internet traffic by west, and its kill switch is not confirmed, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: chain output does not read back as written
+== a kill switch that is gone and rules not read
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: still steers to east, and the last pass could not tell whether it carries, was asked for east, the file's default
+Exit: waiting for the kill switch: chain output does not read back as written
+== a kill switch that is gone behind a dead exit
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: still steers to east, which carries nothing, and its kill switch does not hold: 2001:db8:b:206::3, no route, was asked for east, the file's default
+Exit: waiting for the kill switch: chain output does not read back as written
+== auto
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: auto, the exit the mesh selects, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+== clear
+Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+== clear beside another fault
+Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: the reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300
+== default
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+== disabled
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: its reconciler is disabled, and the kernel holds no exit and no kill switch
+== disabled with a failed withdrawal
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: its reconciler is disabled and could not withdraw all of the exit: device or resource busy
+== down
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit until ranet3 up, since it is down, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+== down with a failed withdrawal
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its kill switch can still refuse its internet traffic, was asked for east, the file's default
+Exit: it is down and could not withdraw all of the exit: device or resource busy
+== down withdrawing
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for east, the file's default
+Exit: it is down and has yet to withdraw the exit and its kill switch
+== down without the block
+Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink, writes no cap.exit now
+== down without the block and with an exit left
+Exit        off, 0 in force, 1 pending, 0 paths, 0 defaults
+Exit: takes no exit, and its kill switch can still refuse its internet traffic, writes no cap.exit now
+Exit: it is down and could not withdraw all of the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy
+== held
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+== held beside the uplink
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+== held beside the uplink on a disabled node
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+Exit: its reconciler is disabled, and the kernel holds no exit and no kill switch
+== held list
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, holds the segments 2001:db8:b:406::4, chosen with ranet3 exit use --sids at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer valid
+== held on a node that is down
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink until ranet3 up has it refused again, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+Exit: it is down, and the kernel holds no exit and no kill switch
+== held unread
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, holds a choice it cannot read: unreadable choice
+== left over
+Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
+Exit: the choice is not removed, and the next reload or start without cap.exit tries again: remove /var/lib/ranet3/exit: read-only file system
+== list
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: the segments 2001:db8:b:406::4, chosen with ranet3 exit use --sids at 2026-12-14 23:32:00 UTC, over the file's default east
+== off
+Exit        off, 0 in force, 0 pending, 0 paths, 1 defaults
+== one family
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: the exit does not carry IPv4, which is refused: the tun holds no IPv4 overlay address
+== one family beside the uplink
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: the exit does not carry IPv4, which leaves by this node's own uplink: the tun holds no IPv4 overlay address
+== one family while the other waits
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: the exit does not carry IPv6, which can go nowhere: no IPv6 default route into the tun is installed
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== path
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+== path beside another fault
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: the reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300 kernel: lookup of 2001:db8:: is taken by table 300
+== path the default names
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+== pending
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the reconciler's next pass
+== pending auto on the kill switch
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for auto, the exit the mesh selects, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: chain output does not read back as written
+== pending before any pass
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the reconciler's next pass
+== pending clear
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still takes west, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending clear behind a dead exit
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: still takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending clear on the kill switch
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its kill switch can still refuse its internet traffic, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: device or resource busy
+== pending clear on the rules
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and part of its internet traffic can go nowhere, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the rules: device or resource busy
+== pending default
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for east, the file's default
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending from direct egress
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic leaves by its own uplink, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the reconciler's next pass
+== pending from direct egress beside another route
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and part of its internet traffic can go nowhere, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending hold
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still takes west, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending on a dead exit
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route, was asked for east, the file's default
+Exit: waiting for the routes: device or resource busy
+== pending on a reload
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for east, the file's default
+Exit: waiting for the reload
+== pending on an error
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the routes: netlink: operation not permitted
+== pending on rules not read
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes east, and the last pass could not tell whether it carries, was asked for east, the file's default
+Exit: waiting for the rules: device or resource busy
+== pending on the kill switch
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its internet traffic is refused, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: chain output does not read back as written
+== pending on the kill switch ahead of the routes
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and its kill switch does not hold, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: chain output does not read back as written
+== pending on the rule to the tun
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes east, which carries nothing, and its internet traffic is refused: no rule leads the host's traffic to its default route, was asked for east, the file's default
+Exit: waiting for the rules: device or resource busy
+== pending without a default
+Exit        not ready, 1 in force, 1 pending, 2 paths, 1 defaults
+Exit: still takes west, has none to take, since cap.exit writes no default and no exit is chosen
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending without the block
+Exit        off, 1 in force, 1 pending, 0 paths, 0 defaults
+Exit: still takes the segments 2001:db8:b:406::4, writes no cap.exit now
+Exit: waiting for the routes: another route holds the key 0.0.0.0/1
+== pending without the block on the kill switch
+Exit        off, 0 in force, 1 pending, 0 paths, 0 defaults
+Exit: takes no exit, and its kill switch can still refuse its internet traffic, writes no cap.exit now
+Exit: waiting for the kill switch: device or resource busy
+== uncarried
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route, was asked for east, the file's default
+== uncarried beside the uplink
+Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: takes east, which carries nothing, and its internet traffic leaves by its own uplink: 2001:db8:b:206::3, no route, was asked for east, the file's default
+== unchosen
+Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+Exit: no exit is chosen, so host traffic leaves by the uplink and fallback holds nothing
+== unchosen beside the uplink
+Exit        ready, 0 in force, 0 pending, 2 paths, 1 defaults
+== unsynced
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: the choice is saved, durability unknown, so a crash can undo it: sync /var/lib/ranet3: input/output error
+== unsynced removal
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: the choice is removed, durability unknown, so a crash can bring it back: sync /var/lib/ranet3: input/output error
+== uplink
+Exit        ready, 1 in force, 0 pending, 2 paths, 1 defaults
+Exit: west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
