@@ -115,6 +115,13 @@ func (h *fakeHandle) HoldsOwnedRoute() bool {
 	return h.heard && !h.closed && !h.speaker.routeless && len(addressesOf(h.speaker.owners, h.remote)) > 0
 }
 
+func (h *fakeHandle) DirectStat() (stat babel.DirectStat) {
+	if h.HoldsOwnedRoute() {
+		stat.Hosts = 1
+	}
+	return stat
+}
+
 func (h *fakeHandle) MarkLinkUp() {
 	h.speaker.mu.Lock()
 	defer h.speaker.mu.Unlock()

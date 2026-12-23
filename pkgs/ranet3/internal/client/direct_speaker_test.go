@@ -451,6 +451,7 @@ func TestDirectSessionsComeAndGoWithTheSpeaker(t *testing.T) {
 				under.Go(func() {
 					n.Client.speaker.Stats()
 					n.Client.speaker.RouteDump()
+					n.DebugHandoff()
 				})
 			}
 			under.Wait()
