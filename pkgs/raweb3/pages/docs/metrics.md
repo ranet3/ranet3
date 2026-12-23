@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-12-22
+updated: 2026-12-23
 order: 90
 ---
 
@@ -26,34 +26,33 @@ It also reports 3 subsystems that run inside the daemon. The route reconciler is
 reported as routes installed and skipped, when its last pass finished, whether
 that pass failed, the overlay prefixes another program takes, on Linux the
 endpoints its rule takes too and, where
-[the kill switch](routing.md#choosing-the-exit) is asked for, whether the
-[kill switch](routing.md#the-kill-switch-on-linux), or on macOS
-[its rejects](routing.md#the-kill-switch-on-macos), held, on Linux with the
-packets it dropped. Segment routing is reported as what this node did for peers
-(forwarded, delivered, dropped, answered, refused, the packets an `End.DT46`
-took out of an unused ECN combination, and for an egress segment egressed and
-not ready) and what it did with its own traffic (steered, and dropped with a
-reason). `cap.egress` is reported as rules installed, connections translated and
-connections a class of `none` left untranslated, packets refused past their
-source's share and packets dropped with no tracked flow in each family, the
-host's connection table against its maximum, other translation found at the same
-hook, when the last pass or [stop](exit-nodes.md#watching-it) stored the exit's
-record and whether that one failed, whether each family is
-[ready](exit-nodes.md#readiness), and the 2 prefix counts whose difference says
-this node is withholding an advertisement it cannot stand behind. On Linux a
-pass reads the refused and dropped counts from each family's limit and untracked
-rules, which sit at [the forward hook](exit-nodes.md#the-nftables-chains), in
-`forward` and `forward6`, so they lag by up to 1 pass, and a rewrite of the
-chains starts them from 0, which a scrape reads as a counter reset. A pass that
-cannot read them back keeps those of the record before it, unless it rewrote the
-chains, whose counts start from 0 whether or not it read them back. A stop reads
-no limit, since the stopped rules hold none. Once `ranet3 down` has taken the
-node off the mesh, or a shutdown has left the stopped rules, and they read back
-as written, the refused counts read 0 and the dropped counts are those of the
-rules into the mesh the exit keeps under `return`, as the last stop's read found
-them. A stop under way or one that failed keeps the counts of the record before
-it, as [watching it](exit-nodes.md#watching-it) gives. The userspace exit on
-macOS installs no rules, so it writes only some of the egress series, which that
+[the kill switch](routing.md#the-kill-switchs-state) is asked for, whether it
+held, on Linux with the packets it dropped. Segment routing is reported as what
+this node did for peers (forwarded, delivered, dropped, answered, refused, the
+packets an `End.DT46` took out of an unused ECN combination, and for an egress
+segment egressed and not ready) and what it did with its own traffic (steered,
+and dropped with a reason). `cap.egress` is reported as rules installed,
+connections translated and connections a class of `none` left untranslated,
+packets refused past their source's share and packets dropped with no tracked
+flow in each family, the host's connection table against its maximum, other
+translation found at the same hook, when the last pass or
+[stop](exit-nodes.md#watching-it) stored the exit's record and whether that one
+failed, whether each family is [ready](exit-nodes.md#readiness), and the 2
+prefix counts whose difference says this node is withholding an advertisement it
+cannot stand behind. On Linux a pass reads the refused and dropped counts from
+each family's limit and untracked rules, which sit at
+[the forward hook](exit-nodes.md#the-nftables-chains), in `forward` and
+`forward6`, so they lag by up to 1 pass, and a rewrite of the chains starts them
+from 0, which a scrape reads as a counter reset. A pass that cannot read them
+back keeps those of the record before it, unless it rewrote the chains, whose
+counts start from 0 whether or not it read them back. A stop reads no limit,
+since the stopped rules hold none. Once `ranet3 down` has taken the node off the
+mesh, or a shutdown has left the stopped rules, and they read back as written,
+the refused counts read 0 and the dropped counts are those of the rules into the
+mesh the exit keeps under `return`, as the last stop's read found them. A stop
+under way or one that failed keeps the counts of the record before it, as
+[watching it](exit-nodes.md#watching-it) gives. The userspace exit on macOS
+installs no rules, so it writes only some of the egress series, which that
 section names. Its refused counts are the packets it refused past their source's
 share, read at each scrape. The flows it holds and its buffers are in
 `ranet3 status`, as that section describes, and its limits and what it refused
@@ -231,7 +230,7 @@ refuses.
 | `dropped`    | `unowned_source`    | reads off the tun from a source this node does not own toward an entry that counts as a default, or in [mode 3](routing.md#mode-3-on-linux) toward a destination outside the overlay that no entry covers, and on every platform but Linux, where no entry chain runs, toward any destination. A read [the rule on addresses no router forwards](routing.md#transit) drops or answers skips the check                                                                                                                                                                                                                                                                      |
 | `dropped`    | `nested`            | reads off the tun whose inner packet, opened one level deep, carries another IP packet inside                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `dropped`    | `looped`            | reads off the tun the table answers as this node's own whose destination the tun does not hold, which the mesh could only hand back to the host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `dropped`    | `exit_declined`     | reads off the tun outside the overlay that only a default would carry, on a node whose `cap.exit` [chooses no exit](routing.md#choosing-the-exit) or holds a choice, answered as prohibited                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `dropped`    | `exit_declined`     | reads off the tun outside the overlay that only a default would carry, answered as prohibited: on a node whose `cap.exit` [chooses no exit](routing.md#choosing-the-exit) or holds a choice, and on any node with `cap.table` while [a start, a stop or a change of exit](routing.md#how-a-change-goes-in) is not in yet                                                                                                                                                                                                                                                                                                                                                   |
 | `answered`   |                     | ICMP errors sent about dropped packets and reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `unanswered` |                     | ICMP errors this node does not send for want of an address it may send them from: none of their family                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unsent`     |                     | answers due about dropped packets where no way back carries the answer: to a source only an entry of this node counting as a default reaches, back through a peer no route takes or whose session's budget has no room, or beyond the scope of a link-local source of no session                                                                                                                                                                                                                                                                                                                                                                                           |

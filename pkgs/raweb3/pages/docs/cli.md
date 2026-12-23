@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-23
 order: 75
 ---
 
@@ -85,18 +85,18 @@ exits 1. The page of each writer gives what a refusal leaves of it:
 
 ## Reading state
 
-| Command           | Help                                      | Flags                           |
-| ----------------- | ----------------------------------------- | ------------------------------- |
-| `status`          | Show state of this node                   | `--control`, `--json`, `--long` |
-| `neighbors`       | Show Babel neighbors and link costs       | `--control`, `--json`           |
-| `routes`          | Show the Babel route table                | `--control`, `--json`           |
-| `sessions`        | Show IKE sessions                         | `--control`, `--json`           |
-| `peers`           | Show peers and their connection state     | `--control`, `--json`           |
-| `whois <address>` | Show the prefix and peer that reach an IP | `--control`, `--json`           |
-| `ip`              | Show mesh IP addresses                    | `--control`, `--json`           |
-| `exit list`       | List exit nodes and the one in use        | `--control`, `--json`           |
-| `metrics`         | Print metrics in Prometheus format        | `--control`                     |
-| `version`         | `Print ranet3 version`                    | `--daemon`, `--control`         |
+| Command           | Help                                          | Flags                           |
+| ----------------- | --------------------------------------------- | ------------------------------- |
+| `status`          | Show state of this node                       | `--control`, `--json`, `--long` |
+| `neighbors`       | Show Babel neighbors and link costs           | `--control`, `--json`           |
+| `routes`          | Show the Babel route table                    | `--control`, `--json`           |
+| `sessions`        | Show IKE sessions                             | `--control`, `--json`           |
+| `peers`           | Show peers and their connection state         | `--control`, `--json`           |
+| `whois <address>` | Show the prefix and peer that reach an IP     | `--control`, `--json`           |
+| `ip`              | Show mesh IP addresses                        | `--control`, `--json`           |
+| `exit list`       | List the exit in use and those to choose from | `--control`, `--json`           |
+| `metrics`         | Print metrics in Prometheus format            | `--control`                     |
+| `version`         | `Print ranet3 version`                        | `--daemon`, `--control`         |
 
 `--control` names the socket to read, `/var/run/ranet3/control.sock` by default.
 `--json` prints JSON instead of the table. `status --long` keeps the same
@@ -105,8 +105,13 @@ skipped details, Darwin cover and holds, taken lookups, exit and fallback, the
 exit path's steered and unrouted counts and the
 [sourced answer](routing.md#sourced-routing-on-linux). The short `Kernel` row
 prints `off`, `ready` or `not ready` and four fixed counts, including zero. The
-`Kernel:` note below the table identifies an abnormal state. JSON keeps the
-fields under `kernel`.
+`Kernel:` note below the table identifies an abnormal state. The `Exit` row
+prints `off`, `ready` or `not ready` and four fixed counts, and the `Exit:`
+notes say why the exit is not ready, what the choice overrides, or what else the
+last pass failed at beside an exit that is `ready`. JSON keeps the fields under
+`kernel` and `exit`. The `TUN:` note names the larger MTU the tun has yet to
+take, which waits for the reconciler to apply the exit or for the device that
+refused it. JSON has it under `mtu_waiting`.
 
 - `status` names on its `Role` line the `initiator`, `responder`, `full_mesh`
   and `no_transit` of
@@ -195,7 +200,9 @@ fields under `kernel`.
 - `ip` prints the `mesh_addresses` of
   [the status answer](control-socket.md#requests-and-answers), 1 address per
   line.
-- `exit` on its own prints its help.
+- `exit list` shows which exit this node takes, as
+  [questions](control-socket.md#questions) gives. `exit` on its own prints its
+  help.
 - `version` prints the version of the binary. With `--daemon` it prints the
   version of the running node.
 
@@ -287,15 +294,21 @@ takes.
 
 ## Acting on the node
 
-| Command                                     | Help                                 | Flags                          |
-| ------------------------------------------- | ------------------------------------ | ------------------------------ |
-| `disable <reconciler\|steering\|responder>` | Disable a subsystem                  | `--control`, `--json`          |
-| `enable <reconciler\|steering\|responder>`  | Enable a subsystem                   | `--control`, `--json`          |
-| `redial [peer]`                             | Reconnect to a peer now              | `--all`, `--control`, `--json` |
-| `rekey [peer]`                              | Rekey sessions now                   | `--all`, `--control`, `--json` |
-| `reload`                                    | Reload the config and trust document | `--control`, `--json`          |
-| `down`                                      | Take this node off the mesh          | `--control`, `--json`          |
-| `up`                                        | Put this node back on the mesh       | `--control`, `--json`          |
+| Command                                     | Help                                                | Flags                           |
+| ------------------------------------------- | --------------------------------------------------- | ------------------------------- |
+| `disable <reconciler\|steering\|responder>` | Disable a subsystem                                 | `--control`, `--json`           |
+| `enable <reconciler\|steering\|responder>`  | Enable a subsystem                                  | `--control`, `--json`           |
+| `redial [peer]`                             | Reconnect to a peer now                             | `--all`, `--control`, `--json`  |
+| `rekey [peer]`                              | Rekey sessions now                                  | `--all`, `--control`, `--json`  |
+| `reload`                                    | Reload the config and trust document                | `--control`, `--json`           |
+| `exit use <path>\|auto\|default`            | Send this host's internet traffic through an exit   | `--sids`, `--control`, `--json` |
+| `exit clear`                                | Send this host's internet traffic by its own uplink | `--control`, `--json`           |
+| `down`                                      | Take this node off the mesh                         | `--control`, `--json`           |
+| `up`                                        | Put this node back on the mesh                      | `--control`, `--json`           |
+
+`exit use` takes the name of a path in `cap.exit.paths`, `auto` or `default`, or
+in place of a name `--sids` with 1 to 16 SIDs separated by commas. It refuses
+both together and neither, and `default` where the file writes none.
 
 `redial`, `rekey`, `debug probe` and `debug nat` take 1 peer, or `--all` and no
 peer. The command refuses a peer given together with `--all`, and a call with
@@ -305,7 +318,9 @@ neither, before it asks the daemon.
 [Acting on a running node](control-socket.md#acting-on-a-running-node) describes
 each verb.
 [Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh)
-describes `down` and `up`, and [reloading](reloading.md) describes `reload`.
+describes `down` and `up`, [reloading](reloading.md) describes `reload`, and
+[changing the exit](control-socket.md#changing-the-exit) describes `exit use`
+and `exit clear`.
 
 ## Debug
 
@@ -330,6 +345,7 @@ any revision. Every command under `debug` takes `--control` and `--json`.
 | `debug rules`                          | Show the host's policy rules, the antispoof filter and the kill switch | none                                                                                                                  |
 | `debug route <src> <dst>`              | Show where a packet goes                                               | `--iif`, `--peer`                                                                                                     |
 | `debug egress`                         | Show the exit's state and readiness                                    | none                                                                                                                  |
+| `debug exit`                           | Show how far the chosen exit is                                        | none                                                                                                                  |
 | `debug segments`                       | Show local segments and steering                                       | none                                                                                                                  |
 | `debug runtime`                        | Show daemon runtime state                                              | none                                                                                                                  |
 | `debug trust`                          | Show the held verified trust snapshot and last refusal                 | none                                                                                                                  |
@@ -409,14 +425,15 @@ decides for that signal. The daemon handles the signals of
 fails because a standard-output or standard-error pipe has no reader ends the
 command by SIGPIPE, without an error message for that write.
 
-| Command        | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| every command  | 0 on success, or 1 on an error unless listed otherwise below, using standard error for error messages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `daemon`       | 0 after a clean shutdown, a stop during the start among them. 1 when it refuses to start, a `--pprof` or `--metrics` address it cannot bind among the refusals, when a second signal cuts the shutdown short, when serving pprof, metrics or the control socket or the mesh failed while it ran, when its tun went away under it, when the route reconciler or the antispoof filter could not withdraw what it installed, or when the egress translator could not end as [down and up](exit-nodes.md#reloads-down-and-up) gives, its chains not withdrawn, no write of the stopped rules it leaves in their place seen taken, or those rules not read back as written. A shutdown that leaves those rules as written is clean and warns. A failed pass of any of them does not change the status. |
-| `debug socket` | 1 when the answer's status is not 2xx.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `debug wait`   | 0 when the event came and was written. 1 when none came within `--timeout` or its output could not be written. 2 when it could not watch for the event or lost it, or refused an argument or flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `rekey`        | 1 when a session did not rekey or the answer could not be written. When the answer is written, it lists each session that did not rekey with the reason.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `reload`       | 1 when the answer says the reload is still pending, which the daemon can still apply or refuse, as [a pending reload](reloading.md#a-pending-reload) gives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Command                  | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| every command            | 0 on success, or 1 on an error unless listed otherwise below, using standard error for error messages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `daemon`                 | 0 after a clean shutdown, a stop during the start among them. 1 when it refuses to start, a `--pprof` or `--metrics` address it cannot bind among the refusals, when a second signal cuts the shutdown short, when serving pprof, metrics or the control socket or the mesh failed while it ran, when its tun went away under it, when the route reconciler or the antispoof filter could not withdraw what it installed, or when the egress translator could not end as [down and up](exit-nodes.md#reloads-down-and-up) gives, its chains not withdrawn, no write of the stopped rules it leaves in their place seen taken, or those rules not read back as written. A shutdown that leaves those rules as written is clean and warns. A failed pass of any of them does not change the status. |
+| `debug socket`           | 1 when the answer's status is not 2xx.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `debug wait`             | 0 when the event came and was written. 1 when none came within `--timeout` or its output could not be written. 2 when it could not watch for the event or lost it, or refused an argument or flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `rekey`                  | 1 when a session did not rekey or the answer could not be written. When the answer is written, it lists each session that did not rekey with the reason.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `reload`                 | 1 when the answer says the reload is still pending, which the daemon can still apply or refuse, as [a pending reload](reloading.md#a-pending-reload) gives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `exit use`, `exit clear` | 0 when the exit is in force, or saved on a node that is down or whose reconciler is disabled. 1 when the change was refused, was still pending when the command's wait ended, was replaced during it, or was saved or removed without the daemon knowing that it survives a crash.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 A failure to close the transport hub, network watcher or underlay during
 shutdown is logged and gives `daemon` status 1. A failure to close the mesh's
@@ -450,6 +467,8 @@ socket:
 - the peer of `redial`, `rekey`, `debug probe` and `debug nat`, and `--peer` of
   `debug route` and `debug trace`, from the peers the daemon dials and the nodes
   it holds a session with
+- the exit of `exit use`, from the paths of `cap.exit.paths`, with `auto`, and
+  with `default` where the file writes one
 - the peer of `debug pmtu` and `debug sender`, from the nodes of its sessions
 - the kind of `debug wait`, and `--kind` of `debug events`, from the kinds of
   the recorded events

@@ -299,9 +299,9 @@ sends the inner packet wherever that node's table does.
 
 `ranet3 disable steering` stops the steer entries, so a packet one would take
 goes by the route table, as on a node with no steer entry. It leaves the chosen
-exit path, which a reload to another `default` changes. The entries come back
-with `ranet3 enable steering`. Both are refused on a node that configures no
-steer entry, whichever exit is chosen.
+exit path, which [its own commands](control-socket.md#changing-the-exit) change.
+The entries come back with `ranet3 enable steering`. Both are refused on a node
+that configures no steer entry, whichever exit is chosen.
 
 Every steered packet carries its segment list inside the tunnel. The tun runs at
 `link.mtu` less the header of the longest list, as
