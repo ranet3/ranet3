@@ -21,8 +21,9 @@ import (
 
 const (
 	guardTable     = "ranet3guard"
-	guardOwnerFlag = 0x2    // NFT_TABLE_F_OWNER
-	guardSrcNAT    = 1 << 4 // IPS_SRC_NAT
+	guardProbe     = "ranet3guardprobe" // ownerProbe's, which no commit holds
+	guardOwnerFlag = 0x2                // NFT_TABLE_F_OWNER
+	guardSrcNAT    = 1 << 4             // IPS_SRC_NAT
 )
 
 var guardChains = []nftables.Chain{
@@ -30,13 +31,21 @@ var guardChains = []nftables.Chain{
 	{Table: guardTable, Name: "guard", Type: "filter", Hook: unix.NF_INET_POST_ROUTING, Priority: natPriority + 2},
 }
 
+// sourceGuard keeps the guard's table through conn alone. nf_tables may refuse
+// every other socket the elements of a set in a table with an owner
+// (nf_tables_getsetelem), so Read reads them there too.
 type sourceGuard struct {
 	conn     *nftables.Conn
 	batch    func([]nftables.Request) error
-	read     func(*nftables.Conn, []Rule) (string, error)
+	read     func([]Rule) (string, error)
 	families []uint8
-	owner    bool
-	started  bool
+	// owner is whether the table is written with the owner flag, and learned
+	// whether learnOwner has the kernel's answer to it
+	owner, learned bool
+	started        bool
+	// handle is that of the last table without an owner that the kernel echoed
+	// as made or changed here, and 0 where it echoed none
+	handle uint64
 }
 
 func newSourceGuard(families []uint8) (*sourceGuard, error) {
@@ -49,19 +58,17 @@ func newSourceGuard(families []uint8) (*sourceGuard, error) {
 	return guard, nil
 }
 
+// Close closes the socket, which takes a table with an owner along. One without
+// is deleted by its handle, so a table made under the name since, by another
+// exit, stays.
 func (g *sourceGuard) Close() error {
 	var err error
-	if !g.owner {
-		var tables map[uint8]uint32
-		tables, err = nftables.Tables(g.conn, guardTable)
-		if err == nil {
-			if _, present := tables[unix.NFPROTO_INET]; present {
-				err = g.guardTableHeld(tables)
-				if err == nil {
-					err = g.conn.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, guardTable)})
-				}
-			}
+	if g.handle != 0 {
+		err = g.conn.Batch([]nftables.Request{nftables.DeleteTableHandle(unix.NFPROTO_INET, g.handle)})
+		if errors.Is(err, unix.ENOENT) {
+			err = nil
 		}
+		g.handle = 0
 	}
 	return errors.Join(err, g.conn.Close())
 }
@@ -80,7 +87,94 @@ func (g *sourceGuard) guardTableHeld(tables map[uint8]uint32) error {
 	return nil
 }
 
+// errOwnerUnlearned marks learnOwner's failure where the probe's answer reads
+// neither way. No write follows it, whatever that answer carries.
+var errOwnerUnlearned = errors.New("egress: learn whether the kernel takes a table's owner flag")
+
+// learnOwner learns, once, whether the kernel takes the owner flag, and where
+// it does not, has the guard written without it and says so at warn. It asks by
+// ownerProbe's transaction rather than by the guard's write, whose answers
+// overflow the socket's receive buffer where it is large, which reads as
+// ENOBUFS ahead of a refusal. An answer that reads neither way fails the Apply,
+// and the next asks again.
+func (g *sourceGuard) learnOwner() error {
+	if g.learned {
+		return nil
+	}
+	answer := g.batch(ownerProbe())
+	takes, err := ownerTaken(answer)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errOwnerUnlearned, err)
+	}
+	if !takes {
+		g.owner = false
+		slog.Warn("egress source guard has no owner flag, so a ruleset flush can remove its protection", "err", answer)
+	}
+	g.learned = true
+	return nil
+}
+
+// ownerProbe is a transaction the kernel refuses whatever it makes of the owner
+// flag, so no commit holds its table: the table made with the flag, and made
+// again, each under NLM_F_EXCL, so one another writer holds under that name is
+// never taken for the probe's.
+func ownerProbe() []nftables.Request {
+	table := tableWithFlags(guardProbe, guardOwnerFlag)
+	table.Flags |= unix.NLM_F_EXCL
+	return []nftables.Request{table, table}
+}
+
+// ownerTaken reads the answer to ownerProbe: the kernel takes the flag where the
+// first request it refused is the second, with EEXIST, and has no such flag
+// where that is the first, with EOPNOTSUPP or EINVAL. Any other answer is an
+// error, as it says neither.
+func ownerTaken(answer error) (bool, error) {
+	refused, ok := errors.AsType[*nftables.Refused](answer)
+	switch {
+	case ok && refused.Request == 1 && refused.Err == unix.EEXIST:
+		return true, nil
+	case ok && refused.Request == 0 && (refused.Err == unix.EOPNOTSUPP || refused.Err == unix.EINVAL):
+		return false, nil
+	case answer == nil:
+		return false, errors.New("the kernel took a transaction that makes one table twice")
+	}
+	return false, answer
+}
+
+// ownTable asks the kernel for the table that stands as this socket's own, by a
+// write of its flag, which changes nothing there and is refused to any other
+// socket
+func (g *sourceGuard) ownTable() error {
+	if err := g.conn.Batch([]nftables.Request{guardTableRequest(true)}); err != nil {
+		return fmt.Errorf("egress: source guard table belongs to another socket: %w", err)
+	}
+	return nil
+}
+
+// landed is whether the host holds the write of rules whose answer was lost. A
+// table with an owner is asked for ahead of its read, since the one another exit
+// of the same configuration made meanwhile reads back as written too.
+func (g *sourceGuard) landed(rules []Rule) (bool, error) {
+	if g.owner {
+		tables, err := nftables.Tables(g.conn, guardTable)
+		if err != nil {
+			return false, err
+		}
+		if _, present := tables[unix.NFPROTO_INET]; !present {
+			return false, nil
+		}
+		if err := g.ownTable(); err != nil {
+			return false, err
+		}
+	}
+	fault, err := g.read(rules)
+	return err == nil && fault == "", err
+}
+
 func (g *sourceGuard) Apply(rules []Rule) error {
+	if err := g.learnOwner(); err != nil {
+		return err
+	}
 	stale := false
 	if !g.started {
 		tables, err := nftables.Tables(g.conn, guardTable)
@@ -92,10 +186,10 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 				if flags != guardOwnerFlag {
 					return fmt.Errorf("egress: source guard table carries unexpected flags")
 				}
-				if err := g.conn.Batch([]nftables.Request{guardTableRequest(true)}); err != nil {
-					return fmt.Errorf("egress: source guard table belongs to another socket: %w", err)
+				if err := g.ownTable(); err != nil {
+					return err
 				}
-				fault, err := g.read(g.conn, rules)
+				fault, err := g.read(rules)
 				if err != nil {
 					return err
 				}
@@ -113,32 +207,22 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 	if err != nil {
 		return err
 	}
+	if !g.owner {
+		requests[0].Echo = func(table netlink.Message) { g.handle = nftables.TableHandle(table) }
+	}
 	if stale {
 		requests = append([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, guardTable)}, requests...)
 	}
-	err = g.batch(requests)
-	var refused *nftables.Refused
-	flagRequest := 0
-	if stale {
-		flagRequest++
-	}
-	if g.owner && !g.started && errors.As(err, &refused) && refused.Request == flagRequest && (errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL)) {
-		g.owner = false
-		slog.Warn("egress source guard has no owner flag, so a ruleset flush can remove its protection")
-		requests, err = guardBatch(g.families, rules, false)
-		if err != nil {
-			return err
-		}
-		if stale {
-			requests = append([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, guardTable)}, requests...)
-		}
-		err = g.batch(requests)
-	}
-	if err != nil {
-		if !errors.As(err, &refused) {
-			if fault, readErr := g.read(g.conn, rules); readErr == nil && fault == "" {
+	if err := g.batch(requests); err != nil {
+		if _, refused := errors.AsType[*nftables.Refused](err); !refused {
+			landed, readErr := g.landed(rules)
+			if landed {
 				g.started = true
 				return nil
+			}
+			if readErr != nil {
+				// as text alone, so that a refusal in it is not read as one of the write (natTables.refused)
+				return fmt.Errorf("egress: write source guard: %w, then %v", err, readErr)
 			}
 		}
 		return fmt.Errorf("egress: write source guard: %w", err)
@@ -147,8 +231,8 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 	return nil
 }
 
-func (g *sourceGuard) Read(conn *nftables.Conn, rules []Rule) (string, error) {
-	tables, err := nftables.Tables(conn, guardTable)
+func (g *sourceGuard) Read(rules []Rule) (string, error) {
+	tables, err := nftables.Tables(g.conn, guardTable)
 	if err != nil {
 		return "", err
 	}
@@ -160,11 +244,12 @@ func (g *sourceGuard) Read(conn *nftables.Conn, rules []Rule) (string, error) {
 	if g.owner {
 		want = guardOwnerFlag
 	}
-	if flags != want {
+	// a start's first pass reads ahead of learnOwner, before which no flags are known to be wrong
+	if g.learned && flags != want {
 		return fmt.Sprintf("the source guard table carries flags %#x, want %#x", flags, want), nil
 	}
 	contents := guardContents(g.families, rules)
-	read, err := contents.Read(conn, map[uint8]uint32{unix.NFPROTO_INET: 0}, unix.NFPROTO_INET, contents.Scope())
+	read, err := contents.Read(g.conn, map[uint8]uint32{unix.NFPROTO_INET: 0}, unix.NFPROTO_INET, contents.Scope())
 	if err != nil {
 		return "", err
 	}
@@ -259,11 +344,14 @@ func guardLines(rules []Rule) ([]nftables.Line, error) {
 }
 
 func guardTableRequest(owner bool) nftables.Request {
-	flags := uint32(0)
 	if owner {
-		flags = guardOwnerFlag
+		return tableWithFlags(guardTable, guardOwnerFlag)
 	}
-	body := netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, guardTable)
+	return tableWithFlags(guardTable, 0)
+}
+
+func tableWithFlags(name string, flags uint32) nftables.Request {
+	body := netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, name)
 	body = nftables.PutAttrBE32(body, unix.NFTA_TABLE_FLAGS, flags)
 	return nftables.Request{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE, Body: body}
 }

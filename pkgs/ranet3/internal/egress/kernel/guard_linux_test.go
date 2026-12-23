@@ -88,6 +88,9 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 			t.Cleanup(func() { _ = be.Close() })
 			n := be.(*natTables)
 			rules := newTranslator(egress.Egress{}, rt, be).desired()
+			if err := n.guard.learnOwner(); err != nil {
+				t.Fatal(err)
+			}
 			actual := n.guard.batch
 			calls := 0
 			n.guard.batch = func(requests []nftables.Request) error {
@@ -111,6 +114,9 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 				if err == nil || n.guard.started {
 					t.Fatalf("uncommitted guard write admitted the translator: %v", err)
 				}
+				if held := ownTables(t); len(held) != 0 {
+					t.Errorf("after an uncommitted guard write the host holds %v, want nothing", held)
+				}
 				if err := be.Apply(rules, false); err != nil {
 					t.Fatalf("guard did not recover on retry: %v", err)
 				}
@@ -118,7 +124,7 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 			if calls != 1 && committed || calls != 2 && !committed {
 				t.Fatalf("guard wrote %d times", calls)
 			}
-			if fault, err := n.guard.Read(n.conn, rules); err != nil || fault != "" {
+			if fault, err := n.guard.Read(rules); err != nil || fault != "" {
 				t.Fatalf("guard readback fault %q (%v)", fault, err)
 			}
 			tables, err := nftables.Tables(n.conn, nftables.Table)
@@ -151,6 +157,9 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 			t.Cleanup(func() { _ = be.Close() })
 			n := be.(*natTables)
 			rules := newTranslator(egress.Egress{}, rt, be).desired()
+			if err := n.guard.learnOwner(); err != nil {
+				t.Fatal(err)
+			}
 			actual := n.guard.batch
 			writes := 0
 			n.guard.batch = func(requests []nftables.Request) error {
@@ -164,12 +173,12 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 				return nil
 			}
 			reads := 0
-			n.guard.read = func(conn *nftables.Conn, desired []Rule) (string, error) {
+			n.guard.read = func(desired []Rule) (string, error) {
 				reads++
 				if reads == 1 {
 					return "", unix.ENOBUFS
 				}
-				return n.guard.Read(conn, desired)
+				return n.guard.Read(desired)
 			}
 			if err := be.Apply(rules, false); err == nil || n.guard.started {
 				t.Fatalf("failed guard readback admitted translation: %v", err)
@@ -182,14 +191,19 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 			if err := be.Apply(rules, false); err != nil {
 				t.Fatalf("guard retry did not admit translation: %v", err)
 			}
-			wantWrites := 1
-			if changed {
+			wantReads, wantWrites := 2, 1
+			switch {
+			case !n.guard.owner:
+				// nothing tells this table from another writer's, so the
+				// retry writes it again unread
+				wantReads, wantWrites = 1, 2
+			case changed:
 				wantWrites++
 			}
-			if !n.guard.started || reads != 2 || writes != wantWrites {
+			if !n.guard.started || reads != wantReads || writes != wantWrites {
 				t.Fatalf("guard started %t, read %d times, wrote %d times", n.guard.started, reads, writes)
 			}
-			if fault, err := n.guard.Read(n.conn, rules); err != nil || fault != "" {
+			if fault, err := n.guard.Read(rules); err != nil || fault != "" {
 				t.Fatalf("guard readback fault %q (%v)", fault, err)
 			}
 			tables, err := nftables.Tables(n.conn, nftables.Table)
@@ -227,6 +241,12 @@ func TestGuardDoesNotReplaceUnownedTable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = be.Close() })
 	n := be.(*natTables)
+	if err := n.guard.learnOwner(); err != nil {
+		t.Fatal(err)
+	}
+	if !n.guard.owner {
+		t.Skip("the kernel has no owner flag, so an earlier guard's table is without it too")
+	}
 	rules := newTranslator(egress.Egress{}, rt, be).desired()
 	if err := be.Apply(rules, false); err == nil || n.guard.started {
 		t.Fatalf("unowned guard table admitted translation: %v", err)
@@ -271,12 +291,12 @@ func TestUnownedGuardReplacesStaleTableAndCloses(t *testing.T) {
 		}
 	})
 	n := be.(*natTables)
-	n.guard.owner = false
+	n.guard.owner, n.guard.learned = false, true
 	rules := newTranslator(egress.Egress{}, rt, be).desired()
 	if err := be.Apply(rules, false); err != nil {
 		t.Fatal(err)
 	}
-	if fault, err := n.guard.Read(n.conn, rules); err != nil || fault != "" {
+	if fault, err := n.guard.Read(rules); err != nil || fault != "" {
 		t.Fatalf("replaced source guard reads back with fault %q (%v)", fault, err)
 	}
 	if err := be.Close(); err != nil {

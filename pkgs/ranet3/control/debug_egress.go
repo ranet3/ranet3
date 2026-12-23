@@ -65,14 +65,15 @@ type EgressMemory struct {
 }
 
 // EgressRule is one rule of the exit's chains: Wanted where the exit asks for
-// it and Held where the chains hold it, with its counter read now. Counter is
-// flows for a rule of the translation's chain, which meets a flow's first
-// packet alone and so counts flows and the bytes of their first packets,
-// packets for any other, and absent for a rule that keeps none.
+// it and Held where the chains hold it, absent where they could not be read,
+// with its counter read now. Counter is flows for a rule of the translation's
+// chain, which meets a flow's first packet alone and so counts flows and the
+// bytes of their first packets, packets for any other, and absent for a rule
+// that keeps none.
 type EgressRule struct {
 	Spec    string `json:"spec"`
 	Wanted  bool   `json:"wanted"`
-	Held    bool   `json:"held"`
+	Held    *bool  `json:"held,omitempty"`
 	Counter string `json:"counter,omitempty"`
 	Packets uint64 `json:"packets"`
 	Bytes   uint64 `json:"bytes"`
@@ -271,7 +272,9 @@ func flowsText(f EgressFlows) string {
 func ruleState(rule EgressRule) string {
 	var state string
 	switch {
-	case !rule.Held:
+	case rule.Held == nil:
+		return "unknown"
+	case !*rule.Held:
 		return "not held"
 	case rule.Counter == "flows":
 		state = fmt.Sprintf("%s, %d B of their first packets", countOf(int(rule.Packets), "flow"), rule.Bytes)

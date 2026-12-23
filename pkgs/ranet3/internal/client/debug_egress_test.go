@@ -22,7 +22,8 @@ type debugExit struct {
 func (d *debugExit) Debug() egress.ExitDebug { return d.debug }
 
 // A node with no exit answers that it holds none, an exit holding no rules
-// answers its status alone, and one holding rules answers each rule, each
+// answers its status alone, and one holding rules answers each rule, whether
+// the chains hold it left out where they could not be read, each
 // family's lookups with their answers, the settings read, the reply's answer
 // only where the lookup asked for it, and why it writes no connection label
 func TestDebugEgressCarriesTheExitsDebugRead(t *testing.T) {
@@ -41,7 +42,11 @@ func TestDebugEgressCarriesTheExitsDebugRead(t *testing.T) {
 	route := egress.Route{Type: "unicast", Hops: []egress.Hop{{Device: "up0"}, {Device: "up1", Dead: true, LinkDown: true}}}
 	c.SetExit(&debugExit{status: status, debug: egress.ExitDebug{
 		Status: status,
-		Rules:  []egress.RuleReading{{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: true, Counter: "flows", Packets: 3, Bytes: 180}},
+		Rules: []egress.RuleReading{
+			{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: true, Counter: "flows", Packets: 3, Bytes: 180},
+			{Spec: "out via ranet0 ipv4 limit 1000", Wanted: true, Counter: "packets"},
+			{Spec: "out via ranet0 ipv4 untracked dropped", Wanted: true, Unread: true, Counter: "packets"},
+		},
 		Families: []egress.FamilyReading{{Family: egress.FamilyIPv4, Ready: true, Forwarding: true,
 			Lookups: []egress.Lookup{
 				{Source: member, Destination: read, IIF: "ranet0", Reply: true},
@@ -59,7 +64,11 @@ func TestDebugEgressCarriesTheExitsDebugRead(t *testing.T) {
 	got := c.DebugEgress()
 	want := control.EgressInfo{
 		Enabled: true, Status: plain.Status, Unlabelled: "the kernel refused a rule that sets or reads a connection label",
-		Rules: []control.EgressRule{{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: true, Counter: "flows", Packets: 3, Bytes: 180}},
+		Rules: []control.EgressRule{
+			{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: new(true), Counter: "flows", Packets: 3, Bytes: 180},
+			{Spec: "out via ranet0 ipv4 limit 1000", Wanted: true, Held: new(false), Counter: "packets"},
+			{Spec: "out via ranet0 ipv4 untracked dropped", Wanted: true, Counter: "packets"},
+		},
 		Families: []control.EgressFamily{{Family: "ipv4", Ready: true, Forwarding: true, Lookups: []control.EgressLookup{
 			{Source: member, Destination: read, IIF: "ranet0", Reply: true, Answered: true,
 				Route:    &control.EgressRoute{Type: "unicast", NextHops: []control.RouteNextHop{{Dev: "up0"}, {Dev: "up1", Dead: true, LinkDown: true}}},

@@ -159,10 +159,27 @@ func nftFamily(family uint8) uint8 {
 // holding other elements than were written among them. A rule in any other
 // table or chain is skipped, and never removed. It counts the translator among
 // the table's holders where it finds any of the translator's chains, sets or
-// objects, as a start that takes them over keeps them.
+// objects, as a start that takes them over keeps them. The source guard's
+// table is read back with them, and holds every family not ready where it is
+// not as written, or was before Apply made it this exit's: a second exit under
+// the same configuration reads the first one's as written.
 func (n *natTables) Rules(desired []Rule) (map[uint8]chainReadback, error) {
 	out, err := n.read(n.conn, desired, true)
-	if err == nil && (out[egress.FamilyIPv4].held || out[egress.FamilyIPv6].held) {
+	if err != nil {
+		return nil, err
+	}
+	guardFault, err := n.guard.read(n.written(desired))
+	if err != nil {
+		return nil, fmt.Errorf("egress: read source guard: %w", err)
+	}
+	if !n.guard.started {
+		guardFault = cmp.Or(guardFault, "the source guard is not this exit's yet")
+	}
+	for family, read := range out {
+		read.fault = cmp.Or(read.fault, guardFault)
+		out[family] = read
+	}
+	if out[egress.FamilyIPv4].held || out[egress.FamilyIPv6].held {
 		err = n.holder.Found(n.conn)
 	}
 	return out, err
@@ -238,10 +255,6 @@ func (n *natTables) readAwake(conn *nftables.Conn, desired []Rule, lines bool) (
 	if err != nil {
 		return nil, nil, err
 	}
-	guardFault, err := n.guard.Read(conn, desired)
-	if err != nil {
-		return nil, nil, fmt.Errorf("egress: read source guard: %w", err)
-	}
 	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	out := make(map[uint8]chainReadback, len(families))
 	awake := make(map[uint8]string, len(families))
@@ -266,7 +279,7 @@ func (n *natTables) readAwake(conn *nftables.Conn, desired []Rule, lines bool) (
 			misplaced = cmp.Or(shared.Fault, linesFault, chainFault, usedFault(objects, desired, family))
 		}
 		awake[family] = cmp.Or(asAwake, objects.Refused, stale, linesFault, chainFault, objects.Fault)
-		out[family] = chainReadback{rules: placed[family], fault: cmp.Or(fault, objects.Refused, stale, linesFault, chainFault, objects.Fault, guardFault), flag: flag, dormant: dormant,
+		out[family] = chainReadback{rules: placed[family], fault: cmp.Or(fault, objects.Refused, stale, linesFault, chainFault, objects.Fault), flag: flag, dormant: dormant,
 			misplaced: misplaced, refusedOn: objects.Refused, remake: remake || objects.Remake(), held: held || objects.Held}
 	}
 	return out, awake, nil
@@ -535,12 +548,12 @@ var errUnlearned = errors.New("egress: learn whether the kernel takes a connecti
 
 // refused is whether err, an Apply's, is the host's refusal of the write's
 // transaction. nftables.Conn.Batch reports that refusal as an
-// nftables.Refused. A failure before the write was sent is none, the label
-// probe's among them. An answer read off the socket in place of the
-// acknowledgments, as an overflow gives, is none either.
+// nftables.Refused. A failure before the write was sent is none, those of the
+// probes of the label and of the owner flag among them. An answer read off the
+// socket in place of the acknowledgments, as an overflow gives, is none either.
 func (n *natTables) refused(err error) bool {
 	_, ok := errors.AsType[*nftables.Refused](err)
-	return ok && !errors.Is(err, errUnlearned)
+	return ok && !errors.Is(err, errUnlearned) && !errors.Is(err, errOwnerUnlearned)
 }
 
 // labelRefused is the cause of the label's refusal, as one built without

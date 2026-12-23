@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-23
 order: 30
 ---
 
@@ -352,23 +352,26 @@ The duration flags take the
   its chains with its counter read now through a socket of its own, a rule of
   the translation's chain counting flows and the bytes of their first packets,
   one of the forward hook's chains counting packets, and one that keeps no
-  counter shown uncounted, any rule it asks for and the chains do not hold, any
-  they hold that it did not write, counted by the chain it was read from, then
-  each family as the last pass judged it: ready or why not, its chains read
-  back, the host's forwarding as the exit reads it, a setting the node cannot
-  read counted as on, and each route lookup the pass read with its answer, the
-  reply's lookup included, as [exit nodes](../exit-nodes.md) describes the
-  readiness, and no family from a [stop](../exit-nodes.md#watching-it) to the
-  next pass. Then IPv4's `rp_filter` of `all` and of each link a route of those
-  lookups leaves by, read now. The lookups are the last pass's and are not asked
-  again. A node with no `cap.egress` says so. On macOS it is the userspace exit:
-  its status line and the 2 lines under it, its TCP connections, UDP mappings
-  and echo mappings in each family, its limits, the host ports among them on
-  macOS, the TIME_WAIT endpoints a new SYN reused and those closed early past
-  the limit, a `Memory` row with Go's memory limit, whether the daemon was given
-  it, the node's own heap and what the budget leaves it, then each refusal, by
-  the reasons [watching it](../exit-nodes.md#watching-it) lists, and each drop
-  by its reason, and the sources holding the most flows, with the
+  counter shown uncounted, any rule it asks for and the chains do not hold shown
+  `not held`, any they hold that it did not write, counted by the chain it was
+  read from, and where the chains could not be read the error and each rule it
+  asks for shown `unknown`, then each family as the last pass judged it: ready
+  or why not, its chains and
+  [source guard](../exit-nodes.md#the-nftables-chains) read back, the host's
+  forwarding as the exit reads it, a setting the node cannot read counted as
+  off, and each route lookup the pass read with its answer, the reply's lookup
+  included, as [exit nodes](../exit-nodes.md) describes the readiness, and no
+  family from a [stop](../exit-nodes.md#watching-it) to the next pass. Then
+  IPv4's `rp_filter` of `all` and of each link a route of those lookups leaves
+  by, read now. The lookups are the last pass's and are not asked again. A node
+  with no `cap.egress` says so. On macOS it is the userspace exit: its status
+  line and the 2 lines under it, its TCP connections, UDP mappings and echo
+  mappings in each family, its limits, the host ports among them on macOS, the
+  TIME_WAIT endpoints a new SYN reused and those closed early past the limit, a
+  `Memory` row with Go's memory limit, whether the daemon was given it, the
+  node's own heap and what the budget leaves it, then each refusal, by the
+  reasons [watching it](../exit-nodes.md#watching-it) lists, and each drop by
+  its reason, and the sources holding the most flows, with the
   [held slots](../exit-nodes.md#host-ports) of each. Of the drop reasons no
   other page gives, `unlaid` is a packet of the exit's stack toward a leaf that
   the pump could lay into no batch, `icmp checksum` an echo request or a leaf's

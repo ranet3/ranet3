@@ -14,7 +14,8 @@ import (
 // egressFixtures is one answer of the egress view for each golden file: an
 // exit ready in IPv4 with each kind of counter, a rule not held and another
 // writer's rule, and IPv6 not forwarded, a node with no exit, an exit whose
-// reply lookup leaves by its uplink while its listing failed now, and an exit
+// reply lookup leaves by its uplink while its listing failed now, which leaves
+// whether its rules are held unknown, and an exit
 // carrying its flows itself with its refusals, drops and sources, under the
 // Go limit its node set to twice its budget beside the node's own heap, and
 // under a given one its node's heap has outgrown, and the ready exit on a
@@ -35,12 +36,12 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 	ready := EgressInfo{
 		Enabled: true, Status: status,
 		Rules: []EgressRule{
-			{Spec: "out via ranet0 ipv4 untracked dropped", Wanted: true, Held: true, Counter: "packets", Packets: 2, Bytes: 120},
-			{Spec: "out via ranet0 ipv4 limit 1000", Wanted: true, Held: true, Counter: "packets", Packets: 0},
-			{Spec: "out via ranet0 ipv4 timeouts udp", Wanted: true, Held: true},
-			{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: true, Counter: "flows", Packets: 12, Bytes: 960},
-			{Spec: "local via ranet0 ipv4 from 192.0.2.1/32 masquerade", Wanted: true, Counter: "flows"},
-			{Spec: "", Held: true, Counter: "packets", Packets: 4, Bytes: 240},
+			{Spec: "out via ranet0 ipv4 untracked dropped", Wanted: true, Held: new(true), Counter: "packets", Packets: 2, Bytes: 120},
+			{Spec: "out via ranet0 ipv4 limit 1000", Wanted: true, Held: new(true), Counter: "packets", Packets: 0},
+			{Spec: "out via ranet0 ipv4 timeouts udp", Wanted: true, Held: new(true)},
+			{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: new(true), Counter: "flows", Packets: 12, Bytes: 960},
+			{Spec: "local via ranet0 ipv4 from 192.0.2.1/32 masquerade", Wanted: true, Held: new(false), Counter: "flows"},
+			{Spec: "", Held: new(true), Counter: "packets", Packets: 4, Bytes: 240},
 		},
 		Families: []EgressFamily{
 			{Family: "ipv4", Ready: true, Forwarding: true, Lookups: []EgressLookup{lookup}},
@@ -52,7 +53,10 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 	unreadyStatus := status
 	unreadyStatus.Ready, unreadyStatus.Unready, unreadyStatus.Announced = nil, "the reply lookup of 192.0.2.65 for 203.0.113.0/24 from 203.0.113.128 arriving on up0 leaves by up0 rather than ranet0", nil
 	unready.Status = unreadyStatus
-	unready.Rules, unready.ReadErr = nil, "egress: read table inet ranet3: operation not permitted"
+	unready.Rules, unready.ReadErr = []EgressRule{
+		{Spec: "out via ranet0 ipv4 untracked dropped", Wanted: true, Counter: "packets"},
+		{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Counter: "flows"},
+	}, "egress: read table inet ranet3: operation not permitted"
 	failed := lookup
 	failed.ReplyRoute = &EgressRoute{Type: "unicast", NextHops: []RouteNextHop{{Dev: "up0"}}}
 	unready.Families = []EgressFamily{
@@ -99,6 +103,24 @@ func TestEgressRendersAsTheGoldenFiles(t *testing.T) {
 	}
 	for _, name := range []string{"egress", "egress-unlabelled", "egress-userspace", "egress-userspace-given", "egress-userspace-host-ports", "egress-userspace-host-ports-0"} {
 		goldenJSON(t, name+".json", egressFixtures(time.Date(2026, 10, 28, 19, 0, 0, 0, time.UTC))[name])
+	}
+}
+
+// A rule whose chains could not be read carries no held key, so nothing takes
+// it for one they do not hold, which carries the key as false
+func TestEgressRuleCarriesHeldOnlyWhereItsChainsWereRead(t *testing.T) {
+	for _, held := range []*bool{nil, new(false), new(true)} {
+		body, err := json.Marshal(EgressRule{Spec: "out via ranet0 ipv4 masquerade", Wanted: true, Held: held})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(body, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := keys["held"]; ok != (held != nil) || ok && got != *held {
+			t.Errorf("the rule writes %s, want held absent where unread and else its value", body)
+		}
 	}
 }
 

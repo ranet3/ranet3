@@ -140,6 +140,25 @@ func DeleteTable(proto uint8, name string) Request {
 	return tableRequest(unix.NFT_MSG_DELTABLE, 0, proto, name)
 }
 
+// DeleteTableHandle's request takes the table of that handle with all it holds,
+// and is refused with ENOENT once that table is gone, whatever table is there
+// under its name since
+func DeleteTableHandle(proto uint8, handle uint64) Request {
+	body := netlink.PutAttr(PutNfgenmsg(nil, proto), tableHandle, binary.BigEndian.AppendUint64(nil, handle))
+	return Request{Kind: Command(unix.NFT_MSG_DELTABLE), Body: body}
+}
+
+// TableHandle is the handle in a message of a table's, which the kernel gives
+// each table it makes and none after it, and 0 where the message holds none
+func TableHandle(message netlink.Message) uint64 {
+	for kind, value := range message.Attributes(SizeofNfgenmsg) {
+		if kind == tableHandle && len(value) == 8 {
+			return binary.BigEndian.Uint64(value)
+		}
+	}
+	return 0
+}
+
 func tableRequest(command int, flags uint16, proto uint8, name string) Request {
 	body := PutNfgenmsg(nil, proto)
 	body = netlink.PutAttrString(body, unix.NFTA_TABLE_NAME, name)
@@ -1454,6 +1473,10 @@ type Request struct {
 	Kind  uint16
 	Flags uint16
 	Body  []byte
+	// Echo, where set, is given the kernel's notification of what the request
+	// changed, which NLM_F_ECHO asks for and the kernel sends as it commits. A
+	// request that changed nothing has none.
+	Echo func(netlink.Message)
 }
 
 func Command(command int) uint16 {
@@ -1535,12 +1558,18 @@ func (c *Conn) batch(requests []Request, generation *uint32) error {
 	var buf []byte
 	buf = netlink.AppendMessage(buf, unix.NFNL_MSG_BATCH_BEGIN, unix.NLM_F_REQUEST, begin, pid, beginMarker)
 	expected := make(map[uint32]bool, len(requests))
+	echoes := make(map[uint32]Request)
 	first, last := begin, begin
 	for _, request := range requests {
 		seq := c.link.Next()
 		expected[seq] = true
 		last = seq
-		buf = netlink.AppendMessage(buf, request.Kind, request.Flags|unix.NLM_F_REQUEST|unix.NLM_F_ACK, seq, pid, request.Body)
+		flags := request.Flags | unix.NLM_F_REQUEST | unix.NLM_F_ACK
+		if request.Echo != nil {
+			flags |= unix.NLM_F_ECHO
+			echoes[seq] = request
+		}
+		buf = netlink.AppendMessage(buf, request.Kind, flags, seq, pid, request.Body)
 	}
 	end := c.link.Next()
 	last = end
@@ -1563,6 +1592,11 @@ func (c *Conn) batch(requests []Request, generation *uint32) error {
 				continue
 			}
 			if message.Kind != unix.NLMSG_ERROR {
+				// the kernel sends the new generation under the first request's
+				// sequence number and echo flag (nf_tables_gen_notify)
+				if request, ok := echoes[message.Seq]; ok && message.Kind == request.Kind {
+					request.Echo(message)
+				}
 				continue
 			}
 			if len(message.Data) < 4 {

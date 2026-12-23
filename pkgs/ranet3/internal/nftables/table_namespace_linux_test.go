@@ -998,6 +998,62 @@ func TestNftablesLastHoldersWithdrawalDeletesTheTableInItsOwnTransaction(t *test
 	}
 }
 
+// The echo of a request that makes a table gives that table's handle, each of
+// two in one transaction its own. A request over a table that is there and one in
+// a transaction the kernel refuses have none. A delete by handle takes the table
+// of that handle alone, with the chain and the rule it holds, and is refused
+// where another was made under the name since.
+func TestNftablesEchoGivesTheHandleOfTheTableMade(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn := dial(t)
+	var handles []uint64
+	table := NewTable(unix.NFPROTO_INET, Table)
+	table.Echo = func(message netlink.Message) { handles = append(handles, TableHandle(message)) }
+	refused := Chain{Table: "absent", Name: "refused", Hook: NoHook}.Create(unix.NFPROTO_INET)
+	if err := conn.Batch([]Request{table, refused}); !errors.Is(err, unix.ENOENT) || len(handles) != 0 {
+		t.Fatalf("a refused transaction ended with %v and echoed the handles %v, want ENOENT and none", err, handles)
+	}
+	const besideTable = "beside"
+	var other uint64
+	beside := NewTable(unix.NFPROTO_INET, besideTable)
+	beside.Echo = func(message netlink.Message) { other = TableHandle(message) }
+	chain := Chain{Table: Table, Name: "held", Hook: NoHook}
+	rule, err := chain.Rule(unix.NFPROTO_INET, "dropped", CountedDrop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		requests []Request
+		echoes   int
+	}{
+		{[]Request{table}, 1},
+		{[]Request{table}, 1},
+		{[]Request{DeleteTable(unix.NFPROTO_INET, Table), table, beside, chain.Create(unix.NFPROTO_INET), rule}, 2},
+	} {
+		if err := conn.Batch(step.requests); err != nil || len(handles) != step.echoes || slices.Contains(handles, 0) {
+			t.Fatalf("the transaction ended with %v and the handles echoed are %v, want %d", err, handles, step.echoes)
+		}
+	}
+	if err := conn.Batch([]Request{DeleteTableHandle(unix.NFPROTO_INET, handles[0])}); !errors.Is(err, unix.ENOENT) || tableGone(t, conn) {
+		t.Errorf("a delete by the first table's handle ended with %v and left the second gone %v, want ENOENT and the second there", err, tableGone(t, conn))
+	}
+	if err := conn.Batch([]Request{DeleteTableHandle(unix.NFPROTO_INET, handles[1])}); err != nil || !tableGone(t, conn) {
+		t.Errorf("a delete by the second table's handle ended with %v and left it gone %v, want it gone", err, tableGone(t, conn))
+	}
+	if tables, err := Tables(conn, besideTable); err != nil || len(tables) != 1 {
+		t.Errorf("the table made beside the second reads %v (%v), want it there", tables, err)
+	}
+	if err := conn.Batch([]Request{DeleteTableHandle(unix.NFPROTO_INET, other)}); err != nil {
+		t.Errorf("a delete by the handle of the table beside ended with %v, want it gone", err)
+	}
+	if tables, err := Tables(conn, besideTable); err != nil || len(tables) != 0 {
+		t.Errorf("after the delete by its handle the table beside reads %v (%v), want it gone", tables, err)
+	}
+}
+
 // A transaction the kernel refuses at two of its requests leaves the
 // namespace as it was, and Batch names the earlier of the two, which a caller
 // judges the refusal by

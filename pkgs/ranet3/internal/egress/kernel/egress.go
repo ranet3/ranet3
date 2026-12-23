@@ -589,9 +589,9 @@ type backend interface {
 	// table holding them, keyed by family, each chain's lines against desired
 	// by their comments and their expressions.
 	Rules(desired []Rule) (map[uint8]chainReadback, error)
-	// Read is Rules with desired naming the chains alone, through a socket of
-	// its own, for a reader off the run goroutine, which owns the backend's
-	// socket
+	// Read is Rules with desired naming the chains alone and without the source
+	// guard, through a socket of its own, for a reader off the run goroutine,
+	// which owns the backend's sockets
 	Read(desired []Rule) (map[uint8]chainReadback, error)
 	// Apply brings the translator's own chains to rules, deleting first where
 	// remake each chain, set or object that cannot change in place, and on
@@ -769,7 +769,7 @@ func (t *Translator) Debug() egress.ExitDebug {
 	for _, rule := range desired {
 		reading, ok := readings[rule.String()]
 		delete(readings, rule.String())
-		out.Rules = append(out.Rules, egress.RuleReading{Spec: rule.String(), Wanted: true, Held: ok, Counter: counterUnit(rule.chain(), rule.kind().counted()), Packets: reading.Packets, Bytes: reading.Bytes})
+		out.Rules = append(out.Rules, egress.RuleReading{Spec: rule.String(), Wanted: true, Held: ok, Unread: err != nil, Counter: counterUnit(rule.chain(), rule.kind().counted()), Packets: reading.Packets, Bytes: reading.Bytes})
 	}
 	for _, reading := range held {
 		if _, extra := readings[reading.Spec]; extra {
