@@ -43,6 +43,18 @@ func (stubSource) Peers() []control.Peer {
 	return []control.Peer{{Path: "example/gateway@0", Peer: "example/gateway", Connected: true}}
 }
 
+func (stubSource) Exits() control.ExitList {
+	west, east := netip.MustParseAddr("2001:db8:b:106::2"), netip.MustParseAddr("2001:db8:b:206::3")
+	return control.ExitList{
+		Exit: control.ExitStatus{
+			Requested: control.ExitChoice{Kind: control.ExitKindPath, Name: "east", SIDs: []netip.Addr{east}},
+			Applied:   control.ExitChoice{Kind: control.ExitKindPath, Name: "east", SIDs: []netip.Addr{east}},
+			Traffic:   control.ExitTrafficExit, Verified: true, By: control.ExitByDefault, Default: "east", Fallback: "none", Switch: "passing", Paths: 2,
+		},
+		Paths: []control.ExitPath{{Name: "east", SIDs: []netip.Addr{east}}, {Name: "west", SIDs: []netip.Addr{west}}},
+	}
+}
+
 func (stubSource) Metrics(w io.Writer) {
 	io.WriteString(w, "ranet3_babel_routes_selected 15\n")
 }

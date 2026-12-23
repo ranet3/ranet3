@@ -718,6 +718,22 @@ func TestReloadUsesThePathTheDaemonWasStartedWith(t *testing.T) {
 	}
 }
 
+// An MTU that waits for the exit is told apart from one the device refused.
+func TestReloadSaysWhatALargerMTUWaitsFor(t *testing.T) {
+	for _, tc := range []struct {
+		waiting *control.MTUWaiting
+		want    string
+	}{
+		{nil, ""},
+		{&control.MTUWaiting{MTU: 1336}, ". The tun takes its MTU of 1336 once the reconciler has applied the table"},
+		{&control.MTUWaiting{MTU: 1336, Error: "device busy"}, ". The tun keeps its smaller MTU, since the device refused 1336 and is asked again at the next pass: device busy"},
+	} {
+		if got := mtuDetail(tc.waiting); got != tc.want {
+			t.Errorf("beside %+v the reload says %q, want %q", tc.waiting, got, tc.want)
+		}
+	}
+}
+
 // A peer is named by the whole path, by organization and name, or by the name
 // alone, and two nodes sharing a name across organizations stay apart.
 func TestPeerMatchingTakesEveryShapeOfTheName(t *testing.T) {

@@ -365,11 +365,21 @@ func (c *Client) Reload(ctx context.Context) (result control.Result, err error) 
 	} else if err != nil {
 		return control.Result{}, err
 	}
-	detail := "Re-read " + *path + " and the trust document it names"
+	detail := "Re-read " + *path + " and the trust document it names" + mtuDetail(c.waitingMTU())
 	if conflict := c.reconcilerNow().SwitchConflict; conflict != nil {
 		if err := conflict(); err != nil {
 			detail += ". The kill switch was left alone: " + err.Error()
 		}
 	}
 	return control.Result{Acted: []string{*path}, Detail: detail}, nil
+}
+
+func mtuDetail(waiting *control.MTUWaiting) string {
+	switch {
+	case waiting == nil:
+		return ""
+	case waiting.Error != "":
+		return fmt.Sprintf(". The tun keeps its smaller MTU, since the device refused %d and is asked again at the next pass: %s", waiting.MTU, waiting.Error)
+	}
+	return fmt.Sprintf(". The tun takes its MTU of %d once the reconciler has applied the table", waiting.MTU)
 }

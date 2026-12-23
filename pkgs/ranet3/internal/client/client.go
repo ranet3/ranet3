@@ -201,19 +201,27 @@ type Client struct {
 	// way. reloadMu guards both.
 	led   bool
 	drain *tunDrain
+	// exitLeft says that the kernel can hold a route, a rule or the kill switch of an exit, by a table handed over or by what an earlier
+	// process left, with no report on a file without cap.exit since that showed none. reloadMu guards it.
+	exitLeft bool
 	// drainTUN replaces Mesh.Drain, which only a test does
 	drainTUN func() (over <-chan struct{}, fault func() error)
 	// tunWaits is the growth past tunBudget still owed, nil where none is. reloadMu orders its writers.
 	tunWaits atomic.Pointer[tunGrowth]
 	// overtaken is the last refused reload whose table stayed in for requested's
 	// (overtake), nil once the reconciler has taken a table for requested since.
-	// reloadMu guards it.
-	overtaken *control.ReloadStatus
+	// costly is its row in the status that names requested's table as lost to
+	// it, nil until a report shows that. reloadMu guards both.
+	overtaken, costly *control.ReloadStatus
 	// exitWaits is why the tun does not follow requested yet, nil where it does or no pass has judged it, and for a request that is off also
 	// where neither the tun's drain nor a lost table holds it back. reloadMu orders its writers.
 	exitWaits atomic.Pointer[exitWaiting]
+	// tableNoted holds the log's last line on requested's cap.table under a request that is off (noteTableWaiting). reloadMu guards it.
+	tableNoted exitWaiting
 	// reloadMu protects record, whose directory is fixed by New
 	record exitRecord
+	// exitNow is the requested exit for readers without reloadMu, which orders its writers. See noteExit.
+	exitNow atomic.Pointer[exitView]
 	// pending is guarded by reloadMu through publication of the proposal
 	// or restoration outcome. It blocks reloads. Up and reconciler enable
 	// can still succeed if they change no state.
@@ -394,6 +402,7 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	emitTrustEvents(bus, result)
 	c.record = record
 	c.record.finishStart(requested, exitchoice.End)
+	c.noteExit()
 	return c, nil
 }
 
@@ -559,7 +568,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 		sysctl:        Sysctl,
 		fallbackRead:  kernel.ReadFallback,
 	}
-	c.led = requested.catches() || c.ledBefore(cfg)
+	c.led, c.exitLeft = requested.catches() || c.ledBefore(cfg), true
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
 	if requested.table != nil {
@@ -572,6 +581,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	c.discovery = newDiscovery(c)
 	mesh.SetAnswerSources(answerSources(cfg))
 	startDecision(mesh, cfg)
+	c.noteExit()
 	return c, nil
 }
 

@@ -215,6 +215,8 @@ func (c *Client) refuseTable(run *reloadRun, err error) error {
 	}
 	c.endRefusal(run, !errors.Is(err, kernel.ErrUnrestored))
 	c.outdate()
+	// The hand-over ended what the last report had settled (refuseAhead), so followExit has to read of the request again.
+	c.reread()
 	run.stage = "retable"
 	run.result.ApplyFailure(run.stage)
 	c.refusedTrust(run.result)
@@ -404,7 +406,7 @@ func (c *Client) retableBack(run *reloadRun) (judged bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	c.overtaken = nil
+	c.handedAgain()
 	if answer == nil {
 		run.returned = true
 		return false, nil

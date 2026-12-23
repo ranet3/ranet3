@@ -175,7 +175,9 @@ func startRecordEndOff(t *testing.T, want exitRecord, end func(string) (bool, er
 	if removed {
 		want = exitRecord{dir: want.dir}
 	}
-	want.outcome = outcome
+	if want.outcome = outcome; cause != nil {
+		want.cause = cause.Error()
+	}
 	if !reflect.DeepEqual(record, want) {
 		t.Errorf("record after finishStart = %+v, want %+v", record, want)
 	}

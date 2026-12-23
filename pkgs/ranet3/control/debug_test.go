@@ -100,6 +100,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 	daemon := map[string]debugCall{
 		PathDebugEgress:   {src: egressSource{}},
 		PathDebugEvents:   {src: &eventSource{}},
+		PathDebugExit:     {src: exitSource{}},
 		PathDebugNetmon:   {src: &netmonSource{}},
 		PathDebugPMTU:     {src: pmtuSource{asked: make(chan string, 1)}, query: "peer=example%2Fbravo"},
 		PathDebugProbe:    {src: &netmonSource{}, method: http.MethodPost, body: `{"all":true}`},

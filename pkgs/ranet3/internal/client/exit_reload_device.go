@@ -75,6 +75,7 @@ func (c *Client) oweMTU() {
 	c.tunWaits.CompareAndSwap(nil, &tunGrowth{mtu: c.tunBudget})
 	c.tunBudget, c.steeringPending = now, true
 	c.reread()
+	c.noteExit()
 }
 
 func (c *Client) restoreDeviceMTU(before deviceBefore) error {

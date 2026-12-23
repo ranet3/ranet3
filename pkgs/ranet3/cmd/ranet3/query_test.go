@@ -43,6 +43,12 @@ func (meshStub) Routes() []control.Route {
 	}
 }
 
+func (s meshStub) Exits() control.ExitList {
+	list := s.stubSource.Exits()
+	list.Defaults = control.Defaults(s.Routes())
+	return list
+}
+
 func (meshStub) Metrics(w io.Writer) { io.WriteString(w, "ranet3_sessions 2\n") }
 
 // serveMesh starts a socket behind a node with something to query.
@@ -73,7 +79,8 @@ func TestQueriesAnswerFromTheReads(t *testing.T) {
 		},
 		"exit list": {
 			args: []string{"exit", "list"},
-			want: []string{"example/exit@0", "selected", "2001:db8::/32"},
+			want: []string{"This node takes east, the file's default. Kill switch passing.", "in force, default",
+				"example/exit@0", "selected by the mesh", "2001:db8::/32"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

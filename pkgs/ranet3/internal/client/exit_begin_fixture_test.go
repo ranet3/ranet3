@@ -79,17 +79,18 @@ func beginPair(t *testing.T, old, next *config.Config, record exitRecord) (*Clie
 			got.local != requested.local || !reflect.DeepEqual(got, want) {
 			t.Error("reload changed the accepted exit selection")
 		}
-		// A tun that has to read of the request again ends the signal.
+		// A tun that has to read of the request again ends the signal, and so does a refused table, with which nothing is settled any more.
 		signaled := false
 		select {
 		case <-replaced:
 			signaled = true
 		default:
 		}
-		if owes := c.steeringPending; signaled != owes || c.replaced != replaced && !owes ||
+		owes := c.steeringPending
+		if reads := owes || stage == "retable" && run.table.first != nil; signaled != reads || c.replaced != replaced && !reads ||
 			c.Mesh.Steering().RefusesDefault() != (owes || requested.steering.RefusesDefault()) {
-			t.Errorf("reload closed the replacement signal %t, with the tun waiting for the request %t and refusing a default %t",
-				signaled, owes, c.Mesh.Steering().RefusesDefault())
+			t.Errorf("reload closed the replacement signal %t, with the tun waiting for the request %t, a table handed over %t and a default refused %t",
+				signaled, owes, run.table.first != nil, c.Mesh.Steering().RefusesDefault())
 		}
 		if run.stage != stage {
 			t.Errorf("reload stage = %q, want %q", run.stage, stage)

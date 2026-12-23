@@ -18,11 +18,11 @@ func (r *reader) rulesCommand() *cobra.Command {
 		Long: `The output covers every policy rule the kernel holds, whoever wrote it, the
 rules the reconciler derives that the kernel does not hold, and the antispoof
 filter's chains in the nftables table inet ranet3 on every Linux node, with the
-packets each rule counted, and its sets. Under cap.exit.fallback = "none" it
-also covers the kill switch: on Linux its chains in the same table, each line
-of each chain with the packets and bytes the drop counted, and each named set
-with what a lookup in it finds, and on macOS each reject route on lo0, with no
-count.`,
+packets each rule counted, and its sets. Under cap.exit with an exit chosen or
+a choice held it also covers the kill switch, unless cap.exit.fallback is
+"uplink": on Linux its chains in the same table, each line of each chain with
+the packets and bytes the drop counted, and each named set with what a lookup
+in it finds, and on macOS each reject route on lo0, with no count.`,
 		Args:              noArguments,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, _ []string) error {
