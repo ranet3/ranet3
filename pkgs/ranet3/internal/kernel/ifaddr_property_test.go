@@ -54,8 +54,8 @@ var ifaddrFlags = []uint32{in6IffTentative, in6IffOptimistic, in6IffDuplicated, 
 func drawnHost(ht *hegel.T) ([]HostInterface, int) {
 	var out []HostInterface
 	for i, name := range pbt.Subset(ht, ifaddrNames, len(ifaddrNames), len(ifaddrNames)) {
-		flags := hegel.Draw(ht, pbt.Spanning[uint8](0, 7))
-		device := HostInterface{Index: i + 1, Name: name, Up: flags&1 != 0, PointToPoint: flags&2 != 0, Loopback: flags&4 != 0}
+		flags := hegel.Draw(ht, pbt.Spanning[uint8](0, 15))
+		device := HostInterface{Index: i + 1, Name: name, Up: flags&1 != 0, PointToPoint: flags&2 != 0, Loopback: flags&4 != 0, Broadcast: flags&8 != 0}
 		for _, local := range pbt.Subset(ht, ifaddrPool, 0, len(ifaddrPool)) {
 			bits := int(hegel.Draw(ht, pbt.Spanning[uint8](0, uint8(local.BitLen()))))
 			address := HostAddress{Prefix: netip.PrefixFrom(local, bits)}
@@ -97,7 +97,8 @@ func drawnHost(ht *hegel.T) ([]HostInterface, int) {
 }
 
 // modelLinks is the links of one family a host holds, written from Linux's reader and XNU's rule for a point-to-point link
-// a link is every up interface but the mesh's, and holds each global unicast address of the family that is ready, under its netmask's length,
+// a link is every up interface but the mesh's with its index, a broadcast link where it broadcasts and is neither point-to-point nor the
+// loopback, and holds each global unicast address of the family that is ready, under its netmask's length,
 // but for an IPv4 address on a point-to-point or loopback link, which XNU routes as a host
 // an address is ready unless its flags say duplicate address detection runs, optimistic or not, or found it duplicated
 // a peer is the far end of an address on a point-to-point link, a host, where it is set and neither unspecified nor the address itself
@@ -123,7 +124,8 @@ func modelLinks(interfaces []HostInterface, mesh int, is4 bool) map[string]drawn
 				peers[netip.PrefixFrom(address.Far, address.Far.BitLen())] = true
 			}
 		}
-		out[device.Name] = drawnLink{prefixes: sortedKeys(held), peers: sortedKeys(peers)}
+		alone := device.PointToPoint || device.Loopback
+		out[device.Name] = drawnLink{index: device.Index, broadcast: device.Broadcast && !alone, prefixes: sortedKeys(held), peers: sortedKeys(peers)}
 	}
 	return out
 }
@@ -149,8 +151,8 @@ func TestHostLinksAgreeWithAModel(t *testing.T) {
 			var addresses []netip.Addr
 			for i, link := range family.got.Links {
 				model := want[names[i]]
-				if link.Name != names[i] || !slices.Equal(link.Prefixes, model.prefixes) || !slices.Equal(link.Peers, model.peers) {
-					ht.Fatalf("IPv4 %v: link %d reads %+v, want %s with %v and peers %v, from %+v", family.is4, i, link, names[i], model.prefixes, model.peers, interfaces)
+				if link.Name != names[i] || link.Index != model.index || link.Broadcast != model.broadcast || !slices.Equal(link.Prefixes, model.prefixes) || !slices.Equal(link.Peers, model.peers) {
+					ht.Fatalf("IPv4 %v: link %d reads %+v, want %s as %+v, from %+v", family.is4, i, link, names[i], model, interfaces)
 				}
 				for _, prefix := range model.prefixes {
 					if !slices.Contains(addresses, prefix.Addr()) {

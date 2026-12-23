@@ -4,7 +4,7 @@
 title: "LAN discovery"
 description: "Signed IPv4 link discovery, what it shows, and its limits."
 created: 2026-11-30
-updated: 2026-12-14
+updated: 2026-12-23
 order: 42
 ---
 
@@ -32,24 +32,27 @@ and ESP on `link.port`. That port cannot be 49472. Discovery is IPv4 only.
 An eligible link is up, outside the mesh, broadcast-capable, not loopback or
 point-to-point, and has an IPv4 prefix of length 30 or less in the network
 watch. The source of a send is the first address in that watch's sorted order
-among the eligible prefixes on that link. Each send names that link and source,
-uses TTL 255, and queries the limited broadcast address. An answer is unicast to
-the source address and port of an accepted query on the link where it arrived. A
-missing arrival TTL or interface and a packet that crossed a router are refused.
-A link that isolates its clients, a host firewall that blocks UDP 49472, or a
-link that drops broadcasts cannot carry this discovery.
+among the eligible prefixes on that link. On Linux each send names that link and
+that source. On macOS it names the source alone, since the kernel there ignores
+the source of a send that also names a link. Each send uses TTL 255, and a query
+goes to the limited broadcast address. An answer is unicast to the source
+address and port of an accepted query on the link where it arrived. A missing
+arrival TTL or interface and a packet that crossed a router are refused. A link
+that isolates its clients, a host firewall that blocks UDP 49472, or a link that
+drops broadcasts cannot carry this discovery.
 
 ## Schedule and entries
 
-At start, at `ranet3 up`, when turned on by a reload, or when a qualifying link
-or its address changes, each link sends a burst of 3 queries: the first within
-20 to 120 ms, the second about 1 second later, and the third about 2 seconds
-after that. While ordinary, the next query is 4 to 6 minutes later. A link turns
-sparse after 6 ordinary intervals without an accepted message, and the next
-accepted message makes it ordinary again. Every sparse interval uses a 10-minute
-base with 20% jitter. A reply is limited to 3 per 10 seconds for a source. A
-signed entry expires after 90 seconds without a fresh, accepted message. An
-exact duplicate neither refreshes it nor receives another answer. The
+When discovery starts, each link sends a burst of 3 queries. A qualifying link
+that comes or changes later, or whose address changes, sends one burst, and the
+others keep their schedules. The first query of a burst leaves within 20 to 120
+ms, the second about 1 second later, and the third about 2 seconds after that.
+While ordinary, the next query is 4 to 6 minutes later. A link turns sparse
+after 6 ordinary intervals without an accepted message, and the next accepted
+message makes it ordinary again. Every sparse interval uses a 10-minute base
+with 20% jitter. A reply is limited to 3 per 10 seconds for a source. A signed
+entry expires after 90 seconds without a fresh, accepted message. An exact
+duplicate neither refreshes it nor receives another answer. The
 `ranet3 debug discovery` command shows each link, its schedule, counters and
 live entries. The `ranet3 peers` command shows a live LAN address beside a
 configured peer, including a row `dial.all` generated. Neither output says the
@@ -102,7 +105,7 @@ corrected configuration or trust document is reloaded. Its reason appears in
 [IKE-level limits](trust.md#node) of community peering.
 
 Discovery follows a newly selected signed document, discards entries whose node
-is no longer eligible, and forgets the old datagram cache. Turning it off closes
-its socket and drops all entries. Neither change alters an established session.
-No IPv6 discovery, isolated-client workaround, or roaming handoff is implemented
-here.
+is no longer eligible or has another Ed25519 key there, and forgets the old
+datagram cache. Turning it off closes its socket and drops all entries. Neither
+change alters an established session. No IPv6 discovery, isolated-client
+workaround, or roaming handoff is implemented here.

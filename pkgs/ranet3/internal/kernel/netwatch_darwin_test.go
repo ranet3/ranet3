@@ -77,7 +77,7 @@ func TestDarwinNetworkReadSkipsTheMeshAndDownInterfaces(t *testing.T) {
 		interfaces: []HostInterface{
 			{Index: 1, Name: Loopback, Up: true, Loopback: true, Addresses: []HostAddress{
 				{Prefix: prefix("127.0.0.1/8")}, {Prefix: prefix("::1/128")}, {Prefix: prefix("fe80::1/64")}}},
-			{Index: uplinkIndex, Name: "uplink0", Up: true, Addresses: []HostAddress{
+			{Index: uplinkIndex, Name: "uplink0", Up: true, Broadcast: true, Addresses: []HostAddress{
 				{Prefix: prefix("192.0.2.10/24"), Far: netip.MustParseAddr("192.0.2.255")},
 				{Prefix: prefix("fe80::1/64")},
 				{Prefix: prefix("2001:db8::10/64"), Far: netip.IPv6Unspecified(), Flags: in6IffAutoconfSecured},
@@ -102,14 +102,18 @@ func TestDarwinNetworkReadSkipsTheMeshAndDownInterfaces(t *testing.T) {
 		IPv4: NetworkFamily{
 			Default: DefaultRoute{Interface: "uplink0", Gateway: gateway}, Addresses: addrs("192.0.2.10", "203.0.113.7"),
 			Links: []Link{
-				{Name: Loopback},
-				{Name: "uplink0", Prefixes: []netip.Prefix{prefix("192.0.2.10/24")}},
-				{Name: "utun4", Prefixes: []netip.Prefix{prefix("203.0.113.7/32")}, Peers: []netip.Prefix{prefix("203.0.113.8/32")}},
+				{Name: Loopback, Index: 1},
+				{Name: "uplink0", Index: uplinkIndex, Broadcast: true, Prefixes: []netip.Prefix{prefix("192.0.2.10/24")}},
+				{Name: "utun4", Index: 920, Prefixes: []netip.Prefix{prefix("203.0.113.7/32")}, Peers: []netip.Prefix{prefix("203.0.113.8/32")}},
 			},
 		},
 		IPv6: NetworkFamily{
 			Addresses: addrs("2001:db8::10"),
-			Links:     []Link{{Name: Loopback}, {Name: "uplink0", Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}}, {Name: "utun4"}},
+			Links: []Link{
+				{Name: Loopback, Index: 1},
+				{Name: "uplink0", Index: uplinkIndex, Broadcast: true, Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}},
+				{Name: "utun4", Index: 920},
+			},
 		},
 	}
 	for _, family := range []struct{ got, want NetworkFamily }{{state.IPv4, want.IPv4}, {state.IPv6, want.IPv6}} {

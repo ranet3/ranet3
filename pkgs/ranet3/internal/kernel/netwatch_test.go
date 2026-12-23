@@ -281,8 +281,9 @@ func TestNetworkWatchCoalescesBurstWithinSettleWindow(t *testing.T) {
 	})(t)
 }
 
-// a link that comes up with no address, a network's length that moves under the same address, and a far end that moves under the same local
-// address each signal though the default and the addresses stay
+// a link that comes up with no address, a network's length that moves under the same address, a far end that moves under the same local
+// address, a link made anew under its name and its address, and one that becomes a broadcast link each signal though the default and the
+// addresses stay
 // the reconciler derives rules from the links, so a change holding links alone reaches the reader
 func TestNetworkWatchSignalsALinkAlone(t *testing.T) {
 	uplink := NetworkFamily{Addresses: addrs("198.51.100.10"), Links: []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/24")}}}}
@@ -295,12 +296,16 @@ func TestNetworkWatchSignalsALinkAlone(t *testing.T) {
 	pointToPoint.IPv4.Links = []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/32")}, Peers: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28")}}}
 	farEndMoved := first
 	farEndMoved.IPv4.Links = []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/32")}, Peers: []netip.Prefix{netip.MustParsePrefix("203.0.113.16/28")}}}
+	remade := first
+	remade.IPv4.Links = []Link{{Name: "eth0", Index: 7, Prefixes: uplink.Links[0].Prefixes}}
+	broadcast := first
+	broadcast.IPv4.Links = []Link{{Name: "eth0", Index: 7, Broadcast: true, Prefixes: uplink.Links[0].Prefixes}}
 	host := &scriptedHost{state: first}
 	w, notify := startWatch(t, host, idleSweep)
 	for _, step := range []struct {
 		name  string
 		state NetworkState
-	}{{"a link with no address", bridged}, {"the link gone", first}, {"a network's length", narrowed}, {"a point-to-point far end", pointToPoint}, {"the far end alone", farEndMoved}} {
+	}{{"a link with no address", bridged}, {"the link gone", first}, {"a network's length", narrowed}, {"a point-to-point far end", pointToPoint}, {"the far end alone", farEndMoved}, {"the first state again", first}, {"the link made anew", remade}, {"the link a broadcast one", broadcast}} {
 		host.set(step.state)
 		notify <- struct{}{}
 		select {

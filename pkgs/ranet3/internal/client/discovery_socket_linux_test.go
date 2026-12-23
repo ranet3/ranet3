@@ -592,11 +592,8 @@ func TestDiscoverySocketUnderDefaultKillSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	uplink := &links[0]
-	network.state.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{uplink.local}}}
 	uplinkIndex := leaf.index
-	d.interfaceOf = func(string) (*net.Interface, error) {
-		return &net.Interface{Index: uplinkIndex, Flags: net.FlagUp | net.FlagBroadcast}, nil
-	}
+	network.state.IPv4.Links = []kernel.Link{sharedLink("link-a", uplinkIndex, uplink.local)}
 	if err := leaf.socket.conn.SetReadDeadline(time.Time{}); err != nil {
 		t.Fatal(err)
 	}

@@ -102,19 +102,13 @@ func TestDiscoverySocketThreeMemberBridgeConsumer(t *testing.T) {
 	answerTargets := make(chan answerTarget, 6)
 	for i := range members {
 		m := &members[i]
-		network := &discoveryNetwork{state: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{{Name: m.name, Prefixes: []netip.Prefix{m.prefix}}}}}}
+		network := &discoveryNetwork{state: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{sharedLink(m.name, m.index, m.prefix)}}}}
 		m.client = &Client{events: events.New(), network: network, privateKeys: []trustdoc.DeviceSigner{testSigner(discoveryKey(byte(i + 1)))}, sessions: newSessionSet()}
 		view := discoveryView(index, true)
 		view.cfg.Node = m.id
 		m.client.serving.Store(view)
 		m.d = newDiscovery(m.client)
 		m.client.discovery = m.d
-		m.d.interfaceOf = func(name string) (*net.Interface, error) {
-			if name != m.name {
-				return nil, fmt.Errorf("unrecognized discovery link %s", name)
-			}
-			return &net.Interface{Index: m.index, Flags: net.FlagUp | net.FlagBroadcast}, nil
-		}
 		m.d.transmit = func([]byte, int, netip.Addr, netip.AddrPort) error { return nil }
 		m.d.sync(time.Now())
 		if m.d.wire == nil || m.d.links[m.name] == nil {

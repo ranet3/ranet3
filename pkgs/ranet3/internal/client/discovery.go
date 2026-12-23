@@ -69,12 +69,11 @@ type discovery struct {
 	generation  uint64
 	open        func() (*discoverySocket, error)
 	transmit    func([]byte, int, netip.Addr, netip.AddrPort) error
-	interfaceOf func(string) (*net.Interface, error)
 	ready       func() error
 }
 
 func newDiscovery(c *Client) *discovery {
-	return &discovery{client: c, wake: make(chan struct{}, 1), links: make(map[string]*discoveryLink), reason: discoveryOff, lastReason: discoveryOff, random: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())), interfaceOf: net.InterfaceByName, open: listenDiscovery, ready: discoveryPlatformReady}
+	return &discovery{client: c, wake: make(chan struct{}, 1), links: make(map[string]*discoveryLink), reason: discoveryOff, lastReason: discoveryOff, random: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())), open: listenDiscovery, ready: discoveryPlatformReady}
 }
 
 func (d *discovery) signal() {
@@ -219,16 +218,16 @@ func (d *discovery) sync(now time.Time) {
 			}
 			return
 		}
-		d.wire = wire
-		d.reason = ""
 		for _, link := range d.links {
 			for id := range link.active {
-				if !wire.HasRecord(id) {
+				if key := wire.Key(id); key == nil || !key.Equal(d.wire.Key(id)) {
 					link.link.Drop(id)
 				}
 			}
 			d.observe(link, now)
 		}
+		d.wire = wire
+		d.reason = ""
 	}
 	if d.wire == nil {
 		return
@@ -305,8 +304,7 @@ func discoverySigningKey(cfg *config.Config, keys []trustdoc.DeviceSigner) (ed25
 func (d *discovery) selectLinks(links []kernel.Link) map[string]*discoveryLink {
 	out := make(map[string]*discoveryLink)
 	for _, link := range links {
-		iface, err := d.interfaceOf(link.Name)
-		if err != nil || iface == nil || iface.Index <= 0 || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagBroadcast == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		if !link.Broadcast {
 			continue
 		}
 		var prefixes []netip.Prefix
@@ -320,7 +318,7 @@ func (d *discovery) selectLinks(links []kernel.Link) map[string]*discoveryLink {
 			for _, prefix := range prefixes {
 				own = append(own, prefix.Addr())
 			}
-			out[link.Name] = &discoveryLink{name: link.Name, index: iface.Index, source: prefixes[0].Addr(), prefixes: prefixes, own: own}
+			out[link.Name] = &discoveryLink{name: link.Name, index: link.Index, source: prefixes[0].Addr(), prefixes: prefixes, own: own}
 		}
 	}
 	return out
@@ -446,11 +444,7 @@ func (d *discovery) arrival(source netip.Addr, ttl, index int) lan.Arrival {
 	}
 	for _, current := range d.client.networkState().IPv4.Links {
 		link := d.links[current.Name]
-		if link == nil || link.index != index || !sameDiscoveryPrefixes(link.prefixes, current.Prefixes) {
-			continue
-		}
-		if iface, err := d.interfaceOf(current.Name); err == nil && iface != nil && iface.Index == index &&
-			iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagBroadcast != 0 && iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0 {
+		if link != nil && link.index == index && current.Index == index && current.Broadcast && sameDiscoveryPrefixes(link.prefixes, current.Prefixes) {
 			arrival.Link, arrival.Underlay, arrival.Connected, arrival.Own = link.name, true, link.prefixes, link.own
 			break
 		}
