@@ -243,7 +243,7 @@ func orderPropertyRun(t *testing.T, fatalf func(string, ...any), steps []orderPr
 		report, _, published, _ := r.ExitReports()
 		expected := ExitReport{
 			Change: current.change, Judged: true, RoutesJudged: true, RulesJudged: true,
-			AskedKnown: true, Asked: current.asked, Switch: want,
+			AskedKnown: true, Asked: current.asked, Switch: want, StillDeleted: want != ExitSwitchDeleted && !held,
 		}
 		if published == changed || report != expected || identity(r.Table()) != current {
 			fail("published %+v with %+v in force, want a new report %+v for %+v", report, identity(r.Table()), expected, current)
