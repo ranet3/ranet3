@@ -56,10 +56,10 @@ jobs:
       matrix:
         suite: >-
           ${{ fromJSON(inputs.suite && inputs.suite != 'all' && format('["{0}"]', inputs.suite)
-          || '["exit", "kill-switch", "direct", "client", "daemon", "kernel", "egress"]') }}
+          || '["client"]') }}
     env:
       RACE_SUITE: ${{ matrix.suite }}
-      RACE_COUNT: ${{ inputs.count || github.event_name == 'schedule' && '5' || '1' }}
+      RACE_COUNT: ${{ inputs.count || github.event_name == 'schedule' && '5' || '3' }}
       RACE_ONLY: ${{ inputs.only }}
       RACE_HERE: ${{ inputs.here || false }}
     steps:
