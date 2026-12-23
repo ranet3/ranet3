@@ -846,7 +846,8 @@ func (f *BorderFilter) setConfig(cfg *egress.Border) error {
 
 // Apply waits for the pass using this configuration to read its host state
 // back. A failed or timed-out pass leaves the requested policy in the filter
-// for retries, never reverting to an older, wider policy.
+// for retries, never reverting to an older, wider policy. An answer that is
+// there as the wait ends stands.
 func (f *BorderFilter) Apply(ctx context.Context, cfg egress.Border) error {
 	f.applyMu.Lock()
 	defer f.applyMu.Unlock()
@@ -869,10 +870,15 @@ func (f *BorderFilter) Apply(ctx context.Context, cfg egress.Border) error {
 		err = fmt.Errorf("antispoof filter readback: %w", ctx.Err())
 	}
 	f.waitMu.Lock()
+	defer f.waitMu.Unlock()
 	if f.pending == request {
 		f.pending = nil
 	}
-	f.waitMu.Unlock()
+	// a pass answers under waitMu, so none can answer from here on
+	select {
+	case err = <-request.done:
+	default:
+	}
 	return err
 }
 

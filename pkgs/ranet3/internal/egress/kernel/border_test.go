@@ -356,6 +356,50 @@ func TestBorderApplyStopsWaitingWhenCanceled(t *testing.T) {
 	}
 }
 
+// endedWait is a wait that has ended as its caller comes to wait, right after during has run
+type endedWait struct {
+	context.Context
+	during func()
+}
+
+func (w endedWait) Done() <-chan struct{} {
+	w.during()
+	return w.Context.Done()
+}
+
+// An answer that is there as the wait for it ends stands, whether the pass
+// read the host back or found it not ready, so a request the host did read
+// back is never taken for one it did not. The select over the 2 picks either
+// at random, so each case runs answeredTries times.
+func TestBorderApplyTakesAnAnswerThatIsThereAsItsWaitEnds(t *testing.T) {
+	const answeredTries = 64
+	for name, unready := range map[string]string{
+		"read back": "",
+		"not ready": "the host did not enable the filter",
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := &fakeBorder{}
+			f, err := startBorderFilter(overlay(t, "192.0.2.0/24"), borderRuntime(nil), be)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close() })
+			be.mu.Lock()
+			be.unready = unready
+			be.mu.Unlock()
+			ended, cancel := context.WithCancel(context.Background())
+			cancel()
+			next := overlay(t, "192.0.2.0/24", "198.51.100.0/24")
+			for try := range answeredTries {
+				err := f.Apply(endedWait{ended, func() { _ = f.reconcile() }}, *next)
+				if unready == "" && err != nil || unready != "" && (err == nil || !strings.Contains(err.Error(), unready)) {
+					t.Fatalf("try %d: the request was answered %v, want the answer of the pass that ran before its wait ended, %q", try, err, unready)
+				}
+			}
+		})
+	}
+}
+
 // A request that waits for its configuration is answered by a pass that read
 // the host back, also where a wake of the routes runs the pass and finds the
 // rules and the sets as the last pass read them, which reads nothing where no
