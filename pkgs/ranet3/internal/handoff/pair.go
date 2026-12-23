@@ -28,9 +28,13 @@ type Family struct {
 
 // Host describes the network of this host.
 // Links leaves out the mesh's own interface. Held is every address of the host, that interface's included.
+// Near is every network the host is on, whether or not a direct session can use its link.
+// Outer has one entry of each family at most, and none for a family no peer told it of.
 type Host struct {
 	IPv4, IPv6 Family
 	Held       []netip.Addr
+	Near       []netip.Prefix
+	Outer      []Outer
 	Overlay    []netip.Prefix
 }
 
@@ -44,6 +48,11 @@ type Pair struct {
 type local struct {
 	link   string
 	prefix netip.Prefix
+}
+
+// holds reports whether one of own has address
+func holds(own []local, address netip.Addr) bool {
+	return slices.ContainsFunc(own, func(l local) bool { return l.prefix.Addr() == address })
 }
 
 // Usable reports whether this host has an address to list.
@@ -158,15 +167,17 @@ func (f *failures) forget(address netip.Addr) {
 	*f = slices.DeleteFunc(*f, func(e failure) bool { return e.address == address })
 }
 
+// rank is 0 for an address that is not behind the others, and grows with how late it went there
+func (f failures) rank(address netip.Addr) int {
+	if at := f.index(address); at >= 0 && f[at].behind {
+		return at + 1
+	}
+	return 0
+}
+
 // order puts the addresses that went behind after all others, the longest ago first
 func (f failures) order(own []local) {
-	rank := func(l local) int {
-		if at := f.index(l.prefix.Addr()); at >= 0 && f[at].behind {
-			return at + 1
-		}
-		return 0
-	}
-	slices.SortStableFunc(own, func(a, b local) int { return cmp.Compare(rank(a), rank(b)) })
+	slices.SortStableFunc(own, func(a, b local) int { return cmp.Compare(f.rank(a.prefix.Addr()), f.rank(b.prefix.Addr())) })
 }
 
 func (a *Attempt) candidates(h Host) []local {
@@ -175,29 +186,57 @@ func (a *Attempt) candidates(h Host) []local {
 	return own
 }
 
-// List returns the addresses this end's question names, and none for an attempt that is over or a refusal.
-// It is called for an attempt this end began when the other end has proved itself,
-// before the checks that can still end the attempt, because the other end holds a place from then on.
+// Proved has the next question wait for the place the other end holds from its proof on, whatever becomes of a, which this end began.
+func (t *Table) Proved(a *Attempt, now time.Duration) { a.entry.hold(now + answeredPlace) }
+
+// List returns the addresses on links this end's question names, and none for an attempt that is over or a refusal.
+// It leaves room for the outer addresses that need a place of their own, which ListPublic returns.
 func (t *Table) List(a *Attempt, h Host, now time.Duration) []netip.Addr {
-	if a.entry != nil {
-		a.entry.hold(now + answeredPlace)
-	}
 	if a.over {
 		return nil
 	}
-	a.listed = nil
-	var listed []netip.Addr
-	for _, l := range a.candidates(h) {
-		if address := l.prefix.Addr(); len(listed) < maxListed && !slices.Contains(listed, address) {
-			a.listed, listed = append(a.listed, l), append(listed, address)
+	own := a.candidates(h)
+	var links []local
+	for _, l := range own {
+		if !holds(links, l.prefix.Addr()) {
+			links = append(links, l)
 		}
+	}
+	outers := t.outers(a, h, now)
+	a.outers = nil
+	for {
+		a.listed = links[:min(len(links), maxListed-len(a.outers))]
+		var unlisted []Outer
+		for _, o := range outers {
+			if !a.covers(o, own) {
+				unlisted = append(unlisted, o)
+			}
+		}
+		// with less room for links, another outer address can be none of them
+		if len(unlisted) == len(a.outers) {
+			break
+		}
+		a.outers = unlisted
+	}
+	var listed []netip.Addr
+	for _, l := range a.listed {
+		listed = append(listed, l.prefix.Addr())
 	}
 	return listed
 }
 
-// Lists reports whether this end's question names an address of an interface that matches holds for.
+// covers reports whether o needs no place of its own, since no NAT changes it and a listed address of own is the same or beside it on its interface and network.
+func (a *Attempt) covers(o Outer, own []local) bool {
+	return o.Address == o.Local && slices.ContainsFunc(own, func(l local) bool {
+		address := l.prefix.Addr()
+		return holds(a.listed, address) && (address == o.Address.Addr() || l.link == o.Link && l.prefix.Contains(o.Address.Addr()))
+	})
+}
+
+// Lists reports whether this end's question names an address, on a link or an outer one, of an interface that matches holds for.
 func (a *Attempt) Lists(matches func(link string) bool) bool {
-	return slices.ContainsFunc(a.listed, func(l local) bool { return matches(l.link) })
+	return slices.ContainsFunc(a.listed, func(l local) bool { return matches(l.link) }) ||
+		slices.ContainsFunc(a.outers, func(o Outer) bool { return matches(o.Link) })
 }
 
 // Choose answers the other end's question with the first listed address that is on a network of this host.
@@ -219,12 +258,15 @@ func (t *Table) Choose(a *Attempt, h Host, listed []netip.Addr) (Pair, bool) {
 // Accept checks the addresses the other end chose, before this end dials.
 // lost is whether this host can no longer use its own one. The attempt has then ended without a failure,
 // and the next demand waits as long as after one.
+// An outer address that no NAT changes can be of a link List had no room for. Where this host still has it, but on no such link, AcceptPublic decides.
 func (t *Table) Accept(a *Attempt, h Host, own, remote netip.Addr, now time.Duration) (pair Pair, lost, ok bool) {
-	if a.over || !slices.ContainsFunc(a.listed, func(l local) bool { return l.prefix.Addr() == own }) {
+	listed := holds(a.listed, own)
+	outer := slices.ContainsFunc(a.outers, func(o Outer) bool { return o.Address == o.Local && o.Address.Addr() == own })
+	if a.over || !listed && !outer {
 		return Pair{}, false, false
 	}
 	usable := h.at(own)
-	if len(usable) == 0 {
+	if len(usable) == 0 && (listed || !slices.Contains(h.Held, own)) {
 		a.over = true
 		a.entry.absent.Fail(now)
 		return Pair{}, true, false
