@@ -331,8 +331,8 @@ func (b *udpBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 }
 
 // leavePeer connects raw's socket to its own address in the place of its peer's, so what the peer sends from now on goes to another socket
-// without it linux may go on handing the socket that, ahead of one connected to the peer since, and what comes between the last look at the queue and the close is lost
-// a host that lost the address refuses the connect, and nothing reaches the socket there either
+// what comes between the last look at the queue and the close would be lost otherwise, and before linux 5.4 it still is where a hash picks the socket among those bound to its address
+// nothing comes to an address the host lost, from which IPv4 refuses the connect and IPv6 may not
 func leavePeer(raw syscall.RawConn) {
 	_ = raw.Control(func(fd uintptr) {
 		if own, err := unix.Getsockname(int(fd)); err == nil {

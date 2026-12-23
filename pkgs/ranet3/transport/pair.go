@@ -5,10 +5,8 @@ package transport
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -53,7 +51,7 @@ type pairSocket interface {
 }
 
 // errPairEmptied ends the reads of a socket its pair let go of
-var errPairEmptied = fmt.Errorf("transport: the socket its pair let go of is empty: %w", os.ErrDeadlineExceeded)
+var errPairEmptied = errors.New("transport: the socket its pair let go of is empty")
 
 // the reasons a pair's socket closes, which its event names
 const (
@@ -110,9 +108,9 @@ type pairTable struct {
 	leaving []leavingSocket
 	// open counts the sockets open, those in leaving among them, and opening, which pairCap bounds
 	open int
-	// gen moves on when every socket is dropped, which discards an open that raced the drop
+	// gen moves on when every socket is dropped, which has the socket of an open that raced the drop leave as well
 	gen uint64
-	// fallbacks counts the sockets a send or a read failed on, whose pairs went back to the shared socket
+	// fallbacks counts the sockets a send or a read failed on
 	fallbacks atomic.Uint64
 	// connectsFailed counts the connects that failed, whose pairs stay on the shared socket until the next sweep
 	connectsFailed atomic.Uint64
@@ -141,6 +139,7 @@ type pair struct {
 	// held stops another open until the next sweep, once an open started, failed or was refused
 	// it is set under pairTable.mu with opening, and a sweep or a drop clears it only for a pair with neither a socket nor a connect
 	// so one connect runs at a time, and a socket that fails leaves its pair on the shared socket until the next sweep
+	// a pair that waits for a leaving socket is not held, so its next bytes ask again
 	held atomic.Bool
 }
 
@@ -166,6 +165,9 @@ func (h *Hub) startPair(p *pair) (uint64, bool) {
 	t := h.pairs
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.waitsForLeaving(p) {
+		return 0, false
+	}
 	if p.held.Swap(true) || p.refs == 0 || t.open >= pairCap || h.closed.Load() {
 		return 0, false
 	}
@@ -174,9 +176,18 @@ func (h *Hub) startPair(p *pair) (uint64, bool) {
 	return t.gen, true
 }
 
+// waitsForLeaving reports whether p opens nothing until a socket in leaving closed, t.mu held
+// one to p's peer has it wait, since darwin connects no second socket between the same two addresses and ports, whatever interface each is scoped to
+// the peer alone is compared, since the key of a pair whose route picks the address has none
+// any has it wait where the leaving ones fill the cap
+func (t *pairTable) waitsForLeaving(p *pair) bool {
+	return t.open >= pairCap && t.open-len(t.leaving) < pairCap ||
+		slices.ContainsFunc(t.leaving, func(left leavingSocket) bool { return left.pair.key.remote == p.key.remote })
+}
+
 // openPair connects the socket startPair claimed for p and starts reading it into the hub's receive path
 // a socket that cannot take the mode of its fragmenting family fails as a connect does
-// an open that every socket's drop overtook leaves p free to open again
+// a socket whose connect the end of p's last session or a change of the network overtook leaves as one p let go of, since the peer's datagrams can be queued in it, and the change leaves p free to open again
 func (h *Hub) openPair(p *pair, gen uint64) {
 	t := h.pairs
 	socket, receive, err := t.connector.connectPair(p.key)
@@ -188,7 +199,7 @@ func (h *Hub) openPair(p *pair, gen uint64) {
 			_ = socket.Close()
 		}
 	}
-	if err != nil || p.refs == 0 || t.gen != gen || h.closed.Load() {
+	if err != nil || h.closed.Load() {
 		t.open--
 		if err != nil {
 			t.connectsFailed.Add(1)
@@ -204,16 +215,21 @@ func (h *Hub) openPair(p *pair, gen uint64) {
 			return
 		}
 		_ = socket.Close()
-		if t.gen != gen {
-			p.held.Store(false)
-		}
 		return
 	}
-	p.used.Store(true)
-	p.socket.Store(&socket)
 	slog.Debug("transport connected a socket to a busy peer", "local", socket.local(), "remote", p.key.remote)
 	t.record("transport.pair.connected", p, socket)
 	go h.receiveLoop(socketPair, receive, func(err error) { h.readEnded(p, &socket, err) })
+	switch {
+	case p.refs == 0:
+		t.leave(p, &socket, pairReleasedClose)
+	case t.gen != gen:
+		t.leave(p, &socket, pairNetworkClose)
+		p.held.Store(false)
+	default:
+		p.used.Store(true)
+		p.socket.Store(&socket)
+	}
 }
 
 // readEnded closes p's socket after its reads ended with err, errPairEmptied for one p let go of whose queue is empty
@@ -280,13 +296,13 @@ func (t *pairTable) failed(p *pair, socket *pairSocket, err error) {
 	_ = (*socket).Close()
 	t.open--
 	t.fallbacks.Add(1)
-	slog.Info("transport closed the socket connected to a peer after it failed, and sends to the peer take the shared socket",
+	slog.Info("transport closed a socket connected to a peer after it failed",
 		"local", (*socket).local(), "remote", p.key.remote, "err", err)
 	t.record("transport.pair.closed", p, *socket, slog.String("reason", pairFailedClose), slog.String("err", err.Error()))
 }
 
 // dropPairs has every pair let go of its socket for reason
-// a busy pair connects again at its next send, from the address its pair names then
+// a busy pair connects again at its next send once that socket closed, from the address its pair names then
 // a hub that closes hands out nothing more, so it closes the sockets that pairs let go of before as well
 func (h *Hub) dropPairs(reason string) {
 	t := h.pairs
@@ -338,7 +354,7 @@ func (h *Hub) PairSockets() int {
 	return t.open
 }
 
-// PairFallbacks is how many sockets connected to one peer a send or a read failed on, whose traffic then took the shared socket
+// PairFallbacks is how many sockets connected to one peer closed because a send or a read on them failed
 func (h *Hub) PairFallbacks() uint64 {
 	if h.pairs == nil {
 		return 0
@@ -357,9 +373,14 @@ func (h *Hub) PairConnectsFailed() uint64 {
 // closeSocket has p let go of its socket for reason, whose reader closes it once it is empty, t.mu held
 func (t *pairTable) closeSocket(p *pair, reason string) {
 	if socket := p.socket.Swap(nil); socket != nil {
-		t.leaving = append(t.leaving, leavingSocket{p, socket, reason})
-		(*socket).empty()
+		t.leave(p, socket, reason)
 	}
+}
+
+// leave has the reader of socket, which p does not hold, close it for reason once it is empty, t.mu held
+func (t *pairTable) leave(p *pair, socket *pairSocket, reason string) {
+	t.leaving = append(t.leaving, leavingSocket{p, socket, reason})
+	(*socket).empty()
 }
 
 // closed closes the socket of left, which is no longer in t.leaving, t.mu held

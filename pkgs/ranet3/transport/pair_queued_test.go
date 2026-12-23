@@ -20,12 +20,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// pairChanges is how many changes of the network a test has, each right behind a burst of pairBurst datagrams, and pairFloods how many it has where the datagrams never end
+// pairChanges is how many changes of the network a test has, each right behind a burst of pairBurst datagrams
 const (
 	pairChanges = 200
 	pairBurst   = 16
-	pairFloods  = 20
 )
+
+// pairFloods is how many changes a test has where the datagrams never end, pairQueue how many are sent ahead of each and pairRefill how many after each read
+const (
+	pairFloods = 20
+	pairQueue  = 64
+	pairRefill = 8
+)
+
+// delivered waits until what peer sent has reached the queues it goes to
+// darwin's loopback hands datagrams on behind the send, one after another, so one from peer to itself comes last
+func delivered(t *testing.T, peer *net.UDPConn) {
+	t.Helper()
+	marker := []byte("everything before is delivered")
+	if _, err := peer.WriteToUDP(marker, peer.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	readFrom(t, peer, marker)
+}
 
 // waitForSockets waits until hub counts no more than count sockets connected to one peer
 func waitForSockets(t *testing.T, hub *Hub, count int) {
@@ -65,6 +82,7 @@ func TestNetworkChangeKeepsWhatIsQueued(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					delivered(t, peer)
 					hub.NetworkChanged()
 					for i, want := range burst[2:] {
 						if got, err := reader.next(time.Now().Add(arrivalBudget)); err != nil || !bytes.Equal(got, want) {
@@ -103,32 +121,44 @@ func TestHubClosesASocketStillLeaving(t *testing.T) {
 	}
 }
 
-// a peer that never stops sending keeps no socket open past a change of the network
+// answeredPairs connects sockets whose every read has their peer send pairRefill more, which is more than a read takes
+type answeredPairs struct {
+	pairConnector
+	refill func()
+}
+
+func (c *answeredPairs) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
+	socket, receive, err := c.pairConnector.connectPair(k)
+	return socket, func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
+		n, err := receive(pool, bufs, sizes, endpoints, records, refused)
+		if n > 0 {
+			c.refill()
+		}
+		return n, err
+	}, err
+}
+
+// a peer that sends more for all that is read keeps no socket open past a change of the network
+// on linux both its connect to its own address and the bound on its reading see to that, and on darwin the bound alone
 func TestNetworkChangeClosesTheSocketOfAPeerThatKeepsSending(t *testing.T) {
 	hub, peer, mux := pairHub(t, "udp4", "127.0.0.1")
 	if err := mux.RegisterESP(pairTestSPI); err != nil {
 		t.Fatal(err)
 	}
-	to, stop, stopped := net.UDPAddrFromAddrPort(hubAddr(peer, hub)), make(chan struct{}), make(chan struct{})
-	defer func() { close(stop); <-stopped }()
-	go func() {
-		defer close(stopped)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				if _, err := peer.WriteToUDP(binary.BigEndian.AppendUint64(nil, pairTestSPI<<32), to); err != nil {
-					t.Error(err)
-					return
-				}
+	to, datagram := net.UDPAddrFromAddrPort(hubAddr(peer, hub)), binary.BigEndian.AppendUint64(nil, pairTestSPI<<32)
+	send := func(count int) {
+		for range count {
+			if _, err := peer.WriteToUDP(datagram, to); err != nil {
+				t.Error(err)
 			}
 		}
-	}()
+	}
+	hub.pairs.connector = &answeredPairs{hub.pairs.connector, func() { send(pairRefill) }}
 	for range pairFloods {
 		if openNow(mux).socket.Load() == nil {
 			t.Fatal("the pair opened no socket")
 		}
+		send(pairQueue)
 		hub.NetworkChanged()
 		waitForNoSocket(t, hub)
 	}

@@ -270,14 +270,14 @@ func (m *pairMachine) leave(peer int) {
 }
 
 // carry models n bytes p carried, and takes the connect the hub starts past the threshold
-// a pair with a socket only marks it used, and one held off waits for the next sweep
+// a pair with a socket only marks it used, one held off waits for the next sweep, and one whose peer a leaving socket is still connected to for its close
 func (m *pairMachine) carry(tc hegel.TestCase, p *pairModel, n int) {
 	if p.socket {
 		p.used = true
 		return
 	}
 	p.carried += n
-	if p.carried < pairThreshold || p.held {
+	if p.carried < pairThreshold || p.held || slices.ContainsFunc(m.leaving, func(left leavingModel) bool { return left.peer == p.peer }) {
 		return
 	}
 	p.held = true
@@ -404,7 +404,7 @@ func (m *pairMachine) RuleBusy(tc hegel.TestCase) {
 	m.settle(tc)
 }
 
-// RuleConnect ends one connect the model holds, which the hub keeps only for a pair it still holds since no drop overtook it
+// RuleConnect ends one connect the model holds, whose socket the hub keeps only for a pair it still holds since no drop overtook it, and any other leaves
 func (m *pairMachine) RuleConnect(tc hegel.TestCase) {
 	tc.Assume(len(m.pending) > 0)
 	i := hegel.Draw(tc, hegel.Integers(0, len(m.pending)-1))
@@ -427,7 +427,11 @@ func (m *pairMachine) RuleConnect(tc hegel.TestCase) {
 		}
 		m.want = append(m.want, fmt.Sprintf("transport.pair.failed local=%s remote=%s %s", local, m.keys[p.peer].remote, slog.String("err", failed[outcome].Error())))
 	case p.refs == 0:
+		m.recorded(p.peer, "connected")
+		m.leaving = append(m.leaving, leavingModel{p.peer, pairReleasedClose, pending.connect.socket})
 	case pending.gen != m.gen:
+		m.recorded(p.peer, "connected")
+		m.leaving = append(m.leaving, leavingModel{p.peer, pairNetworkClose, pending.connect.socket})
 		p.held = false
 	default:
 		p.socket, p.used, p.refuses, p.stuck = true, true, outcome == pairRefuses, outcome == pairStuck
@@ -591,6 +595,7 @@ func (m *pairMachine) InvariantPairsAgreeWithTheModel(tc hegel.TestCase) {
 // a socket closes when it carried nothing for a sweep, when its last mux closes or moves to another peer, when the network changes and when a send, a read or a move of its mode fails
 // the last three leave the pair on the shared socket until the next sweep and count a fallback, and a socket that cannot take the mode it connects into fails as a connect does
 // a socket that did not fail stays open, and is sent on no more, until what was queued in it is read, and one whose read fails before that counts as failed
+// no pair to its peer connects before it closed
 // every socket the hub opens or closes is recorded with why, and whatever is open or connecting when the hub closes closes with it
 func TestPairSocketsAgreeWithTheModel(t *testing.T) {
 	var peers []netip.AddrPort

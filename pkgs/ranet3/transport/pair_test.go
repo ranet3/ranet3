@@ -178,9 +178,12 @@ func holdsSocket(hub *Hub, p *pair) bool {
 	return p.socket.Load() != nil
 }
 
-// openNow opens m's pair on the calling goroutine, as carry does once the pair is busy, whatever held the open off
+// openNow opens m's pair on the calling goroutine, as carry does once the pair is busy, whatever held the open off and once no leaving socket does
 func openNow(m *Mux) *pair {
 	p := m.pairFor(m.Endpoint())
+	for deadline := time.Now().Add(arrivalBudget); waitsForLeaving(m.hub, p) && time.Now().Before(deadline); {
+		time.Sleep(pairPoll)
+	}
 	if p.socket.Load() == nil {
 		p.held.Store(false)
 		if gen, ok := m.hub.startPair(p); ok {
@@ -188,6 +191,13 @@ func openNow(m *Mux) *pair {
 		}
 	}
 	return p
+}
+
+// waitsForLeaving reports whether a leaving socket keeps p from opening one
+func waitsForLeaving(hub *Hub, p *pair) bool {
+	hub.pairs.mu.Lock()
+	defer hub.pairs.mu.Unlock()
+	return hub.pairs.waitsForLeaving(p)
 }
 
 // waitForOpen waits until no connect for p runs
@@ -580,8 +590,8 @@ func TestPairSocketGoesPastAPortUnreachable(t *testing.T) {
 			if err := conn.SetReadDeadline(time.Now().Add(pairQuiet)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := receive(new(blockPool), make([][]byte, 1), make([]int, 1), make([]Endpoint, 1), make([]receiveRecord, 1), new(refusals)); !errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatalf("a read after a port unreachable answered %v, want it to read on until its deadline", err)
+			if _, err := receive(new(blockPool), make([][]byte, 1), make([]int, 1), make([]Endpoint, 1), make([]receiveRecord, 1), new(refusals)); !errors.Is(err, errPairEmptied) {
+				t.Fatalf("a read after a port unreachable answered %v, want it to read on until its deadline, which ends the reads of a pair's socket", err)
 			}
 		})
 	}
@@ -781,6 +791,7 @@ func TestPairConnectsOnceAcrossASweepOrADrop(t *testing.T) {
 				t.Fatalf("the connect a %s ran across kept its socket %v, want %v", drop.name, kept, drop.kept)
 			}
 			if !drop.kept {
+				waitForNoSocket(t, hub)
 				hub.carry(p, pairThreshold)
 				if !waitForSocket(p) {
 					t.Fatal("the pair whose connect the drop overtook did not connect again")
@@ -799,15 +810,17 @@ func TestPairConnectsOnceAcrossASweepOrADrop(t *testing.T) {
 	}
 }
 
-// a connect that ends after its pair's last session ended, or once the hub began to close, keeps no socket and records none
+// a connect that ends after its pair's last session ended, or once the hub began to close, keeps no socket
+// the first is recorded as one the pair let go of, and nothing is once the hub closes
 func TestConnectThatOutlivesItsPairKeepsNoSocket(t *testing.T) {
 	for _, end := range []struct {
-		name string
-		act  func(*Hub, *Mux)
+		name     string
+		act      func(*Hub, *Mux)
+		recorded []string
 	}{
-		{"its last session ends", func(_ *Hub, m *Mux) { _ = m.Close() }},
+		{"its last session ends", func(_ *Hub, m *Mux) { _ = m.Close() }, []string{"transport.pair.connected", "transport.pair.closed reason=" + pairReleasedClose}},
 		// the hub marks itself closed before it drops every socket, and a connect can end between the two
-		{"the hub begins to close", func(h *Hub, _ *Mux) { h.closed.Store(true) }},
+		{"the hub begins to close", func(h *Hub, _ *Mux) { h.closed.Store(true) }, nil},
 	} {
 		t.Run(end.name, func(t *testing.T) {
 			events := &eventLog{}
@@ -831,12 +844,18 @@ func TestConnectThatOutlivesItsPairKeepsNoSocket(t *testing.T) {
 			end.act(hub, mux)
 			close(fake.release)
 			waitForOpen(t, hub, p)
+			waitForNoSocket(t, hub)
 			sockets := fake.connected()
 			if len(sockets) != 1 || !sockets[0].isClosed() || p.socket.Load() != nil || hub.PairSockets() != 0 {
 				t.Fatalf("once %s, the connect kept its socket, and the hub counts %d sockets", end.name, hub.PairSockets())
 			}
-			if got := events.recorded(); len(got) != 0 {
-				t.Fatalf("once %s, the hub recorded %q for the connect, want nothing", end.name, got)
+			var want []string
+			for _, line := range end.recorded {
+				kind, reason, _ := strings.Cut(line, " ")
+				want = append(want, strings.TrimSpace(fmt.Sprintf("%s local=%s remote=%s %s", kind, fakeLocal, p.key.remote, reason)))
+			}
+			if got := events.recorded(); !slices.Equal(got, want) {
+				t.Fatalf("once %s, the hub recorded %q for the connect, want %q", end.name, got, want)
 			}
 		})
 	}

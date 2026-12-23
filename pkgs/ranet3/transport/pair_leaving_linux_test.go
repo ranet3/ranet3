@@ -80,3 +80,37 @@ func TestSocketItsPairLeftLeavesItsPeer(t *testing.T) {
 		})
 	}
 }
+
+// what a peer sends right behind a change of the network arrives once, on the leaving socket or on the shared one
+func TestPeerIsHeardWhileASocketLeaves(t *testing.T) {
+	hub, peer, mux := pairHub(t, "udp4", "127.0.0.1")
+	if err := mux.RegisterESP(pairTestSPI); err != nil {
+		t.Fatal(err)
+	}
+	to, reader := net.UDPAddrFromAddrPort(hubAddr(peer, hub)), newESPReader(mux)
+	for change := range pairChanges {
+		if openNow(mux).socket.Load() == nil {
+			t.Fatal("the pair opened no socket")
+		}
+		hub.NetworkChanged()
+		missing := make(map[uint32]bool)
+		for i := range pairBurst {
+			number := uint32(change*pairBurst + i)
+			missing[number] = true
+			if _, err := peer.WriteToUDP(binary.BigEndian.AppendUint64(nil, pairTestSPI<<32|uint64(number)), to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range pairBurst {
+			datagram, err := reader.next(time.Now().Add(arrivalBudget))
+			if err != nil {
+				t.Fatalf("change %d: %v with %d datagrams missing", change, err, len(missing))
+			}
+			if number := binary.BigEndian.Uint32(datagram[4:]); !missing[number] {
+				t.Fatalf("change %d: datagram %d came twice or was never sent", change, number)
+			} else {
+				delete(missing, number)
+			}
+		}
+	}
+}

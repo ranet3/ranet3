@@ -443,21 +443,25 @@ A socket connected to 1 peer closes:
 - when the last session sending on it ends, or moves to another address.
 - on a move of the host's default or one of its addresses, as
   [moving hosts](#moving-hosts) describes. A busy pair connects again at its
-  next send, from the address its pair names then.
+  next send once that socket closed, from the address its pair names then.
 - on macOS, when the selection names another interface for the peer. The next
-  send connects a socket on that interface.
+  send once that socket closed connects one on that interface.
 - when a read on it fails other than for an ICMP error, or a send fails other
   than once for an ICMP error, as below, or for a refusal of its segments, as
   [path MTU](#path-mtu) describes. Its datagrams then leave the shared socket,
   and the pair waits for the next sweep before it connects again.
 
 Unless it failed or the transport closed, such a socket is read empty before it
-closes, so no datagram the kernel already queued in it is lost. Nothing is sent
-on it by then. On Linux the daemon first connects it to its own address, so what
-the peer sends from then on goes to another socket. macOS would take the address
-from the socket with that, so there a datagram that comes between the last read
-and the close is lost. The reading takes at most 100 milliseconds, and until the
-socket closes it counts toward the 256.
+closes, so what the kernel already queued in it is not lost. The reading takes
+at most 100 milliseconds, and what is still queued then is lost. By then nothing
+is sent on the socket. Until it closes it counts toward the 256, and what goes
+to the peer leaves the shared socket.
+
+On Linux the daemon connects such a socket to its own address before it reads it
+empty. From Linux 5.4 on, what the peer sends after that goes to another socket.
+macOS would take the address from the socket with that connect. There, and on
+older kernels, a datagram that comes between the last look at the queue and the
+close is lost.
 
 The kernel hands a connected socket the ICMP errors its datagrams draw, such as
 a port unreachable from a peer that restarted or a smaller path MTU from a hop

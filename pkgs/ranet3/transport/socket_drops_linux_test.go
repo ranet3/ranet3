@@ -200,7 +200,7 @@ func (p *dropProbe) take(most int) int {
 			p.t.Fatal(err)
 		}
 		n, err := p.receive(&p.pool, p.bufs[:], p.sizes[:], make([]Endpoint, espSendBatch), make([]receiveRecord, espSendBatch), new(refusals))
-		if errors.Is(err, os.ErrDeadlineExceeded) {
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errPairEmptied) {
 			return got
 		}
 		if err != nil {
