@@ -114,7 +114,6 @@ in
         exit 1
       fi
       trap 'if [ -d "$ranet3_lock" ] && [ -O "$ranet3_lock" ]; then rmdir "$ranet3_lock"; fi' EXIT
-      umask 077
       if [ -e "$ranet3_record" ] || [ -L "$ranet3_record" ]; then
         if [ ! -f "$ranet3_record" ] || [ -L "$ranet3_record" ] || [ ! -O "$ranet3_record" ] || [ "$(stat -c '%a' "$ranet3_record" 2>/dev/null || stat -f '%Lp' "$ranet3_record")" != 600 ]; then
           echo "ranet3: firewall custody record is not a private regular root-owned file" >&2
@@ -164,7 +163,8 @@ in
         fi
       else
         ${socketfilterfw} --add "$ranet3_app" || exit 1
-        printf '%s\n' "$ranet3_app" >> "$ranet3_record" || exit 1
+        # the umask ends with the subshell, since later steps make directories under /etc with the activation's own
+        (umask 077 && printf '%s\n' "$ranet3_app" >> "$ranet3_record") || exit 1
       fi
       ${socketfilterfw} --unblockapp "$ranet3_app" || exit 1
       while IFS= read -r ranet3_entry; do

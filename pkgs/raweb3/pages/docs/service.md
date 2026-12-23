@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-22
+updated: 2026-12-23
 order: 40
 ---
 
@@ -466,7 +466,7 @@ The nix-darwin module, `darwinModules.ranet3`, takes the same options and runs
 the daemon from `launchd.daemons.ranet3`. The log file takes the place of the
 journal. The `modules` check evaluates the module on Linux beside a stand-in for
 the nix-darwin options it reads and sets, and runs its activation steps below
-with stand-ins for `ranet3` and `launchctl`.
+with stand-ins for `ranet3`, `launchctl` and `socketfilterfw`.
 
 | Key                                    | Value                                                                                                             |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -501,13 +501,15 @@ The daemon keeps the flag `ranet3 down` writes and `babel.json` in
 `/var/db/ranet3`, its default state directory on macOS, and makes the directory
 at mode 0700 the first time, which leaves the job no `--state-dir` to pass.
 
-The module adds 2 activation steps. In `preActivation` it compares the job's
-plist with the copy in `/Library/LaunchDaemons`. A new build, or a change to
-`package`, `logLevel`, `extraArgs`, `group` or `logFile`, changes the plist.
-Where the copies match, the second step asks `launchctl print` for the job in
-the system domain. If the copies differ or either check fails, the step exits 0
-without asking for a reload. Otherwise it runs `ranet3 reload`, with the last
-`--control` that `extraArgs` gives.
+The module adds 2 activation steps for the job, and with `openFirewall` a third
+for the [application firewall](#the-application-firewall-on-macos). In
+`preActivation` it compares the job's plist with the copy in
+`/Library/LaunchDaemons`. A new build, or a change to `package`, `logLevel`,
+`extraArgs`, `group` or `logFile`, changes the plist. Where the copies match,
+the second step asks `launchctl print` for the job in the system domain. If the
+copies differ or either check fails, the step exits 0 without asking for a
+reload. Otherwise it runs `ranet3 reload`, with the last `--control` that
+`extraArgs` gives.
 
 The second step runs in `postActivation` past `mkAfter`, after a key or trust
 document that a secrets tool installs there at `mkAfter`. Where the running
@@ -537,8 +539,28 @@ and the trust document. The daemon's own wait for them, as
 until both exist, whether `settings` or a `configFile` set by hand names them,
 so the daemon does not exit and come back through `KeepAlive` in the meantime.
 
+## The application firewall on macOS
+
 `openFirewall` lets the binary through the application firewall when the
-configuration is activated. Every build is a store path of its own, and
-`socketfilterfw --add` never removes an entry, so activation also removes the
-entries earlier builds left. An entry it cannot remove, or a listing that fails,
-is reported and does not stop the activation.
+configuration is activated, in a step that runs before nix-darwin's
+[`etc` and `launchd` steps](https://github.com/nix-darwin/nix-darwin/blob/ff0e21a414d4547183396da1b44a66f2577b65e9/modules/system/activation-scripts.nix#L118-L128).
+Every build is a store path of its own, and `socketfilterfw --add` never removes
+an entry, so the step records each entry it adds in
+`/var/db/ranet3-firewall-apps` and removes the recorded entries of earlier
+builds. It leaves every other entry alone.
+
+The activation ends at this step where:
+
+- The lock `/var/db/ranet3-firewall-apps.lock` is there. An activation holds it
+  to its end, and one that was killed leaves it behind. Where no activation
+  runs, remove it with `sudo rmdir /var/db/ranet3-firewall-apps.lock`.
+- The current build's entry is listed and not recorded. Remove it with
+  `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --remove <path>`, with
+  the path `--listapps` prints.
+- The record is no regular file of root's at mode 0600, holds a line that is no
+  store path of `ranet3`, or cannot be written.
+- `socketfilterfw` fails, or prints a listing the step cannot read.
+
+Then activate again. The firewall may have changed before the step ended: the
+current build's entry can be there already, and that of the build that still
+runs can be gone.

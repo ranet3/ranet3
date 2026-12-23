@@ -163,6 +163,7 @@ let
         echo "add $2" >> "$RANET3_ROOT/firewall-calls"
         ;;
       --unblockapp)
+        [ "''${RANET3_UNBLOCK_FAIL:-no}" = no ] || exit 7
         echo "unblock $2" >> "$RANET3_ROOT/firewall-calls"
         ;;
       --remove)
@@ -172,7 +173,9 @@ let
         ;;
     esac
   '';
-  # the firewall step under the shell options nix-darwin ff0e21a4 sets at modules/system/activation-scripts.nix:88
+  # the firewall step under the shell options and the umask nix-darwin ff0e21a4 sets at
+  # modules/system/activation-scripts.nix:88 and 105. The umask it leaves goes to a file, since the later steps, which
+  # make directories under /etc, run with it
   firewallActivation =
     config:
     writeShellScript "activate-firewall" (
@@ -183,7 +186,13 @@ let
           "/var/db/ranet3-firewall-apps"
         ]
         [ (lib.getExe firewallCtl) ''"$RANET3_ROOT/lock"'' ''"$RANET3_ROOT/owned"'' ]
-        ("set -e\nset -o pipefail\n" + config.system.activationScripts.extraActivation.text)
+        ''
+          set -e
+          set -o pipefail
+          umask 0022
+          ${config.system.activationScripts.extraActivation.text}
+          umask > "$RANET3_ROOT/umask"
+        ''
     );
   foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-other/bin/other";
   priorApp = "${builtins.storeDir}/11111111111111111111111111111111-ranet3/bin/ranet3";
@@ -486,6 +495,19 @@ runCommand "ranet3-modules"
     RANET3_LIST_EMPTY=yes "$firewallOldScript"
     same "empty firewall listing allows activation" "$(cat "$RANET3_ROOT/apps")" "$firewallOldApp"
     same "empty firewall listing records custody" "$(cat "$RANET3_ROOT/owned")" "$firewallOldApp"
+    same "the umask after the firewall step" "$(cat "$RANET3_ROOT/umask")" 0022
+
+    # a step that ends between its record and its last write leaves a record the next activation takes
+    mkdir firewall-ended
+    export RANET3_ROOT=$PWD/firewall-ended
+    : > "$RANET3_ROOT/apps"
+    if RANET3_UNBLOCK_FAIL=yes "$firewallOldScript"; then
+      echo "the failed unblock let activation continue" >&2
+      failed=1
+    fi
+    same "the mode of the record a failed unblock leaves" "$(stat -c %a "$RANET3_ROOT/owned")" 600
+    "$firewallOldScript" || failed=1
+    same "the activation after a failed unblock" "$(cat "$RANET3_ROOT/firewall-calls")" "$(printf 'add %s\nunblock %s' "$firewallOldApp" "$firewallOldApp")"
 
     mkdir firewall-root
     export RANET3_ROOT=$PWD/firewall-root
@@ -505,6 +527,7 @@ runCommand "ranet3-modules"
     same "next firewall activation replaces only its own entry, not the unowned prior store path" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
     same "next firewall custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
     same "firewall removal targets" "$(grep '^remove ' "$RANET3_ROOT/firewall-calls")" "remove $firewallOldApp"
+    same "the umask after a firewall step that removes an entry" "$(cat "$RANET3_ROOT/umask")" 0022
     cp "$RANET3_ROOT/firewall-calls" "$RANET3_ROOT/before-failure"
     if RANET3_LIST_FAIL=yes "$firewallOldScript"; then
       echo "the partial firewall listing let activation continue" >&2
