@@ -15,7 +15,7 @@ type nonminimalHead struct {
 	file []byte
 }
 
-func signedNonminimalHeads(t *testing.T) ([]nonminimalHead, signedEnvelope, AuthorityKey) {
+func signedNonminimalHeads(t *testing.T) ([]nonminimalHead, AuthorityKey) {
 	t.Helper()
 	mesh := MeshID{6: 0x70, 8: 0x80}
 	body, err := encodePayload(Payload{Height: 1, Document: Document{Nodes: []Node{}}, Mesh: mesh})
@@ -47,22 +47,11 @@ func signedNonminimalHeads(t *testing.T) ([]nonminimalHead, signedEnvelope, Auth
 		bad = append(bad, file[position.start+2:]...)
 		results = append(results, nonminimalHead{position.name, bad})
 	}
-	return results, envelope, key
-}
-
-func TestSignedFileWholeEncodingIsCanonical(t *testing.T) {
-	cases, envelope, key := signedNonminimalHeads(t)
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := authenticateParsedEnvelope(test.file, envelope, []AuthorityKey{key}); err == nil || err.Error() != "trust: signed file is not canonical" {
-				t.Fatalf("accepted signed %s head that changes file encoding: %v", test.name, err)
-			}
-		})
-	}
+	return results, key
 }
 
 func TestSignedFileNonminimalHeadsRejected(t *testing.T) {
-	cases, _, key := signedNonminimalHeads(t)
+	cases, key := signedNonminimalHeads(t)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); !strings.Contains(envelopeFault(err), "nonminimal byte string length") {
@@ -94,7 +83,7 @@ func TestSignedFileRejectsNoncanonicalPayload(t *testing.T) {
 	}
 }
 
-func TestSignedFileEnvelopeRefusalsBeforeComparison(t *testing.T) {
+func TestSignedFileEnvelopeRefusals(t *testing.T) {
 	_, body := payloadExample(t)
 	file, key := signTestFile(t, body, ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), algorithmEd25519)
 	badTag := bytes.Clone(file)
@@ -118,7 +107,7 @@ func TestSignedFileEnvelopeRefusalsBeforeComparison(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := AuthenticateSignedFile(test.file, []AuthorityKey{key}); envelopeFault(err) != test.want {
-				t.Fatalf("accepted signed file with %s before comparison: %v, behind it %q", test.name, err, envelopeFault(err))
+				t.Fatalf("accepted signed file with %s: %v, behind it %q", test.name, err, envelopeFault(err))
 			}
 		})
 	}

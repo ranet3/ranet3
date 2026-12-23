@@ -4,7 +4,6 @@
 package trust
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -73,10 +72,6 @@ func AuthenticateSignedFile(file []byte, keys []AuthorityKey) (Authenticated, er
 	if err != nil {
 		return Authenticated{}, &envelopeRefusal{fault: err}
 	}
-	return authenticateParsedEnvelope(file, envelope, keys)
-}
-
-func authenticateParsedEnvelope(file []byte, envelope signedEnvelope, keys []AuthorityKey) (Authenticated, error) {
 	if !slices.ContainsFunc(keys, func(key AuthorityKey) bool { return key.Algorithm == envelope.Algorithm }) {
 		return Authenticated{}, ErrAlgorithm
 	}
@@ -87,15 +82,6 @@ func authenticateParsedEnvelope(file []byte, envelope signedEnvelope, keys []Aut
 	payload, err := decodePayloadUnvalidated(envelope.Payload)
 	if err != nil {
 		return Authenticated{}, refuseSigned(fmt.Errorf("trust: signed payload: %w", err))
-	}
-	canonical := make([]byte, 0, len(file))
-	canonical = append(canonical, 0xd2, 0x84)
-	canonical = appendBstr(canonical, envelope.Protected)
-	canonical = append(canonical, 0xa0)
-	canonical = appendBstr(canonical, envelope.Payload)
-	canonical = appendBstr(canonical, envelope.Signature)
-	if !bytes.Equal(canonical, file) {
-		return Authenticated{}, errors.New("trust: signed file is not canonical")
 	}
 	return Authenticated{payload: payload, digest: sha256.Sum256(envelope.Payload), key: key}, nil
 }
