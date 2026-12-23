@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-23
 order: 20
 ---
 
@@ -59,7 +59,11 @@ none of the network, which `go-lint` checks.
 The unit tests need no privileges, except for the root tests, which skip unless
 run as root. Most of them move a thread of their own into a network namespace
 they unshare, and refuse to continue unless it is empty. The
-[`netlink` check](#nix-checks) runs them.
+[`netlink` check](#nix-checks) runs them except those of `control`, `ike` and
+`internal/egress/userspace`. The
+[`race` check](#root-tests-under-the-race-detector) runs them under the race
+detector except those of `internal/egress/userspace` and those built only
+without it.
 
 `internal/client`'s `TestSetEgressReadyMovesTheMeshBeforeTheAnnouncement`,
 `TestAdvertisedEgressWaitsOnReadyAndTheAnnouncement` and
@@ -538,6 +542,7 @@ of the host's system. The VM tests below have commands of their own.
 | `modules`              | Linux   | `x86_64-linux`, `aarch64-linux`  | an evaluation of the NixOS module with networkd on, on with `ManageForeignRoutingPolicyRules` set by the host, and off, and of the `networkd.conf` it writes with networkd on, and of the nix-darwin module beside a stand-in for the nix-darwin options it reads and sets, which declares each `serviceConfig` key the module sets with nix-darwin's type: its job's command line and its `/etc` entry for a TOML and a YAML file, its `serviceConfig` rendered as a plist, its 2 assertions, its reload past a secrets step at `mkAfter` in 3 module orders, and its activation steps against stand-ins for `ranet3` and `launchctl` in 9 activations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `netlink`              | Linux   | `x86_64-linux`                   | the Linux root tests, as root in a VM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `userspace-exit`       | Linux   | none                             | 51 selected root-only tests in a VM, with ICMP extension and jumbogram truncation marked `NOT COVERED` on the pinned guest, plus a separately run flow-cost test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `race`                 | Linux   | none                             | the Linux root tests [under the race detector](#root-tests-under-the-race-detector), as root in a VM, on `x86_64-linux` alone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `start-bound`          | Linux   | `x86_64-linux`                   | a VM test with four machines, where `live` starts, `unbootable` fails its start at once, and the starts of `mute` and `stuck` never return, `stuck`'s process exiting and `mute`'s living without a QMP greeting. It asserts that the start fails 30 to 40 seconds in. It asserts a line that names `mute` and `stuck` as never ran, `live` as ran and `unbootable` as failed. It asserts a line for each of `mute` and `stuck` that says where its start is blocked. It asserts a line that says `unbootable` failed to start. It asserts that `mute`'s start process and the child `stuck`'s start left behind end. It asserts that `live`'s process still runs. It asserts that a process of another session in `stuck`'s state directory still runs. It asserts that a child `mute`'s start put in a session of its own still runs. It asserts that the bound armed the driver's end for a teardown past 60 seconds. It asserts that the script's disarm stopped it. It asserts that the bound's failure arms nothing in a driver marked interactive. It asserts that a driver marked interactive names `live` as started before the call and goes on. It asserts that a second `start_machines()` with `live` running fails at once with a line that names `live` |
 | `start-bound-teardown` | Linux   | `x86_64-linux`                   | a VM test whose machine's start never returns, with a bound of 5 seconds, a driver's end after 2 seconds and a script that goes on past both. It asserts that the run fails with exit code 1. It asserts the line of the driver's end and a stack of its threads in the run's log. It asserts that the run never reaches the line after its wait                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `walkthrough`          | Linux   | `x86_64-linux`                   | a VM test of 2 mesh nodes, each with a host on a site behind it, built from the code blocks of [running it as a service](../service.md), [getting started](../getting-started.md#running), [a site behind each node](../sites.md) and [trust document and keys](../trust.md#a-document-for-2-nodes). It substitutes the values `sites.md` names, generated node public keys and a fixed synthetic signing authority in the service example. One site host signs and verifies the canonical document with the documented commands before distributing the COSE snapshot to both nodes. Missing blocks fail evaluation with the page's name. It checks startup, sessions, routes to each node's own address, site traffic and its reply, the host firewall and reverse path filtering, and the documented debug commands. The host flake uses the check's pinned inputs rather than building its own, and the authority uses the signing fixture rather than the generation command.                                                                                                                                                                                                                                                                                     |
@@ -545,11 +550,12 @@ of the host's system. The VM tests below have commands of their own.
 
 The 3 systems are `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. CI
 builds through atelier, and `atelier.toml` sets what it skips. It runs on a push
-to any branch, and on a pull request from a fork, whose results stay out of the
-binary cache. The `aarch64-linux` runner has no KVM, so CI runs the VM tests on
-`x86_64-linux` alone. CI also builds every dev shell and the formatter on all 3
-systems, and every package on all 3 but `ranet3-benchmarks`, which builds for
-`x86_64-linux` alone. It never builds `legacyPackages.*.profile`.
+to any branch whose name does not begin with `test-race-`, and on a pull request
+from a fork, whose results stay out of the binary cache. The `aarch64-linux`
+runner has no KVM, so CI runs the VM tests on `x86_64-linux` alone. CI also
+builds every dev shell and the formatter on all 3 systems, and every package on
+all 3 but `ranet3-benchmarks`, which builds for `x86_64-linux` alone. It never
+builds `legacyPackages.*.profile`.
 
 The `tree` check fails when an `aarch64-linux` check whose derivation requires
 the `kvm` system feature has no `checks.aarch64-linux.<name>` line in the
@@ -642,6 +648,85 @@ in `pkgs/rabench3`, then `templ fmt`, `go fmt` and `gomod2nix` in `pkgs/raweb3`,
 then `taplo format` on every TOML file. The notices command regenerates
 `internal/notices/third_party.md`. `TestEveryDirectRequirementIsNoticed` fails
 when a direct requirement in `go.mod` has no section there.
+
+## Root tests under the race detector
+
+`go-test` has the race detector and no privileges, and `netlink` has the
+privileges and no race detector. The `race` check runs the test binaries of
+`netlink` and those of `control` and `ike`, built with the race detector, as
+root in a VM. `atelier.toml` excludes it from CI, and
+[`.github/workflows/race.yaml`](https://github.com/ranet3/ranet3/blob/master/.github/workflows/race.yaml)
+runs it every night, 5 times over, with a job for each suite:
+
+| Suite         | What it runs                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `exit`        | the `internal/client` tests of the exit, the tun, rules and a reload, and `internal/netstack`                                   |
+| `kill-switch` | the `internal/client` tests of the kill switch                                                                                  |
+| `direct`      | the `internal/client` tests of discovery, sessions and transit, and `transport`                                                 |
+| `client`      | the other `internal/client` tests                                                                                               |
+| `daemon`      | `cmd/ranet3`, `control`, `ike`, `internal/netlink`, `internal/netnstest`, `internal/underlay` and the `tun` of `pkgs/wireguard` |
+| `kernel`      | `internal/kernel` and `internal/nftables`                                                                                       |
+| `egress`      | `internal/egress/kernel` and `internal/egress/egresstest`                                                                       |
+
+[`checks/race/default.nix`](https://github.com/ranet3/ranet3/blob/master/checks/race/default.nix)
+gives each test to one run of one suite, by the file that defines it or by its
+name. The check does not build when a test is in no run or in two, when a
+package with root tests is in no suite and the check names no reason, or when
+the workflow does not run exactly the check's suites at night. The check knows a
+root test by the helpers its file imports, or by how the file asks for root. A
+test in a file built only without the race detector is in no suite. Neither is
+`internal/egress/userspace`, and the `userspace-exit` check runs a selection of
+its root tests, without the race detector.
+
+A build of the check runs every suite once, and Nix then keeps its result. The
+driver of its VM starts outside of a build, so each start of it runs the tests
+again:
+
+```sh
+nix build .#checks.x86_64-linux.race.driver -o driver
+mkdir out
+RACE_SUITE=exit RACE_COUNT=5 driver/bin/nixos-test-driver -o out
+```
+
+`RACE_SUITE` names the suites, all of them where it is unset, and `RACE_COUNT`
+how many times each runs. `RACE_ONLY` is a pattern that picks tests of the suite
+by name, which the summary then calls a part of the suite, and any
+`RACE_SHUFFLE` runs them in a random order. Every pass starts each test binary
+as a new process, without `go test` and its cache. `out/race/<suite>/` holds the
+events of each run in the form of `go test -json`, the reports of the race
+detector, `result.json` and `summary.md`. The driver writes it at its end, and
+logs a report as soon as the binary it came from has ended. A start fails at
+once where `out/race` is there from an earlier one.
+
+A suite first checks that it runs as root in the initial user namespace with the
+capabilities the tests use, that `/dev/net/tun` and the kernel modules are
+there, and that it can make a tun, a veth pair, a WireGuard and a GRE link, an
+nftables ruleset and a mount namespace. It names all that is missing and fails
+before any test. After that it fails when a test fails, when a test skips that
+the check does not name with a reason, when a named test passes, when the events
+show no end of a test the suite holds, when the race detector reports a race in
+a test or in a process a test started, when a link or a rule of the machine
+itself changed, and when an nftables table of it appeared or went.
+
+A machine without `/dev/kvm` can run a suite itself. The command loads the
+modules and leaves them loaded, with a setting for the devices of tunnels, so it
+is for a machine that is thrown away:
+
+```sh
+nix build .#checks.x86_64-linux.race.here -o here
+sudo here/bin/ranet3-race-here exit out/race --count 5
+```
+
+The workflow does so on a runner without KVM, and on any runner where its input
+`here` is set. The tests then meet the kernel of the runner instead of the VM's.
+
+A push to a branch whose name begins with `test-race-` starts the workflow from
+the branch's own copy of the file, and CI leaves the branch out. To repeat the
+tests of a change, push its commits to such a branch with a commit on top that
+sets the count. To run only some suites, that commit also puts
+`github.event_name == 'push' && '["client"]' ||`, with the suites it wants,
+before `inputs.suite` where the workflow chooses them. The check does not build
+with anything else there, which would run at night too.
 
 ## VM tests
 

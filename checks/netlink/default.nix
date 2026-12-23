@@ -80,9 +80,10 @@ testers.runNixOSTest {
   nodes.machine.networking.useDHCP = false;
 
   # a root test that would load a module skips where it is not loaded, so each is loaded at boot: the kill switch's tunnel
-  # lab's GRE and WireGuard tunnels, the inet flowtable, connlimit on a set element, and conntrack's netlink, over which
-  # the kernel exit's frames across a stop end the leaf's flows
+  # lab's GRE and WireGuard tunnels, the inet flowtable, connlimit on a set element, conntrack's netlink, over which the
+  # kernel exit's frames across a stop end the leaf's flows, and the bridge whose timers a snapshot leaves out
   nodes.machine.boot.kernelModules = [
+    "bridge"
     "ip_gre"
     "wireguard"
     "nf_flow_table_inet"

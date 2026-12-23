@@ -99,13 +99,13 @@ var (
 // Main runs the package's tests, a TestMain's m, and exits with their status. Under root it runs none itself: it
 // starts the binary again with its arguments in a process that clone made in a new network namespace, with the
 // loopback up where it is up here, exits with that process's status, or with 128 and the number of the signal that
-// ended it, and fails the run where no such process is made. It compares all network state in the namespace the run
-// started in before and after the tests. The child checks its own namespace before it exits. Only a namespace a test
-// took for its own may hold the down set a reconciler leaves when it stops. A process whose run started in another
-// network namespace, as that child and every process it starts, and a
-// process without root run the tests in place. A process takes its run to have started elsewhere only where it traces
-// the marker of the run's first process back to that process (tracedOrigin), and runs as the first of a run where it
-// does not.
+// ended it, and fails the run where no such process is made. It compares all network state but the timers of a bridge
+// and of its ports (bridgeTimers, bridgePortTimers) in the namespace the run started in before and after the tests. The
+// child checks its own namespace before it exits. Only a namespace a test took for its own may hold the down set a
+// reconciler leaves when it stops. A process whose run started in another network namespace, as that child and every
+// process it starts, and a process without root run the tests in place. A process takes its run to have started
+// elsewhere only where it traces the marker of the run's first process back to that process (tracedOrigin), and runs as
+// the first of a run where it does not.
 func Main(m interface{ Run() int }) {
 	os.Exit(run(m))
 }
@@ -463,7 +463,9 @@ func snapshotEntry(request int, header, attributes []byte) string {
 		switch request {
 		case unix.RTM_GETLINK:
 			switch kind {
-			case unix.IFLA_IFNAME, unix.IFLA_ADDRESS, unix.IFLA_BROADCAST, unix.IFLA_MTU, unix.IFLA_LINK, unix.IFLA_MASTER, unix.IFLA_LINKINFO, unix.IFLA_TXQLEN, unix.IFLA_GROUP, unix.IFLA_LINKMODE:
+			case unix.IFLA_IFNAME, unix.IFLA_ADDRESS, unix.IFLA_BROADCAST, unix.IFLA_MTU, unix.IFLA_LINK, unix.IFLA_MASTER, unix.IFLA_TXQLEN, unix.IFLA_GROUP, unix.IFLA_LINKMODE:
+			case unix.IFLA_LINKINFO:
+				value = withoutBridgeTimers(value)
 			default:
 				continue
 			}
@@ -484,6 +486,72 @@ func snapshotEntry(request int, header, attributes []byte) string {
 	}
 	slices.Sort(attrs)
 	return fmt.Sprintf("%x:%s", header, strings.Join(attrs, ","))
+}
+
+// without names the attributes a snapshot leaves out, and for one it leaves out in part those inside it
+type without map[uint16]without
+
+// x/sys does not name BRIDGE_QUERIER_IP_OTHER_TIMER and BRIDGE_QUERIER_IPV6_OTHER_TIMER
+const (
+	querierIPv4Timer = 3
+	querierIPv6Timer = 7
+)
+
+// the kernel counts these timers down whatever the tests do
+var (
+	bridgeTimers = without{
+		unix.IFLA_BR_HELLO_TIMER:           nil,
+		unix.IFLA_BR_TCN_TIMER:             nil,
+		unix.IFLA_BR_TOPOLOGY_CHANGE_TIMER: nil,
+		unix.IFLA_BR_GC_TIMER:              nil,
+		// how long another multicast querier of each family still counts as present
+		unix.IFLA_BR_MCAST_QUERIER_STATE: {querierIPv4Timer: nil, querierIPv6Timer: nil},
+	}
+	bridgePortTimers = without{
+		unix.IFLA_BRPORT_MESSAGE_AGE_TIMER:   nil,
+		unix.IFLA_BRPORT_FORWARD_DELAY_TIMER: nil,
+		unix.IFLA_BRPORT_HOLD_TIMER:          nil,
+	}
+)
+
+func (w without) from(attributes []byte) []byte {
+	var kept []byte
+	for kind, value := range netlink.Attributes(attributes) {
+		inside, named := w[kind]
+		if named && inside == nil {
+			continue
+		}
+		if named {
+			value = inside.from(value)
+		}
+		kept = netlink.PutAttr(kept, kind, value)
+	}
+	return kept
+}
+
+// withoutBridgeTimers is info, a link's IFLA_LINKINFO, without bridgeTimers where the link is a bridge and without
+// bridgePortTimers where it is a port of one
+func withoutBridgeTimers(info []byte) []byte {
+	var kept []byte
+	var link, master string
+	for kind, value := range netlink.Attributes(info) {
+		switch kind {
+		case unix.IFLA_INFO_KIND:
+			link = unix.ByteSliceToString(value)
+		case unix.IFLA_INFO_SLAVE_KIND:
+			master = unix.ByteSliceToString(value)
+		case unix.IFLA_INFO_DATA:
+			if link == "bridge" {
+				value = bridgeTimers.from(value)
+			}
+		case unix.IFLA_INFO_SLAVE_DATA:
+			if master == "bridge" {
+				value = bridgePortTimers.from(value)
+			}
+		}
+		kept = netlink.PutAttr(kept, kind, value)
+	}
+	return kept
 }
 
 func changedState(before, after networkState) []string {
