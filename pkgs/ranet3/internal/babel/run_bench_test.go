@@ -83,6 +83,8 @@ func BenchmarkRunLoopPass(b *testing.B) {
 				actions := s.triggeredActions(now)
 				actions = append(actions, s.starvedActions(now)...)
 				actions = append(actions, s.retryStarvedLocked(now)...)
+				actions = append(actions, s.starvedDirectActions(now)...)
+				actions = append(actions, s.retryDirectLocked(now)...)
 				_, _ = actions, s.deadlineLocked()
 				s.mu.Unlock()
 			}
@@ -182,6 +184,57 @@ func BenchmarkReceiveHello(b *testing.B) {
 				s.handlePacketLocked(n, n.addr, hello, time.Now(), nowMicros())
 				s.mu.Unlock()
 			}
+		})
+	}
+}
+
+// BenchmarkDirectNeighbor measures a quiet pass with one direct neighbor
+// and, separately, a full dump to that neighbor.
+func BenchmarkDirectNeighbor(b *testing.B) {
+	for _, prefixes := range []int{1000, maxRouteKeys} {
+		b.Run(fmt.Sprintf("prefixes=%d", prefixes), func(b *testing.B) {
+			s := fillRouteTable(b, 8, prefixes)
+			s.SetDirectOwners(directIdentity(0), signedOwners(b, 1))
+			s.Originate(clockReadKey(2).dest)
+			peer := newTestPeer(b, "direct", nil)
+			h := s.AddDirectPeer(peer.Peer, directIdentity(1))
+			b.Cleanup(h.Close)
+			makeNeighborReachable(h.state)
+			directUpdate(s, h.state, clockReadKey(1), 0, s.clock.now())
+			wantHop(b, s, clockReadKey(1), h.state)
+			b.Run("pass", func(b *testing.B) {
+				for b.Loop() {
+					s.mu.Lock()
+					now := s.clock.now()
+					s.sweepExpiredLocked(now)
+					s.triggeredActions(now)
+					s.starvedActions(now)
+					s.retryStarvedLocked(now)
+					s.starvedDirectActions(now)
+					s.retryDirectLocked(now)
+					s.deadlineLocked()
+					s.mu.Unlock()
+				}
+				wantHop(b, s, clockReadKey(1), h.state)
+			})
+			b.Run("dump", func(b *testing.B) {
+				keys := s.advertisableKeys()
+				for b.Loop() {
+					s.mu.Lock()
+					tlvs, undo := s.dumpFor(h.state, keys, s.clock.now())
+					send := s.emitLocked([]sendAction{{neighbor: h.state, dest: multicastGroup, priority: priorityDump, tlvs: tlvs, rollback: undo}})
+					s.mu.Unlock()
+					send()
+
+					// a sender that gets no CPU within the loop would leave each dump in the control budget, which refuses one past controlQueueSize
+					b.StopTimer()
+					peer.settle(b)
+					b.StartTimer()
+				}
+				if len(h.state.advertised) != 1 || peer.Dropped() != 0 {
+					b.Fatal("expected one local host route without drops")
+				}
+			})
 		})
 	}
 }

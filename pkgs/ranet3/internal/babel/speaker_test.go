@@ -3012,6 +3012,33 @@ func TestSuppressionWindowIsADeadlineOfItsOwn(t *testing.T) {
 	}
 }
 
+// A session that takes the place of another to the same neighbor leaves the requests of the old one to the sweep that forgets them, and the wake for it.
+// One that closes takes them along.
+func TestReplacedSessionLeavesItsRequestsToTheSweep(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		speaker, neighbor, _ := captureSpeaker(t, Config{})
+		now := time.Now()
+		speaker.mu.Lock()
+		if !speaker.allowAsk(neighbor, routeKey{dest: netip.MustParsePrefix("fd00:7::/64")}, [8]byte{3}, 1, now) {
+			t.Fatal("the first ask was suppressed")
+		}
+		speaker.mu.Unlock()
+		want := now.Add(seqnoRequestSuppress)
+		if closed {
+			speaker.removePeer(neighbor)
+			want = time.Time{}
+		}
+		h := speaker.AddPeer(newHeldPeer(t, neighbor.peer.ID, nil).Peer, identity.Identity{})
+		t.Cleanup(h.Close)
+		speaker.mu.Lock()
+		speaker.sweepRequestsLocked(now.Add(seqnoRequestSuppress / 2))
+		if got := speaker.nextRequestSweep; !got.Equal(want) {
+			t.Errorf("closed first %t: the next sweep is due at %v, want %v", closed, got, want)
+		}
+		speaker.mu.Unlock()
+	}
+}
+
 // a request this node sends for itself past the window leaves the asker, seqno and time of one it forwarded and still
 // keeps as they are, and is held beside them. The seqno that answers the forwarded request is still one a triggered
 // update carries, RFC 8966 section 3.8.1.2
