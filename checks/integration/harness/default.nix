@@ -2297,8 +2297,10 @@ testers.runNixOSTest {
                 leaked = client.succeed(f"ip -4 route show proto {kernel_protocol}")
                 assert "10.99.0.0/24" not in leaked, leaked
             # The metrics endpoint has to report a live neighbor and a selected
-            # route, not just answer.
-            client.wait_until_succeeds("curl -sf http://127.0.0.1:9669/metrics | grep -q '^ranet3_babel_neighbor_up{.*} 1$'", timeout=timeout)
+            # route, not just answer. grep reads the answer to its end, since
+            # curl fails once a grep -q has left at the match, and the driver
+            # runs each command with pipefail.
+            client.wait_until_succeeds("curl -sf http://127.0.0.1:9669/metrics | grep '^ranet3_babel_neighbor_up{.*} 1$'", timeout=timeout)
             metrics = client.succeed("curl -sf http://127.0.0.1:9669/metrics")
             print(metrics)
             assert "ranet3_sessions 1" in metrics, metrics
