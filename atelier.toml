@@ -12,6 +12,7 @@ include = ["legacyPackages.*.**", "devShells.*.**", "checks.*.*", "formatter.*"]
 
 exclude = [
   "checks.x86_64-linux.userspace-exit",                      # partial pass: ICMP extension and jumbogram truncation NOT COVERED
+  "checks.x86_64-linux.race",                                # over an hour a pass, race.yaml runs it a suite a job
   "checks.aarch64-linux.integration-initiator",              # runner does not have kvm
   "checks.aarch64-linux.integration-responder",
   "checks.aarch64-linux.integration-kernel",
