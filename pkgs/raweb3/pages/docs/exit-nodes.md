@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-24
 order: 50
 ---
 
@@ -1041,12 +1041,23 @@ sources in a `none` class, then drops untracked or invalid mesh traffic and
 traffic matched by a translating Out or Local rule whose connection lacks source
 NAT. Each family's `untranslated4` or `untranslated6` set in this table holds
 its `none` sources. The guard remains installed when the translator stops, and
-must read back before the family is ready. On kernels that accept the
-owner-table flag, another socket's `flush ruleset` leaves this table in place.
-On kernels that refuse the flag, the table is unowned and a flush can remove the
-protection. The node removes an unowned guard on clean close and replaces one
-left by an earlier crash at start. A crash on such a kernel can leave its rules
-installed.
+must read back, on the guard's own socket, before the family is ready. Before
+the first write the node asks the kernel whether it takes the owner-table flag,
+in a transaction on `inet ranet3guardprobe` that the kernel refuses either way,
+so that table never exists. The node asks until it has read an answer once.
+Until then nothing is written and the exit is not ready, and a table another
+program holds under that name keeps the kernel from answering. On kernels that
+accept the flag, another socket's `flush ruleset` leaves this table in place. On
+kernels that refuse the flag, the table is unowned and a flush can remove the
+protection. The node removes the unowned guard it made on clean close and
+replaces one left by an earlier crash at start. A crash on such a kernel can
+leave its rules installed, and so can a close where the kernel's answer to the
+guard's write was lost. The table stays until an exit starts there again or
+`nft delete table inet ranet3guard`. A network namespace has room for 1 exit: on
+kernels that accept the flag a second one stays not ready while the first runs,
+and on kernels that refuse it the two overwrite each other's guard. The one that
+made it last removes it as it closes, and the other makes it again at its next
+pass.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
 [the antispoof filter](antispoof.md#where-it-runs) and
