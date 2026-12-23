@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-23
 order: 30
 ---
 
@@ -475,10 +475,25 @@ The duration flags take the
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
-  until the session accepts another or ends. The command is an action, so it
-  takes a POST, and it is recorded as a `control.verb` like `debug probe`,
-  naming the sessions that started a question. It completes as `debug probe`
-  does, and the daemon refuses it in the same cases.
+  until the session accepts another or ends. A `NAT` line under the table
+  compares the answers of the last minute that reached one local address and
+  port. It says that peers at 2 or more addresses see one address and port, that
+  peers see different ones, or that this is unknown. The first takes peers at 2
+  addresses, since a NAT can give each peer address a port of its own
+  ([RFC 4787 section 4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1)).
+  A peer counts at the address its session has now, even where it answered from
+  another one. The sessions of one peer are rarely enough, so ask with `--all`.
+  The comparison leaves out a session whose `NAT` is `unknown`, and one whose
+  `NAT` is `none` where another peer finds this node behind a NAT. Different
+  ports do not prove that the NAT gives each peer a port of its own, since 2
+  nodes behind one NAT that use the same `link.port` can cause them too. So can
+  a peer between 2 NATs this node is behind, and a port the NAT changed between
+  2 answers. One port does not promise the same one toward the next peer, and
+  does not tell whose packets the NAT lets in. JSON holds the answers and leaves
+  the comparison out. The command is an action, so it takes a POST, and it is
+  recorded as a `control.verb` like `debug probe`, naming the sessions that
+  started a question. It completes as `debug probe` does, and the daemon refuses
+  it in the same cases.
 - `debug updown` is whether the node is on the mesh and since when, the flag
   that keeps it off through a restart and whether the flag is there, and the
   last move between up and down with its cause, a request or the flag at start.
