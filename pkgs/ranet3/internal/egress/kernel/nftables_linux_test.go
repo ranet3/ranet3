@@ -17,6 +17,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -688,6 +689,47 @@ func TestNewRefusesAnUnresolvableReturnBeforeOpeningTheBackend(t *testing.T) {
 				t.Fatalf("New returned %v, want a refusal naming the field that settles it", err)
 			}
 		})
+	}
+}
+
+// New refuses a Linux release before the oldest an exit starts on, one that starts
+// with no version and one that could not be read, before it opens anything, and
+// names what it found and what it needs. The version's two leading numbers count
+// alone, as numbers.
+func TestNewRefusesAKernelBeforeTheOldestAnExitStartsOn(t *testing.T) {
+	for _, release := range []string{"6.6", "6.6.0", "6.6.0-rc1", "6.12.0-35-amd64", "7.3.0-xyz", "10.0.1"} {
+		if err := refuseKernel(release); err != nil {
+			t.Errorf("the release %q was refused: %v", release, err)
+		}
+	}
+	for release, found := range map[string]string{
+		"6.5.13":                 "this host runs Linux 6.5.13",
+		"6.5.0-xyz":              "this host runs Linux 6.5.0-xyz",
+		"6.1.192":                "this host runs Linux 6.1.192",
+		"5.15.0-35-amd64":        "this host runs Linux 5.15.0-35-amd64",
+		"4.20.17":                "this host runs Linux 4.20.17",
+		"3.10.0-1160.el7.x86_64": "this host runs Linux 3.10.0-1160.el7.x86_64",
+		"":                       "this host's kernel release could not be read",
+		"xyz":                    `this host's kernel release "xyz" starts with no version`,
+		"v6.12":                  `this host's kernel release "v6.12" starts with no version`,
+		"6":                      `this host's kernel release "6" starts with no version`,
+	} {
+		done := make(chan struct{})
+		close(done)
+		_, err := New(egress.Egress{Advertise: prefixes(t, "0.0.0.0/0")}, Runtime{
+			Interface:  "ranet0",
+			Release:    release,
+			Forwarding: func() (*bool, *bool) { return new(true), new(true) },
+			Lookup:     holdsEvery,
+			Sysctl:     readsNothing,
+			Write:      func([][]byte, netstack.Hold) {},
+			Done:       done,
+			Present:    func() (bool, error) { return true, nil },
+			Hooks:      unheard,
+		})
+		if want := "egress: cap.egress needs Linux 6.6 or later, and " + found; err == nil || err.Error() != want {
+			t.Errorf("on the release %q New returned %v, want %s", release, err, want)
+		}
 	}
 }
 

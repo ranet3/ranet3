@@ -113,6 +113,9 @@ type Runtime struct {
 	// egress.Egress.Translated gives, while one arriving on it and leaving by it
 	// again is mesh transit and is left alone.
 	Interface string
+	// Release is the running kernel's, as uname(2) gives it, empty where it
+	// could not be read
+	Release string
 	// Steered is whether a local segment delivers to egress, writing its inner
 	// packets to the mesh device. Both families are then translated, since
 	// End.DT46 delivers either, whatever the advertised prefixes cover.

@@ -1120,6 +1120,7 @@ func labTranslator(t *testing.T, ns *netnstest.Thread, client *Client, bus *even
 		present := kernelexit.DevicePresence(client.Mesh.Name)
 		translator, err = kernelexit.New(*cfg.Egress(), kernelexit.Runtime{
 			Interface:     client.Mesh.Name,
+			Release:       Sysctl("kernel/osrelease"),
 			MeshAddresses: MeshAddresses(cfg),
 			// the sysctls and the route lookups are read in ns, which the translator's own goroutine is not in
 			Forwarding: func() (v4, v6 *bool) { in(func() { v4, v6 = Forwarding() }); return v4, v6 },

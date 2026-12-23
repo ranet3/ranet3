@@ -19,6 +19,7 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 	mesh := node.Mesh
 	exit, err := kernelexit.New(*cfg.Egress(), kernelexit.Runtime{
 		Interface:     mesh.Name,
+		Release:       client.Sysctl("kernel/osrelease"),
 		Write:         mesh.WriteExitHost,
 		Done:          mesh.Done(),
 		Present:       kernelexit.DevicePresence(mesh.Name),

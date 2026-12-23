@@ -75,11 +75,31 @@ func New(cfg egress.Egress, rt Runtime) (*Translator, error) {
 	if rt.Present == nil {
 		return nil, errors.New("egress: a reader of the mesh device's presence is required")
 	}
+	if err := refuseKernel(rt.Release); err != nil {
+		return nil, err
+	}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		return nil, err
 	}
 	return newTranslator(cfg, rt, be), nil
+}
+
+// refuseKernel refuses a kernel release before the oldest an exit starts on, one
+// that starts with no version, and an empty one, which could not be read. Its two
+// leading numbers count alone, so a vendor's suffix changes nothing.
+func refuseKernel(release string) error {
+	if release == "" {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host's kernel release could not be read", minKernelMajor, minKernelMinor)
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(release, "%d.%d", &major, &minor); err != nil {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host's kernel release %q starts with no version", minKernelMajor, minKernelMinor, release)
+	}
+	if major < minKernelMajor || major == minKernelMajor && minor < minKernelMinor {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host runs Linux %s", minKernelMajor, minKernelMinor, release)
+	}
+	return nil
 }
 
 func newBackend(cfg egress.Egress, rt Runtime) (backend, error) {
