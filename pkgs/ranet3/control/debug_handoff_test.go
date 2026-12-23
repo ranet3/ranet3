@@ -20,6 +20,10 @@ func TestHandoffViewHasARowForEachSessionAndAttempt(t *testing.T) {
 		{Node: "example/charlie", Wait: age, Attempts: []HandoffAttempt{
 			{Role: "initiator", Stage: HandoffLink, Age: &age, Own: own, Other: other, Link: "lan", Address: address}, {Role: "responder", Stage: HandoffRefusal, Own: own, Other: other},
 		}},
+		{Node: "example/charlie-2", Public: HandoffPublic{Attempts: 12}, Session: &HandoffSession{Path: "example/charlie-2@", Link: "lan", Address: netip.MustParseAddr("192.0.2.65"), Outer: netip.MustParseAddrPort("203.0.113.9:40112"), Age: age, Hosts: 1, InUse: 1}},
+		{Node: "example/charlie-3", Public: HandoffPublic{Attempts: 1}, Attempts: []HandoffAttempt{
+			{Role: "responder", Stage: HandoffLink, Age: &age, Own: own, Other: other, Link: "lan", Address: netip.MustParseAddr("192.0.2.65"), Outer: netip.MustParseAddrPort("203.0.113.9:40112")},
+		}},
 		{Node: "example/delta", Destination: other, Wait: Duration(90 * time.Second), Delay: Duration(62 * time.Second)},
 	}
 	var out bytes.Buffer
