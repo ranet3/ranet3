@@ -274,6 +274,7 @@ func TestPlacesProperty(t *testing.T) {
 				p.question, p.pair = p.question || !over, p.pair || ok
 				return
 			}
+			table.Proved(p.attempt, now)
 			table.List(p.attempt, officeHost, now)
 			h.proved = now
 			_, _, ok := table.Accept(p.attempt, own, officeHost.Held[0], peerHost.Held[0], now)
@@ -292,7 +293,7 @@ func TestPlacesProperty(t *testing.T) {
 			switch way {
 			case 0:
 				if p.asked {
-					table.List(p.attempt, officeHost, now)
+					table.Proved(p.attempt, now)
 					h.proved = now
 				}
 				return

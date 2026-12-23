@@ -163,6 +163,7 @@ func (c roleCase) run(t *testing.T, count int) []roleDialed {
 				return
 			}
 			j := 1 - i
+			tables[i].Proved(a, now)
 			listed := tables[i].List(a, hosts[i], now)
 			arrived, ended := tables[j].Admit(ids[i], false, now)
 			if ended != nil {

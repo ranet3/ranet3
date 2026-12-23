@@ -44,6 +44,8 @@ type Attempt struct {
 	// Destination is the last one demanded before this end asked, and invalid where the other end did.
 	Destination netip.Addr
 	Answer      Answer
+	// Limited is whether the attempt went without a public address since its node had its share of such attempts, or since a full publicLimit does not know it.
+	Limited bool
 
 	// entry is nil where a full table refuses the exchange
 	entry *node
@@ -52,15 +54,26 @@ type Attempt struct {
 	address netip.Addr
 	// questioned is whether the other end's question arrived
 	questioned bool
-	// listed is the addresses this end's question names, each on its interface
+	// listed is the addresses this end's question names, each on its interface, and outers the outer ones behind them
 	listed []local
+	outers []Outer
 	// own is this end's address of the pair, once there is one
 	own local
+	// outer stands in its place at the other end where no link joins the two, and is invalid elsewhere
+	outer netip.Addr
 	// over is set by the first outcome, and no later one counts
 	over     bool
 	released bool
 	// until is the least time the place lasts
 	until time.Duration
+}
+
+// counted is the address of this end that the outcome of a counts for
+func (a *Attempt) counted() netip.Addr {
+	if a.outer.IsValid() {
+		return a.outer
+	}
+	return a.own.prefix.Addr()
 }
 
 // gone is when the place of a is free
@@ -96,7 +109,7 @@ type node struct {
 	// absent paces the attempts whose answer named an address this host had no longer
 	// they are no failures, and a change of the network ends the wait
 	absent Holdoff
-	// dialed is whether the last dial on the link was this end's and failed
+	// dialed is whether the last dial between a pair was this end's and failed
 	dialed bool
 	// wait is a time before which this end asks nothing
 	// it follows a refusal, and the proof of an exchange whose place the other end can still hold
@@ -139,12 +152,13 @@ type Table struct {
 	self   identity.Identity
 	nodes  map[identity.Identity]*node
 	places map[identity.Identity]*Attempt
+	public publicLimit
 	// refusals counts the arrived exchanges that get a refusal and are not released
 	refusals int
 }
 
 func NewTable(self identity.Identity) *Table {
-	return &Table{self: self, nodes: make(map[identity.Identity]*node), places: make(map[identity.Identity]*Attempt)}
+	return &Table{self: self, nodes: make(map[identity.Identity]*node), places: make(map[identity.Identity]*Attempt), public: make(publicLimit)}
 }
 
 // node returns the entry of id, a new one where it has none, and nil where none of a full table can go for it
@@ -357,7 +371,7 @@ func (t *Table) Fail(a *Attempt, now time.Duration) {
 	}
 	if a.own.prefix.IsValid() {
 		a.entry.dialed = a.asked
-		a.entry.failures.add(a.own.prefix.Addr())
+		a.entry.failures.add(a.counted())
 	}
 }
 
@@ -374,7 +388,7 @@ func (t *Table) Adopt(a *Attempt, configured bool, now time.Duration) *Session {
 	a.entry.dialed = false
 	a.entry.forget(a.address)
 	a.entry.sessions++
-	return &Session{entry: a.entry, own: a.own.prefix.Addr(), began: now}
+	return &Session{entry: a.entry, own: a.counted(), began: now}
 }
 
 // End takes the end of s and reports whether it is the first one, which alone counts.
@@ -414,7 +428,7 @@ func (t *Table) Release(a *Attempt) {
 	if !a.released && a.Answer != Addresses {
 		t.refusals--
 	}
-	a.over, a.released, a.listed = true, true, nil
+	a.over, a.released, a.listed, a.outers = true, true, nil, nil
 }
 
 // Change takes a change of the network.
@@ -424,7 +438,9 @@ func (t *Table) Release(a *Attempt) {
 func (t *Table) Change(h Host, now time.Duration) []*Attempt {
 	var ended []*Attempt
 	for _, a := range t.places {
-		if !a.over && a.own.prefix.IsValid() && !slices.Contains(h.at(a.own.prefix.Addr()), a.own) {
+		own := a.own.prefix.Addr()
+		kept := slices.Contains(h.at(own), a.own) || a.outer.IsValid() && slices.Contains(h.Held, own)
+		if !a.over && own.IsValid() && !kept {
 			a.over = true
 			ended = append(ended, a)
 		}
@@ -449,10 +465,13 @@ type Kept struct {
 	Wait time.Duration
 	// Delay is the last one after a failure, which the next failure doubles. The end that dialed waits dialedDelay longer.
 	Delay time.Duration
+	// Public is how many attempts at a public address count against publicAttempts.
+	Public int
 }
 
 // Kept returns each node with an attempt, a session, a demand that counts or a wait,
-// and each with a failure or a lost address of this host within forgetAfter.
+// each with a failure or a lost address of this host within forgetAfter,
+// and each with an attempt at a public address in the last hour.
 func (t *Table) Kept(now time.Duration) map[identity.Identity]Kept {
 	t.clear(now)
 	kept, free := make(map[identity.Identity]Kept), t.free()
@@ -469,6 +488,13 @@ func (t *Table) Kept(now time.Duration) map[identity.Identity]Kept {
 			k.Delay = n.holdoff.delay
 		}
 		kept[id] = k
+	}
+	for id := range t.public {
+		if count := t.public.count(id, now); count > 0 {
+			k := kept[id]
+			k.Public = count
+			kept[id] = k
+		}
 	}
 	return kept
 }

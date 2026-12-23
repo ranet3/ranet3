@@ -47,6 +47,13 @@ const (
 )
 
 const (
+	// publicAttempts bounds how often one node has this end send to a public address no link leads to, for as long as the daemon runs
+	// as long as the count leaves an attempt, a question names this end's outer address, and one that leads to none does not count
+	publicAttempts = 12
+	publicWindow   = time.Hour
+)
+
+const (
 	requesterExchanges = 3
 	requesterWindow    = 10 * time.Second
 	allExchanges       = 32

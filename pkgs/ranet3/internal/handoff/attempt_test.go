@@ -24,6 +24,7 @@ var signedAddresses = []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.Mus
 // dial has a proved at now and gives it a pair
 func dial(t *testing.T, table *Table, a *Attempt, now time.Duration) {
 	t.Helper()
+	table.Proved(a, now)
 	table.List(a, officeHost, now)
 	if _, _, ok := table.Accept(a, officeHost, officeHost.Held[0], peerHost.Held[0], now); !ok {
 		t.Fatal("the pair is refused")
@@ -359,7 +360,7 @@ func TestNetworkChangesSoonAfterEachOther(t *testing.T) {
 	table.Change(officeHost, 2*time.Second)
 	table.Change(officeHost, 9*time.Second)
 	a := checkAskAt(t, table, higher, 9*time.Second, 10*time.Second)
-	table.List(a, officeHost, 12*time.Second)
+	table.Proved(a, 12*time.Second)
 	fail(table, a, 14*time.Second)
 	checkIdle(t, table, 24*time.Second)
 	table.Change(officeHost, 25*time.Second)
@@ -429,7 +430,7 @@ func TestNetworkChangeCanMeetAnUnknownPlace(t *testing.T) {
 	asking.Change(officeHost, 13*time.Second)
 	a = checkAskAt(t, asking, higher, 13*time.Second, 13*time.Second)
 	refusal := admit(t, answering, lower, Busy, 14*time.Second)
-	asking.List(a, officeHost, 14*time.Second)
+	asking.Proved(a, 14*time.Second)
 	asking.Refused(a, 14*time.Second)
 	asking.Release(a)
 	answering.Release(refusal)
@@ -724,7 +725,7 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 		fill(t, full, 0)
 		a := begin(t, other, higher, 58*time.Second)
 		refusal := admit(t, full, lower, Busy, 59*time.Second)
-		other.List(a, officeHost, 59*time.Second)
+		other.Proved(a, 59*time.Second)
 		return full, other, func() {
 			other.Refused(a, 62*time.Second)
 			other.Release(a)
@@ -765,7 +766,7 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 				}
 				asked, picked = append(asked, int(now/time.Second)), append(picked, full.Pick(a, signedAddresses))
 				if arrived, _ := other.Admit(higher, false, now); arrived != nil {
-					full.List(a, officeHost, now)
+					full.Proved(a, now)
 					if arrived.Answer == Busy {
 						busy = append(busy, int(now/time.Second))
 						full.Refused(a, now)
@@ -783,7 +784,7 @@ func TestFullTableAsksTooEarly(t *testing.T) {
 	t.Run("the demand ends in the wait", func(t *testing.T) {
 		full, other, finish := refused(t)
 		a := begin(t, full, lower, time.Minute)
-		full.List(a, officeHost, time.Minute)
+		full.Proved(a, time.Minute)
 		admit(t, other, higher, Busy, time.Minute)
 		full.Refused(a, time.Minute)
 		full.Release(a)

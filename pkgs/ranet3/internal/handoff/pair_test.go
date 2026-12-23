@@ -371,6 +371,7 @@ func TestEndedAttemptTellsNoAddress(t *testing.T) {
 		t.Fatalf("accepts %+v", pair)
 	}
 	// the other end proved itself all the same, and holds a place from then on
+	first.Proved(a, 5*time.Second)
 	first.Release(a)
 	checkDemand(t, first, higher, 27*time.Second-time.Nanosecond, Delayed)
 	checkDemand(t, first, higher, 27*time.Second, Asks)

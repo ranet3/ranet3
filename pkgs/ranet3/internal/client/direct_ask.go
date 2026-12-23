@@ -127,6 +127,8 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	}
 	set.mu.Lock()
 	a.exchange, a.local, a.remote = exchange, nil, nil
+	// before what can still end the attempt, since the other end has a place for it from here on
+	d.table.Proved(a.Attempt, d.now())
 	set.mu.Unlock()
 	d.working.Go(func() { d.await(ctx, attempt, a) })
 	pair, key, err := d.learn(exchanging, a)
