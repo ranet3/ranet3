@@ -35,7 +35,11 @@ func (c *Client) DebugEgress() control.EgressInfo {
 	debug := detailed.Debug()
 	info := control.EgressInfo{Enabled: true, Status: egressStatus(debug.Status), Memory: memory, ReadErr: debug.ReadErr, Unlabelled: debug.Unlabelled}
 	for _, rule := range debug.Rules {
-		info.Rules = append(info.Rules, control.EgressRule{Spec: rule.Spec, Wanted: rule.Wanted, Held: rule.Held, Counter: rule.Counter, Packets: rule.Packets, Bytes: rule.Bytes})
+		wire := control.EgressRule{Spec: rule.Spec, Wanted: rule.Wanted, Held: &rule.Held, Counter: rule.Counter, Packets: rule.Packets, Bytes: rule.Bytes}
+		if rule.Unread {
+			wire.Held = nil
+		}
+		info.Rules = append(info.Rules, wire)
 	}
 	for _, family := range debug.Families {
 		reading := control.EgressFamily{Family: egress.FamilyName(family.Family), Ready: family.Ready, Why: family.Why, Unwritten: family.Unwritten, Forwarding: family.Forwarding}

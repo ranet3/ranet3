@@ -14,7 +14,8 @@ import (
 // A debug read lists each rule the exit asks for with the counter the host
 // holds now, not the last pass's, a rule the chains do not hold as not held,
 // then a rule another writer put among them, and reads rp_filter on all and
-// on each device the pass's routes leave by
+// on each device the pass's routes leave by. One whose listing fails leaves
+// each rule asked for unread.
 func TestDebugReadsEachRuleNowBesideTheOnesNotHeld(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0")}
 	be := &fakeBackend{}
@@ -56,7 +57,7 @@ func TestDebugReadsEachRuleNowBesideTheOnesNotHeld(t *testing.T) {
 		if held && rule.kind().counted() {
 			packets = 7
 		}
-		if got.Spec != rule.String() || !got.Wanted || got.Held != held || got.Packets != packets {
+		if got.Spec != rule.String() || !got.Wanted || got.Held != held || got.Unread || got.Packets != packets {
 			t.Errorf("rule %d reads %+v, want %s held %v with %d packets read now", i, got, rule, held, packets)
 		}
 	}
@@ -72,8 +73,14 @@ func TestDebugReadsEachRuleNowBesideTheOnesNotHeld(t *testing.T) {
 	}
 
 	be.failRead = true
-	if debug := tr.Debug(); debug.ReadErr == "" || debug.Rules[1].Held {
-		t.Errorf("a debug read whose listing failed reads %q with %+v", debug.ReadErr, debug.Rules[1])
+	debug = tr.Debug()
+	if debug.ReadErr == "" || len(debug.Rules) != len(desired) {
+		t.Fatalf("a debug read whose listing failed reads %q with %d rules, want its error and the %d asked for", debug.ReadErr, len(debug.Rules), len(desired))
+	}
+	for _, rule := range debug.Rules {
+		if !rule.Unread || rule.Held {
+			t.Errorf("a debug read whose listing failed reads %+v, want it unread", rule)
+		}
 	}
 }
 

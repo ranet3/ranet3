@@ -213,13 +213,15 @@ type ExitDebug struct {
 	Unlabelled string
 }
 
-// RuleReading is one rule as a debug read finds it. Counter is the unit of
+// RuleReading is one rule as a debug read finds it. Unread is where the chains
+// could not be read, so whether they hold it is unknown. Counter is the unit of
 // its counter: flows for a rule of the translation's chain, which meets a
 // flow's first packet alone, packets for one of the forward hook's chain, and
 // empty for a rule that keeps none.
 type RuleReading struct {
 	Spec           string
 	Wanted, Held   bool
+	Unread         bool
 	Counter        string
 	Packets, Bytes uint64
 }

@@ -769,7 +769,7 @@ func (t *Translator) Debug() egress.ExitDebug {
 	for _, rule := range desired {
 		reading, ok := readings[rule.String()]
 		delete(readings, rule.String())
-		out.Rules = append(out.Rules, egress.RuleReading{Spec: rule.String(), Wanted: true, Held: ok, Counter: counterUnit(rule.chain(), rule.kind().counted()), Packets: reading.Packets, Bytes: reading.Bytes})
+		out.Rules = append(out.Rules, egress.RuleReading{Spec: rule.String(), Wanted: true, Held: ok, Unread: err != nil, Counter: counterUnit(rule.chain(), rule.kind().counted()), Packets: reading.Packets, Bytes: reading.Bytes})
 	}
 	for _, reading := range held {
 		if _, extra := readings[reading.Spec]; extra {
