@@ -109,16 +109,16 @@ func (h hostReader) read() (NetworkState, error) {
 	return state, nil
 }
 
-// upLinks names every link of a link dump that is up, the mesh's device left out
-func upLinks(replies []netlink.Message, mesh uint32) map[uint32]string {
-	up := make(map[uint32]string)
+// upLinks is every link of a link dump that is up by its index, without its addresses, the mesh's device left out
+func upLinks(replies []netlink.Message, mesh uint32) map[uint32]Link {
+	up := make(map[uint32]Link)
 	for _, reply := range replies {
 		if reply.Kind != unix.RTM_NEWLINK || len(reply.Data) < unix.SizeofIfInfomsg {
 			continue
 		}
 		link := decodeLink(reply)
-		if binary.NativeEndian.Uint32(reply.Data[8:])&unix.IFF_UP != 0 && outsideMesh(link.index, mesh) {
-			up[link.index] = link.name
+		if flags := binary.NativeEndian.Uint32(reply.Data[8:]); flags&unix.IFF_UP != 0 && outsideMesh(link.index, mesh) {
+			up[link.index] = Link{Name: link.name, Index: int(link.index), Broadcast: flags&(unix.IFF_BROADCAST|unix.IFF_LOOPBACK|unix.IFF_POINTOPOINT) == unix.IFF_BROADCAST}
 		}
 	}
 	return up
@@ -127,7 +127,7 @@ func upLinks(replies []netlink.Message, mesh uint32) map[uint32]string {
 // upAddresses is each link in up with every global unicast address of one family an address dump holds on it, under the length ifa_prefixlen gives,
 // apart from an IPv4 point-to-point address, held as a host with its far end's network in Peers
 // an address still proving itself unique is not one a socket can send from yet
-func upAddresses(replies []netlink.Message, family uint8, up map[uint32]string) []Link {
+func upAddresses(replies []netlink.Message, family uint8, up map[uint32]Link) []Link {
 	held := make(map[uint32][]netip.Prefix, len(up))
 	peers := make(map[uint32][]netip.Prefix)
 	for _, reply := range replies {
@@ -172,18 +172,19 @@ func upAddresses(replies []netlink.Message, family uint8, up map[uint32]string) 
 		held[index] = append(held[index], netip.PrefixFrom(local, bits))
 	}
 	out := make([]Link, 0, len(up))
-	for index, name := range up {
+	for index, link := range up {
 		prefixes, far := held[index], peers[index]
 		slices.SortFunc(prefixes, comparePrefixes)
 		slices.SortFunc(far, comparePrefixes)
-		out = append(out, Link{Name: name, Prefixes: slices.Compact(prefixes), Peers: slices.Compact(far)})
+		link.Prefixes, link.Peers = slices.Compact(prefixes), slices.Compact(far)
+		out = append(out, link)
 	}
 	slices.SortFunc(out, func(a, b Link) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
 // upDefault is the default of one family a dump of main holds leaving by a link in up, the one of lowest metric where there are several
-func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, mesh uint32) DefaultRoute {
+func upDefault(replies []netlink.Message, family uint8, up map[uint32]Link, mesh uint32) DefaultRoute {
 	var best DefaultRoute
 	var bestMetric uint32
 	for _, reply := range replies {
@@ -195,7 +196,7 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 			continue
 		}
 		oif, gateway := routeHop(reply, mesh)
-		name, ok := up[oif]
+		link, ok := up[oif]
 		if !ok {
 			continue
 		}
@@ -206,7 +207,7 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 			}
 		}
 		if best.Interface == "" || metric < bestMetric {
-			best, bestMetric = DefaultRoute{Interface: name, Gateway: gateway}, metric
+			best, bestMetric = DefaultRoute{Interface: link.Name, Gateway: gateway}, metric
 		}
 	}
 	return best

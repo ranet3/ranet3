@@ -77,9 +77,9 @@ var ErrNoDefaultRoute = errors.New("kernel: the host has no default route")
 type HostInterface struct {
 	Index int
 	Name  string
-	// Up, PointToPoint and Loopback are the interface flags of those names
-	Up, PointToPoint, Loopback bool
-	Addresses                  []HostAddress
+	// Up, Broadcast, PointToPoint and Loopback are the interface flags of those names
+	Up, Broadcast, PointToPoint, Loopback bool
+	Addresses                             []HostAddress
 }
 
 // HostAddress is one address an interface carries, under the length of its netmask

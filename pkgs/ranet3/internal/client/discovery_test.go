@@ -106,6 +106,11 @@ func discoveryView(index *trustdoc.Index, enabled bool) *servingState {
 		held: &TrustHeld{Verified: trustdoc.Verified{Payload: trustdoc.Payload{Mesh: trustdoc.MeshID{6: 0x70, 8: 0x80}}}}}
 }
 
+// sharedLink is a broadcast link of the network watch
+func sharedLink(name string, index int, prefixes ...netip.Prefix) kernel.Link {
+	return kernel.Link{Name: name, Index: index, Broadcast: true, Prefixes: prefixes}
+}
+
 func discoveryFixture(t *testing.T) (*Client, *discovery, *discoveryNetwork, *lan.Wire) {
 	t.Helper()
 	index := discoveryIndex(t, discoveryKey(2))
@@ -113,19 +118,13 @@ func discoveryFixture(t *testing.T) (*Client, *discovery, *discoveryNetwork, *la
 	if err != nil {
 		t.Fatal(err)
 	}
-	network := &discoveryNetwork{state: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{discoveryPrefix}}}}}}
+	network := &discoveryNetwork{state: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{sharedLink("link-a", 5, discoveryPrefix)}}}}
 	c := &Client{events: events.New(), network: network, privateKeys: []trustdoc.DeviceSigner{testSigner(discoveryKey(1))}, sessions: newSessionSet()}
 	c.serving.Store(discoveryView(index, true))
 	d := newDiscovery(c)
 	c.discovery = d
 	d.ready = func() error { return nil }
 	d.random = rand.New(rand.NewPCG(123, 456))
-	d.interfaceOf = func(name string) (*net.Interface, error) {
-		if name == "link-a" {
-			return &net.Interface{Index: 5, Flags: net.FlagUp | net.FlagBroadcast}, nil
-		}
-		return nil, errors.New("no link")
-	}
 	d.transmit = func([]byte, int, netip.Addr, netip.AddrPort) error { return nil }
 	d.sync(discoveryNow)
 	return c, d, network, peer
@@ -155,7 +154,7 @@ func TestDiscoveryLinksAndReload(t *testing.T) {
 	}
 	first := d.links["link-a"]
 	initialEvents := len(discoveryEvents(c.events, "discovery.changed"))
-	network.state.IPv4.Links = append(network.state.IPv4.Links, kernel.Link{Name: "elsewhere", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.4/24")}})
+	network.state.IPv4.Links = append(network.state.IPv4.Links, kernel.Link{Name: "elsewhere", Index: 6, Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.4/24")}})
 	d.sync(discoveryNow.Add(time.Second))
 	if d.links["link-a"] != first {
 		t.Fatal("change elsewhere restarted the link")
@@ -170,14 +169,14 @@ func TestDiscoveryLinksAndReload(t *testing.T) {
 	if d.links["link-a"] == first || d.links["link-a"].source != discoverySource {
 		t.Fatal("address move did not start a burst from the first qualifying prefix")
 	}
-	for _, flags := range []net.Flags{net.FlagUp | net.FlagLoopback | net.FlagBroadcast, net.FlagUp | net.FlagPointToPoint | net.FlagBroadcast, net.FlagUp} {
-		d.interfaceOf = func(string) (*net.Interface, error) { return &net.Interface{Index: 5, Flags: flags}, nil }
-		if len(d.selectLinks(network.state.IPv4.Links)) != 0 {
-			t.Fatalf("flags %v admitted discovery", flags)
-		}
+	if got := d.selectLinks(network.state.IPv4.Links); len(got) != 1 {
+		t.Fatalf("a link without broadcast was admitted beside link-a: %v", got)
 	}
-	d.interfaceOf = func(string) (*net.Interface, error) {
-		return &net.Interface{Index: 5, Flags: net.FlagUp | net.FlagBroadcast}, nil
+	second := d.links["link-a"]
+	network.state.IPv4.Links[0].Index = 7
+	d.sync(discoveryNow.Add(2500 * time.Millisecond))
+	if d.links["link-a"] == second || d.links["link-a"].index != 7 {
+		t.Fatal("a link made anew did not start a burst under its new index")
 	}
 	network.state.IPv4.Links[0].Prefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.9/31"), netip.MustParsePrefix("192.0.2.10/32")}
 	if d.selectLinks(network.state.IPv4.Links)["link-a"] != nil {
@@ -193,7 +192,7 @@ func TestDiscoveryLinksAndReload(t *testing.T) {
 	if d.wire != nil || len(d.links) != 0 {
 		t.Fatal("off retained discovery state")
 	}
-	network.state.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{discoveryPrefix}}}
+	network.state.IPv4.Links = []kernel.Link{sharedLink("link-a", 5, discoveryPrefix)}
 	c.serving.Store(discoveryView(c.index(), true))
 	d.sync(discoveryNow.Add(5 * time.Second))
 	if d.wire == nil || d.links["link-a"].link.Next().Before(discoveryNow.Add(5*time.Second)) {
@@ -203,6 +202,52 @@ func TestDiscoveryLinksAndReload(t *testing.T) {
 	d.sync(discoveryNow.Add(6 * time.Second))
 	if got := len(discoveryEvents(c.events, "discovery.changed")); got != initialEvents+2 {
 		t.Fatalf("unchanged reload raised discovery.changed: %d total", got)
+	}
+}
+
+// a link that changes starts a burst of its own, and one beside it keeps its schedule and its entries
+// links that swap their names each start one under the index and the address the name has now
+func TestDiscoveryRestartsChangedLinksAlone(t *testing.T) {
+	_, d, network, peer := discoveryFixture(t)
+	const first, second, anew = 5, 6, 7
+	other := netip.MustParsePrefix("198.51.100.10/24")
+	network.state.IPv4.Links = []kernel.Link{sharedLink("link-a", first, discoveryPrefix), sharedLink("link-b", second, other)}
+	d.sync(discoveryNow.Add(time.Second))
+	a, b := d.links["link-a"], d.links["link-b"]
+	if a == nil || b == nil {
+		t.Fatalf("discovery holds %d links, want both", len(d.links))
+	}
+	query, err := peer.Send(lan.Query, 13000, other.Addr().Next(), netip.Addr{}, discoveryNow.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.arrived(discoveryNow.Add(time.Second), &ipv4.ControlMessage{IfIndex: second, TTL: 255}, other.Addr().Next(), 17000, query[:])
+	next := b.link.Next()
+
+	// each schedule from before is due by the next sync, so only a new burst has its first query after it
+	at := discoveryNow.Add(2 * time.Second)
+	network.state.IPv4.Links[0].Index = anew
+	d.sync(at)
+	if link := d.links["link-a"]; link == nil || link == a || link.index != anew || !link.link.Next().After(at) {
+		t.Error("the link made anew did not start a burst under its new index")
+	}
+	if d.links["link-b"] != b || !b.link.Next().Equal(next) || len(b.active) != 1 {
+		t.Errorf("the link beside it lost its schedule or its entry: next query %s, want %s, %d entries", b.link.Next(), next, len(b.active))
+	}
+
+	a = d.links["link-a"]
+	network.state.IPv4.Links = []kernel.Link{sharedLink("link-a", second, other), sharedLink("link-b", anew, discoveryPrefix)}
+	at = discoveryNow.Add(3 * time.Second)
+	d.sync(at)
+	for name, want := range map[string]struct {
+		before *discoveryLink
+		index  int
+		source netip.Addr
+	}{"link-a": {a, second, other.Addr()}, "link-b": {b, anew, discoverySource}} {
+		link := d.links[name]
+		if link == nil || link == want.before || link.index != want.index || link.source != want.source || len(link.active) != 0 || !link.link.Next().After(at) {
+			t.Errorf("%s after the swap is %+v, want a new burst under index %d from %s", name, link, want.index, want.source)
+		}
 	}
 }
 
@@ -408,14 +453,8 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 	if index == 0 {
 		t.Fatal("no up loopback interface for UDP receive")
 	}
-	network.state.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/8")}}}
-	interfaceReads := 0
-	d.interfaceOf = func(string) (*net.Interface, error) {
-		interfaceReads++
-		return &net.Interface{Index: index, Flags: net.FlagUp | net.FlagBroadcast}, nil
-	}
+	network.state.IPv4.Links = []kernel.Link{sharedLink("link-a", index, netip.MustParsePrefix("127.0.0.1/8"))}
 	d.sync(discoveryNow.Add(time.Second))
-	interfaceReads = 0
 	receiver, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0)))
 	if err != nil {
 		t.Fatal(err)
@@ -442,7 +481,7 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 		receiver.Close()
 		<-done
 	}()
-	wait := func(reason lan.Reason, expectedReads int) {
+	wait := func(reason lan.Reason) {
 		t.Helper()
 		timer := time.NewTimer(discoveryReceiveTimeout)
 		defer timer.Stop()
@@ -452,15 +491,11 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 			d.mu.Lock()
 			got := d.links["link-a"].refused[reason]
 			active := len(d.links["link-a"].active)
-			reads := interfaceReads
 			d.mu.Unlock()
 			if active != 0 {
 				t.Fatal("a refused UDP datagram became a discovery entry")
 			}
 			if got == 1 {
-				if reads != expectedReads {
-					t.Fatalf("UDP arrival read the interface table %d times, want %d", reads, expectedReads)
-				}
 				return
 			}
 			select {
@@ -477,7 +512,7 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 	if _, err := sender.Write(append(query[:], 0)); err != nil {
 		t.Fatal(err)
 	}
-	wait(lan.Malformed, 1)
+	wait(lan.Malformed)
 	outside, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +520,7 @@ func testDiscoveryReceiveDatagrams(t *testing.T) {
 	if _, err := sender.Write(outside[:]); err != nil {
 		t.Fatal(err)
 	}
-	wait(lan.Source, 2)
+	wait(lan.Source)
 	if len(discoveryEvents(c.events, "discovery.learned")) != 0 {
 		t.Fatal("a refused UDP datagram was reported as learned")
 	}
@@ -505,23 +540,18 @@ func (n *countedNetwork) State() (kernel.NetworkState, kernel.NetworkChange) {
 	return n.discoveryNetwork.State()
 }
 
-// a flood on a discovery link reads the host's network state, its interface and the platform's readiness once for each datagram the link's arrival limit takes in and never for the rest, which the link counts
+// a flood on a discovery link reads the host's network state and the platform's readiness once for each datagram the link's arrival limit takes in and never for the rest, which the link counts
 // a flood on no discovery link reads none of them, and a peer's query after a flood is learned
 func TestDiscoveryFloodReadsHostStateWithinArrivalLimit(t *testing.T) {
 	c, d, network, peer := discoveryFixture(t)
 	counted := &countedNetwork{discoveryNetwork: network}
 	c.network = counted
-	interfaces, readiness := 0, 0
-	interfaceOf := d.interfaceOf
-	d.interfaceOf = func(name string) (*net.Interface, error) {
-		interfaces++
-		return interfaceOf(name)
-	}
+	readiness := 0
 	d.ready = func() error {
 		readiness++
 		return nil
 	}
-	reads := func() [3]int { return [3]int{counted.reads, interfaces, readiness} }
+	reads := func() [2]int { return [2]int{counted.reads, readiness} }
 	junk := make([]byte, lan.DatagramSize)
 	flood := func(at time.Time, index int) {
 		for range discoveryFlood {
@@ -529,15 +559,15 @@ func TestDiscoveryFloodReadsHostStateWithinArrivalLimit(t *testing.T) {
 		}
 	}
 	flood(discoveryNow, 6)
-	if got := reads(); got != [3]int{} {
-		t.Fatalf("a flood on no discovery link read the network state, interfaces and readiness %v times", got)
+	if got := reads(); got != [2]int{} {
+		t.Fatalf("a flood on no discovery link read the network state and readiness %v times", got)
 	}
 	link := d.links["link-a"]
 	for second := range 3 {
 		flood(discoveryNow.Add(time.Duration(second)*time.Second), 5)
 		taken := (second + 1) * lan.ArrivalRate
-		if got := reads(); got != [3]int{taken, taken, taken} {
-			t.Fatalf("through second %d of the flood the network state, interfaces and readiness were read %v times, want %d each", second+1, got, taken)
+		if got := reads(); got != [2]int{taken, taken} {
+			t.Fatalf("through second %d of the flood the network state and readiness were read %v times, want %d each", second+1, got, taken)
 		}
 		if got, want := link.refused[lan.Flood], uint64((second+1)*(discoveryFlood-lan.ArrivalRate)); got != want {
 			t.Fatalf("through second %d of the flood the link counted %d datagrams past its arrival limit, want %d", second+1, got, want)

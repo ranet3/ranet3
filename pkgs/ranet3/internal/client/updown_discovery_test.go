@@ -77,11 +77,6 @@ func newDiscoveringNode(t *testing.T, discover bool) *discoveringNode {
 			t.Fatal(err)
 		}
 	}
-	// the node's own address on the link is another than the one the queries come from, which it would take for its own
-	n.network = &fakeNetwork{changes: make(chan kernel.NetworkChange), current: kernel.NetworkState{IPv4: kernel.NetworkFamily{
-		Links: []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.2/8")}}}}}}
-	c.network = n.network
-
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		t.Fatal(err)
@@ -96,10 +91,11 @@ func newDiscoveringNode(t *testing.T, discover bool) *discoveringNode {
 	if index == 0 {
 		t.Fatal("no loopback interface is up")
 	}
+	// the node's own address on the link is another than the one the queries come from, which it would take for its own
+	n.network = &fakeNetwork{changes: make(chan kernel.NetworkChange), current: kernel.NetworkState{IPv4: kernel.NetworkFamily{
+		Links: []kernel.Link{sharedLink("link-a", index, netip.MustParsePrefix("127.0.0.2/8"))}}}}
+	c.network = n.network
 	d := c.discovery
-	d.interfaceOf = func(string) (*net.Interface, error) {
-		return &net.Interface{Index: index, Flags: net.FlagUp | net.FlagBroadcast}, nil
-	}
 	// a transmit in place keeps discovery from opening a socket, so each sync without one takes the last away
 	d.ready = func() error {
 		if d.socket == nil {
@@ -487,7 +483,7 @@ func TestNothingStartsDiscoveryWhileDown(t *testing.T) {
 			}
 		}},
 		{"a network change", true, false, func(t *testing.T, n *discoveringNode) {
-			n.network.current.IPv4.Links = []kernel.Link{{Name: "link-a", Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.3/8")}}}
+			n.network.current.IPv4.Links = []kernel.Link{sharedLink("link-a", n.network.current.IPv4.Links[0].Index, netip.MustParsePrefix("127.0.0.3/8"))}
 			n.network.changes <- kernel.NetworkChange{At: time.Now()}
 			waitFor(t, convergeBudget, "the network change to be taken", func() bool { return len(recorded(n.events, "network.changed")) == 1 })
 		}},
