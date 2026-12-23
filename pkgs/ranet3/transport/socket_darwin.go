@@ -441,8 +441,13 @@ func (b *darwinBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	return &darwinPair{socket: socket, bind: b, address: local}, retryICMP(socket.receiver()), nil
+	reader := &pairReader{socket.conn, socket.raw}
+	return &darwinPair{pairReader: reader, socket: socket, bind: b, address: local}, reader.receiver(retryICMP(socket.receiver())), nil
 }
+
+// leavePeer leaves the socket connected, since darwin clears the address a socket is bound to as it disconnects, even to connect it anew
+// what comes between the last look at the queue and the close is lost
+func leavePeer(syscall.RawConn) {}
 
 // fragments reports whether IPv4 fragments, since IP_DONTFRAG holds for a whole socket
 // an IPv6 mux fragments its own datagrams alone, so an IPv6 pair keeps DF
@@ -452,6 +457,7 @@ func (b *darwinBind) fragments(remote netip.AddrPort) bool {
 
 // darwinPair is a socket connected to one peer, bound to the pin of the endpoints it carries, so its sends name no source
 type darwinPair struct {
+	*pairReader
 	socket  *darwinSocket
 	bind    *darwinBind
 	address netip.Addr

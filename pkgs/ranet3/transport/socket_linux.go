@@ -326,7 +326,19 @@ func (b *udpBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
 		return nil, nil, err
 	}
 	b.drops.follow(socket, &b.drops.total.Pair)
-	return &udpPair{socket: socket, bind: b, address: local}, retryICMP(socket.receiver(pairReadMessages)), nil
+	reader := &pairReader{socket.conn, socket.raw}
+	return &udpPair{pairReader: reader, socket: socket, bind: b, address: local}, reader.receiver(retryICMP(socket.receiver(pairReadMessages))), nil
+}
+
+// leavePeer connects raw's socket to its own address in the place of its peer's, so what the peer sends from now on goes to another socket
+// without it linux may go on handing the socket that, ahead of one connected to the peer since, and what comes between the last look at the queue and the close is lost
+// a host that lost the address refuses the connect, and nothing reaches the socket there either
+func leavePeer(raw syscall.RawConn) {
+	_ = raw.Control(func(fd uintptr) {
+		if own, err := unix.Getsockname(int(fd)); err == nil {
+			_ = unix.Connect(int(fd), own)
+		}
+	})
 }
 
 // errOtherNamespace refuses a socket that is not in its listener's network namespace
@@ -406,6 +418,7 @@ func (b *udpBind) routeSource(network string, remote netip.AddrPort) (netip.Addr
 // udpPair is a socket connected to one peer, which segments by the record the bind keeps of that peer's path
 // its sends carry no control message, which would cost the socket the cached route that keeps its transmit queue
 type udpPair struct {
+	*pairReader
 	socket  *udpSocket
 	bind    *udpBind
 	address netip.Addr

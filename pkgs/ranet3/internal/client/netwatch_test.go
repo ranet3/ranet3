@@ -353,8 +353,11 @@ func TestNetworkChangeClosesEverySocketConnectedToOnePeer(t *testing.T) {
 			t.Fatal("the change was never recorded")
 		}
 	}
-	if open := c.hub.PairSockets(); open != 0 {
-		t.Fatalf("the hub holds %d sockets connected to one peer after the network changed, want none", open)
+	// each socket is read empty before it closes, which the change does not wait for
+	for deadline := time.Now().Add(networkChangeBudget); c.hub.PairSockets() != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hub holds %d sockets connected to one peer after the network changed, want none", c.hub.PairSockets())
+		}
 	}
 	closed := recorded(c.events, "transport.pair.closed")
 	if len(closed) != 1 || closed[0].Attrs["reason"] != "network" {

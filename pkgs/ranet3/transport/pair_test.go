@@ -230,6 +230,8 @@ type fakeConnector struct {
 	// and keeps whether such a socket still carries its pair after the refusal
 	refuse error
 	keeps  bool
+	// full is whether the sockets it connects from now on stay unread once their pair let go of them
+	full bool
 	// release holds each connect until it receives, where it is not nil
 	release chan struct{}
 	// fails is the error each connect from now on fails with, where it is not nil
@@ -246,6 +248,7 @@ func (c *fakeConnector) connectPair(pairKey) (pairSocket, receiveFunc, error) {
 		return nil, nil, c.fails
 	}
 	s := newFakePairSocket(c.refuse, c.keeps)
+	s.full = c.full
 	c.sockets = append(c.sockets, s)
 	return s, s.receive, nil
 }
@@ -260,6 +263,8 @@ type fakePairSocket struct {
 	refuse error
 	keeps  bool
 	sent   atomic.Int64
+	// full is whether something stays queued in the socket once its pair let go of it, until fails says otherwise
+	full bool
 	// fails ends the socket's reading with the error it receives
 	fails  chan error
 	closed chan struct{}
@@ -298,6 +303,12 @@ func (s *fakePairSocket) setFragmenting(on bool) error {
 	}
 	s.fragmenting.Store(on)
 	return nil
+}
+
+func (s *fakePairSocket) empty() {
+	if !s.full {
+		s.fails <- errPairEmptied
+	}
 }
 
 func (s *fakePairSocket) local() netip.Addr { return fakeLocal }
@@ -669,7 +680,8 @@ func TestNetworkChangeClosesEveryPairSocket(t *testing.T) {
 		t.Fatal("the busy pair opened no socket")
 	}
 	hub.NetworkChanged()
-	if !fake.connected()[0].isClosed() || p.socket.Load() != nil || openSockets(hub) != 0 {
+	waitForNoSocket(t, hub)
+	if !fake.connected()[0].isClosed() || p.socket.Load() != nil {
 		t.Fatal("the pair's socket is still open after the network changed")
 	}
 	fake.release = make(chan struct{})
@@ -715,7 +727,8 @@ func TestIdlePairClosesItsSocket(t *testing.T) {
 		t.Fatalf("the socket carried %d datagrams, want 1", socket.sent.Load())
 	}
 	hub.sweepPairs()
-	if !socket.isClosed() || p.socket.Load() != nil || openSockets(hub) != 0 {
+	waitForNoSocket(t, hub)
+	if !socket.isClosed() || p.socket.Load() != nil {
 		t.Fatal("a socket that carried nothing for a whole sweep is still open")
 	}
 	hub.carry(p, pairThreshold)
@@ -976,7 +989,8 @@ func TestPairClosesWhenItsSessionsEnd(t *testing.T) {
 	if err := second.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !socket.isClosed() || p.socket.Load() != nil || pairsHeld(hub) != 0 || openSockets(hub) != 0 {
+	waitForNoSocket(t, hub)
+	if !socket.isClosed() || p.socket.Load() != nil || pairsHeld(hub) != 0 {
 		t.Fatal("the socket outlived the last session on it")
 	}
 
@@ -995,6 +1009,7 @@ func TestPairClosesWhenItsSessionsEnd(t *testing.T) {
 	if err := moving.SendESP([]byte("from the new endpoint")); err != nil {
 		t.Fatal(err)
 	}
+	waitForNoSocket(t, hub)
 	if !socket.isClosed() || pairsHeld(hub) != 1 {
 		t.Fatal("the socket of the endpoint a mux left is still open")
 	}
@@ -1091,6 +1106,7 @@ func TestPairSocketsAreRecorded(t *testing.T) {
 		{"the hub closes", func() { openNow(dial()); _ = hub.Close() }, []string{connected, closed(pairHubClose)}, 0, 1},
 	} {
 		step.act()
+		waitForSockets(t, hub, step.open)
 		want = append(want, step.recorded...)
 		if got := events.recorded(); !slices.Equal(got, want) {
 			t.Fatalf("%s: the hub recorded %q, want %q", step.name, got, want)
