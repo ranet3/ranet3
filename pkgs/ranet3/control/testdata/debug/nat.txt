@@ -7,3 +7,6 @@ example/hub:0@0      example/hub      behind   -                  -             
 example/edge:0@0     example/edge     none     -                  -                 not asked, liveness checks were held back
 example/spoke:0@0    example/spoke    behind   -                  -                 not asked, the call was canceled or timed out
 example/border:0@0   example/border   unknown  -                  -                 not asked, the session ended
+example/transit:0@0  example/transit  behind   203.0.113.9:40112  192.0.2.33:13000  1s ago
+NAT: unknown whether peers see 192.0.2.20:13000 as one address and port, the answers of the last minute that can be compared came from 1 peer address and 2 are needed
+NAT: peers at 2 addresses see 192.0.2.33:13000 as one address and port, 203.0.113.9:40112

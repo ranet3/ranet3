@@ -194,5 +194,31 @@
       "asked": false,
       "not_asked": "ended"
     }
+  },
+  {
+    "path": "example/transit:0@0",
+    "peer": "example/transit",
+    "remote": "192.0.2.50:13000",
+    "preferred": false,
+    "role": "initiator",
+    "active": false,
+    "local_spi": 13,
+    "remote_spi": 14,
+    "ike_fragments": true,
+    "ike_fragment_threshold": 1280,
+    "started_at": "2026-10-04T13:59:01Z",
+    "age": "1m0s",
+    "idle": "1s",
+    "invalid_spi_reports": 0,
+    "nat": "behind",
+    "announced": true,
+    "seen": {
+      "address": "203.0.113.9:40112",
+      "local": "192.0.2.33:13000",
+      "ago": "1s"
+    },
+    "question": {
+      "asked": true
+    }
   }
 ]

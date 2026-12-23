@@ -5,9 +5,12 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -83,4 +86,60 @@ func RenderNAT(w io.Writer, sessions []Session) {
 		rows = append(rows, []string{s.Path, s.Peer, s.NAT, seenAs(s.Seen), from, answered})
 	}
 	table(w, []string{"Path", "Peer", "NAT", "Seen as", "From", "Answered"}, rows)
+	for _, note := range natNotes(sessions) {
+		fmt.Fprintln(w, "NAT: "+note)
+	}
+}
+
+type natView struct {
+	local  netip.AddrPort
+	behind bool
+	peers  []netip.Addr
+	seen   []netip.AddrPort
+}
+
+// natNotes compares what peers see for each local address and port.
+// RFC 4787 section 4.1 has NATs whose port depends on the peer's address, so one port at two peer addresses is the least that tells.
+func natNotes(sessions []Session) []string {
+	var views []natView
+	for _, s := range sessions {
+		remote, err := netip.ParseAddrPort(s.Remote)
+		if err != nil || s.NAT == "unknown" || s.Seen == nil || time.Duration(s.Seen.Ago) > natCompared {
+			continue
+		}
+		at := slices.IndexFunc(views, func(v natView) bool { return v.local == s.Seen.Local })
+		if at < 0 {
+			at = len(views)
+			views = append(views, natView{local: s.Seen.Local})
+		}
+		view, behind := &views[at], s.NAT == "behind"
+		// a peer on this node's side of the NAT cannot tell what the others see
+		if behind && !view.behind {
+			*view = natView{local: view.local, behind: true}
+		}
+		if behind != view.behind {
+			continue
+		}
+		if !slices.Contains(view.peers, remote.Addr()) {
+			view.peers = append(view.peers, remote.Addr())
+		}
+		if !slices.Contains(view.seen, s.Seen.Address) {
+			view.seen = append(view.seen, s.Seen.Address)
+		}
+	}
+	if len(views) == 0 {
+		return []string{"unknown whether peers see one address and port, no answer of the last minute can be compared"}
+	}
+	notes := make([]string, len(views))
+	for i, view := range views {
+		switch {
+		case len(view.seen) > 1:
+			notes[i] = fmt.Sprintf("peers see %s as different addresses or ports", view.local)
+		case len(view.peers) > 1:
+			notes[i] = fmt.Sprintf("peers at %d addresses see %s as one address and port, %s", len(view.peers), view.local, view.seen[0])
+		default:
+			notes[i] = fmt.Sprintf("unknown whether peers see %s as one address and port, the answers of the last minute that can be compared came from 1 peer address and 2 are needed", view.local)
+		}
+	}
+	return notes
 }

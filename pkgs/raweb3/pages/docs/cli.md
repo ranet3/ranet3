@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-21
+updated: 2026-12-23
 order: 75
 ---
 
@@ -355,10 +355,11 @@ any revision. Every command under `debug` takes `--control` and `--json`.
 - `debug nat` asks the peer of every session, or of the sessions of 1 peer, the
   address and port this node's packets come from. For each session it shows the
   last accepted observation and the local address and port the answer reached,
-  when available. It also shows whether this node is behind a NAT. Both ends
-  announce the question only where both support IKE fragmentation, so a peer
-  that does not negotiate fragmentation is never asked. A session that does not
-  ask says why.
+  when available. It also shows whether this node is behind a NAT and
+  [whether peers see one address and port](development/debug.md#commands), which
+  JSON leaves out. Both ends announce the question only where both support IKE
+  fragmentation, so a peer that does not negotiate fragmentation is never asked.
+  A session that does not ask says why.
 - `debug route` follows this host's own packet from `src` to `dst`, with `--iif`
   one arriving on that link, or with `--peer` one arriving through a session
   from that node, named as `redial` names a peer. An unspecified `src` such as
