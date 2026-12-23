@@ -450,6 +450,41 @@ func TestReloadMovesTheOverlayOfANodeWithNoTable(t *testing.T) {
 	}
 }
 
+// a reload wakes the exit once where it moves the overlay, which the exit then reads as moved, and never where it does not
+func TestReloadWakesTheExitWhereItMovesTheOverlay(t *testing.T) {
+	c, path, _, _ := reloadOf(t, func(old *config.Config) {
+		old.Cap.Table = nil
+		old.Overlay = []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
+	})
+	segmentsOf(t, c)
+	c.reconciler.Store(nil)
+	for _, step := range []struct {
+		overlay []string
+		wakes   int
+	}{{[]string{"3fff::/20", "192.0.2.0/24"}, 0}, {[]string{"3ff0::/12", "192.0.2.0/24"}, 1}, {[]string{"3ff0::/12"}, 1}, {[]string{"3ff0::/12"}, 0}} {
+		next := *c.config()
+		next.Overlay = nil
+		var want []netip.Prefix
+		for _, prefix := range step.overlay {
+			next.Overlay = append(next.Overlay, schema.MustPrefix(prefix))
+			want = append(want, netip.MustParsePrefix(prefix))
+		}
+		writeConfig(t, path, &next)
+		if err := c.ReloadFrom(path); err != nil {
+			t.Fatalf("a reload onto the overlay %v was refused: %v", want, err)
+		}
+		if got := len(c.EgressOverlayMoved()); got != step.wakes {
+			t.Errorf("a reload onto the overlay %v left the exit %d wakes, want %d", want, got, step.wakes)
+		}
+		for range len(c.EgressOverlayMoved()) {
+			<-c.EgressOverlayMoved()
+		}
+		if got := c.EgressOverlay(); !slices.Equal(got, want) {
+			t.Errorf("the exit reads the overlay %v, want %v", got, want)
+		}
+	}
+}
+
 // a reload moving the overlay alone before main hands the reconciler over is refused naming the overlay, since the reconciler being built reads the one it started with
 func TestReloadMovingTheOverlayBeforeTheReconcilerIsHandedOverNamesIt(t *testing.T) {
 	c, path, _, _ := reloadOf(t, func(old *config.Config) {

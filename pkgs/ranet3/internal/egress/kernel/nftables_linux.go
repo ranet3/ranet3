@@ -41,6 +41,8 @@ type natTables struct {
 	// learned is whether learnLabel has learned the kernel's answer, read and
 	// written by Apply alone
 	learned bool
+	// left holds kept's answer from the start of an Apply on
+	left bool
 }
 
 // New validates the capability and opens the backend's socket and monitor, so a
@@ -437,6 +439,7 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // objects their lines use, read back as written, and after one whose answers
 // the socket lost once all the translator holds in the table does (wake).
 func (n *natTables) Apply(rules []Rule, remake bool) error {
+	n.left = false
 	startingGuard := !n.guard.started
 	if err := n.guard.Apply(rules); err != nil {
 		return err
@@ -455,6 +458,7 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 			return err
 		}
 		if _, faulted, _ := flatten(read); !faulted {
+			n.left = true
 			return nil
 		}
 	}
@@ -482,6 +486,8 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 	}
 	return err
 }
+
+func (n *natTables) kept() bool { return n.left }
 
 // wake clears the dormant flag of the table in a transaction of its own where
 // the translator's chains, and the sets and objects their lines use, read back

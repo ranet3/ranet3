@@ -366,7 +366,7 @@ func TestExitNamesTheGuardsFlagsOnceTheOwnerFlagIsLearned(t *testing.T) {
 // that a process left as it died, is ready, and removes its own as it closes
 func TestExitWithoutTheOwnerFlagReplacesTheGuardACrashLeft(t *testing.T) {
 	tr, n := guardedExit(t)
-	left, err := guardBatch(n.families, tr.desired(), false)
+	left, err := guardBatch(n.families, tr.desired(), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

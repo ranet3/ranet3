@@ -64,8 +64,10 @@ type fakeBackend struct {
 	changed, missed chan struct{}
 	// failRules makes a host whose rules cannot be listed, and failReadback one
 	// whose rules cannot be listed right after an apply, which readback is due
-	// for
-	failRules, failReadback, readback bool
+	// for, and failOnce one whose next listing of its rules alone fails
+	failRules, failReadback, readback, failOnce bool
+	// keeps makes an apply one that wrote the source guard alone
+	keeps bool
 	// faults is how a family's chains or objects differ from what Apply writes.
 	// An apply clears it unless stuck holds it, or remake names the family and
 	// the apply does not delete the stale objects first.
@@ -80,6 +82,9 @@ type fakeBackend struct {
 	// otherwise than written. A taken apply clears both unless stuck holds them.
 	dormant  string
 	refilled map[uint8]string
+	// overlays is the overlay of each rule of the last apply by its comment,
+	// which leaves it out
+	overlays map[string]PrefixSet
 	// log records each listing, apply and withdrawal in order, beside what record adds
 	log []string
 	// reads counts the debug reads, and failRead makes them fail
@@ -115,26 +120,29 @@ func (f *fakeBackend) entries() []string {
 
 // Rules reads each family's rules against desired by comment, as the kernel's
 // readback reads each line by its comment and its expressions, a decoy among
-// them, and names a listing that differs, a refilled set and the dormant flag
-// as the kernel's readback does
+// them, and names a listing that differs, a refilled set, the dormant flag and,
+// where the rest is as desired, another overlay as the kernel's readback does
 func (f *fakeBackend) Rules(desired []Rule) (map[uint8]chainReadback, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, "rules")
-	readback := f.readback
-	f.readback = false
-	if f.failRules || f.failReadback && readback {
+	readback, once := f.readback, f.failOnce
+	f.readback, f.failOnce = false, false
+	if f.failRules || once || f.failReadback && readback {
 		return nil, errors.New("no")
 	}
 	out := f.holding()
 	for family, read := range out {
 		wanted := slices.DeleteFunc(slices.Clone(desired), func(rule Rule) bool { return rule.Family != family })
 		same := slices.EqualFunc(read.rules, wanted, func(held Installed, rule Rule) bool { return held.Spec == rule.String() })
-		var lines string
+		var lines, guard string
 		if !same {
 			lines = fakeLines
 		}
-		read.fault = cmp.Or(f.dormant, read.fault, f.refilled[family], lines)
+		if slices.ContainsFunc(wanted, func(rule Rule) bool { return f.overlays[rule.String()] != rule.Overlay }) {
+			guard = fakeGuard
+		}
+		read.fault = cmp.Or(f.dormant, read.fault, f.refilled[family], lines, guard)
 		read.dormant, read.misplaced = f.dormant, cmp.Or(lines, f.refilled[family])
 		out[family] = read
 	}
@@ -144,6 +152,10 @@ func (f *fakeBackend) Rules(desired []Rule) (map[uint8]chainReadback, error) {
 // fakeLines is the fault of chains a listing reads back otherwise than desired
 // writes them
 const fakeLines = "its chains read back other than they were written"
+
+// fakeGuard is the fault of a source guard that holds another overlay than
+// desired's
+const fakeGuard = "the source guard reads back other than it was written"
 
 // Read is Rules for a debug read, which logs no listing and leaves a readback
 // an apply made due as it is
@@ -217,7 +229,10 @@ func (f *fakeBackend) Apply(rules []Rule, remake bool) error {
 			delete(f.faults, family)
 		}
 	}
-	f.held, f.decoys = placed(rules), nil
+	f.held, f.decoys, f.overlays = placed(rules), nil, map[string]PrefixSet{}
+	for _, rule := range rules {
+		f.overlays[rule.String()] = rule.Overlay
+	}
 	if !f.stuck {
 		f.dormant, f.refilled = "", nil
 	}
@@ -282,6 +297,12 @@ var errRefused, errUnsent, errLost, errOverflow = errors.New("no"), errors.New("
 func (f *fakeBackend) refused(err error) bool { return errors.Is(err, errRefused) }
 
 func (f *fakeBackend) written(rules []Rule) []Rule { return rules }
+
+func (f *fakeBackend) kept() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keeps
+}
 
 func (f *fakeBackend) specs() []string {
 	f.mu.Lock()
@@ -2362,6 +2383,87 @@ func passTriggers(bus *events.Bus, want string) ([]string, bool) {
 		if named := slices.Contains(triggers, want); named || time.Now().After(deadline) {
 			return triggers, named
 		}
+	}
+}
+
+// A moved overlay wakes a pass with no sweep due, which reads the overlay again,
+// writes the rules with it once and leaves the exit ready, withdrawn at no time
+func TestMovedOverlayWakesAPass(t *testing.T) {
+	moved := make(chan struct{}, 1)
+	reads := make(chan struct{}, 8)
+	read := func() {
+		t.Helper()
+		select {
+		case <-reads:
+		case <-time.After(PassWait):
+			t.Fatal("no pass read the overlay")
+		}
+	}
+	var ready []bool
+	var applied, withdrawn int
+	be := &fakeBackend{}
+	overlay := netip.MustParsePrefix("192.0.2.0/24")
+	rt := Runtime{OverlayMoved: moved, Withdraw: func() { withdrawn++ }, MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.1")},
+		Overlay: func() []netip.Prefix {
+			held := []netip.Prefix{overlay}
+			reads <- struct{}{}
+			return held
+		},
+		Ready: func(v4, _, _ bool) { ready = append(ready, v4) }}
+	tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0"), Sweep: schema.Duration(lateSweep)}, rt, be)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	t.Cleanup(cancel)
+	go func() { ended <- tr.Run(ctx) }()
+	read()
+	overlay = netip.MustParsePrefix("192.0.2.0/25")
+	moved <- struct{}{}
+	read()
+	awaiting(t, be, tr)("the overlay's pass", func() bool {
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		applied = be.applied
+		return be.passes >= 2
+	})
+	cancel()
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ready, []bool{true, false}) {
+		t.Errorf("the exit reported ready %v, want once and then the shutdown's end", ready)
+	}
+	if applied != 2 || withdrawn != 0 {
+		t.Errorf("two passes wrote the rules %d times and withdrew the exit %d times, want 2 and none", applied, withdrawn)
+	}
+}
+
+// A pass after the overlay moved that cannot read back the rules the last pass
+// asked for cannot tell another writer's change from the move. It fails and holds
+// both families not ready, as any pass whose read fails does, and the next writes
+// the rules and names no other writer.
+func TestMovedOverlayFailsAPassThatCannotReadTheRulesBeforeIt(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another writer took the rules %t", taken), func(t *testing.T) {
+			be, withdrawn := &fakeBackend{}, 0
+			overlay := netip.MustParsePrefix("192.0.2.0/24")
+			rt := Runtime{MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, Overlay: func() []netip.Prefix { return []netip.Prefix{overlay} }, Withdraw: func() { withdrawn++ }}
+			tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}, rt, be)
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if taken {
+				be.held = nil
+			}
+			be.failOnce, overlay = true, netip.MustParsePrefix("192.0.2.0/25")
+			err := tr.reconcile()
+			if s := tr.Status(); err == nil || s.Ready4 || s.Ready6 || s.Unready != "its chains could not be read back" || len(s.Announced) != 0 || be.applied != 1 {
+				t.Errorf("the pass answered %v and left the exit ready %t and %t (%s), announcing %v, past %d writes, want it failed and not ready past the first pass's write alone", err, s.Ready4, s.Ready6, s.Unready, s.Announced, be.applied)
+			}
+			err = tr.reconcile()
+			if s := tr.Status(); err != nil || !s.Ready4 || !s.Ready6 || be.applied != 2 || withdrawn != 0 {
+				t.Errorf("the pass after it answered %v and left the exit ready %t and %t (%s) past %d writes and %d withdrawals, want it ready past 2 and none", err, s.Ready4, s.Ready6, s.Unready, be.applied, withdrawn)
+			}
+		})
 	}
 }
 

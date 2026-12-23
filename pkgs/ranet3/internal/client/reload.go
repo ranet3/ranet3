@@ -304,6 +304,10 @@ func (c *Client) finish(run *reloadRun) error {
 	}
 	if !sameOverlay(old, cfg) {
 		c.Mesh.SetOverlay(cfg.Overlay)
+		select {
+		case c.overlayMoved <- struct{}{}:
+		default:
+		}
 	}
 	if tun.tables {
 		if tun.to == tun.from {

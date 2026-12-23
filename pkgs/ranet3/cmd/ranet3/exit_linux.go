@@ -27,6 +27,8 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 		Lookup:        client.RouteLookups,
 		Sysctl:        client.Sysctl,
 		Members:       node.EgressMembers,
+		Overlay:       node.EgressOverlay,
+		OverlayMoved:  node.EgressOverlayMoved(),
 		Steered:       len(cfg.Segments().Egress()) != 0,
 		// The exit publishes its announcement rather than the config, which
 		// is how an exit whose chain does not read back as written withholds

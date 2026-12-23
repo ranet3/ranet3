@@ -54,6 +54,12 @@ func (c *Client) EgressMembers() []netip.Prefix {
 	return memberPrefixes(c.Mesh.Routes.Snapshot(), c.config().Overlay)
 }
 
+// EgressOverlay is the overlay in force at each call, and EgressOverlayMoved
+// carries one coalesced wake for each reload that changed it
+func (c *Client) EgressOverlay() []netip.Prefix { return kernel.SchemaPrefixes(c.config().Overlay) }
+
+func (c *Client) EgressOverlayMoved() <-chan struct{} { return c.overlayMoved }
+
 // UnderlaySelection is the selection the transport scopes each underlay
 // socket by, which the userspace exit scopes its own sockets by too, nil where
 // the transport selects none
