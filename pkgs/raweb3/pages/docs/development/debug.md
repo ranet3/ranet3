@@ -158,20 +158,26 @@ The duration flags take the
 - `debug handoff` has a row for each
   [direct session](../routing.md#direct-sessions) and each attempt at one, and
   one for every other node that traffic of this host went to in the last minute
-  or that this node still waits to ask again, and for one with a failure or a
-  lost address of this host in the last hour. A session's row shows its
-  interface and this host's address there, its age, how many of the other node's
-  addresses this node sends to over it out of those it has a route for, what is
-  left of a [hold](../routing.md#direct-neighbors), and `link not proved` while
-  selection waits for evidence. An attempt's row names this node's role in it,
-  `initiator` where it asked, and its stage. `proof` is the handshake between
-  the two overlay addresses, `question` the time from there until the two agree
-  on a link, `link` the handshake on it, `refusal` an exchange this node turns
-  away and `closing` an attempt that is over while its exchange closes.
-  `Asks again in` is how long this node still asks the other one nothing. A
-  change of its network can end the wait after a failure, but not the one after
-  a refusal or an exchange. The JSON adds the address its traffic last went to
-  and the overlay addresses of each exchange.
+  or that this node still waits to ask again, and for one with a failure, a lost
+  address of this host or an attempt at a public address in the last hour, the
+  last also where the trust document no longer has that node. A session's row
+  shows its interface and this host's address there, its age, how many of the
+  other node's addresses this node sends to over it out of those it has a route
+  for, what is left of a [hold](../routing.md#direct-neighbors), and
+  `link not proved` while selection waits for evidence. An attempt's row names
+  this node's role in it, `initiator` where it asked, and its stage. `proof` is
+  the handshake between the two overlay addresses, `question` the time from
+  there until the two agree on a pair of addresses, `link` the handshake between
+  these, public ones too, `refusal` an exchange this node turns away and
+  `closing` an attempt that is over while its exchange closes. Where no link
+  joins the two, `Address` adds the address and port the other node has for this
+  one, as in `192.0.2.65 as 203.0.113.9:40112`. `Asks again in` is how long this
+  node still asks the other one nothing. A change of its network can end the
+  wait after a failure, but not the one after a refusal or an exchange.
+  `Public in 1h` counts the attempts of the last hour at a public address since
+  this daemon started, of which [12](../design/limits.md#direct-sessions) is the
+  most. The JSON adds the address its traffic last went to and the overlay
+  addresses of each exchange.
 - `debug netmon` is the host's network as the node's watch last read it: for
   each family the default route, its interface and gateway, and the global
   unicast addresses of the interfaces that are up, the mesh's own device left
@@ -741,6 +747,8 @@ connections to the reads.
 | `babel.neighbor.up`, `.down`              | a neighbor's Hellos started arriving, or stopped or its session ended                                                                                                                                                                                                                                                                                                                                                                                             |
 | `babel.neighbor.timeout`                  | a neighbor registered with the speaker timed out. A Hello arriving after the hold but before the sweep records the timeout without a `.down` or `.up` event or a status warning. A departing session can remain registered after leaving the live set and before detaching its handle, unless a new registration replaces it first. This can be its last event after it has left. [The status warning](../routing.md#the-babel-speaker) names only live sessions. |
 | `handoff.attempt.started`                 | an attempt at a [direct session](../routing.md#direct-sessions) began, at the end that asks as its first message goes out and at the one that answers once the other proved itself                                                                                                                                                                                                                                                                                |
+| `handoff.public.chosen`                   | the two ends of an attempt agreed on their [public addresses](../routing.md#direct-sessions)                                                                                                                                                                                                                                                                                                                                                                      |
+| `handoff.public.limited`                  | an attempt failed without a public address, since 12 with that node, or some with 1,024 others, began [within the last hour](../design/limits.md#direct-sessions). A restart begins the count anew                                                                                                                                                                                                                                                                |
 | `handoff.attempt.ended`                   | the attempt ended, with its [result](../metrics.md#direct-sessions)                                                                                                                                                                                                                                                                                                                                                                                               |
 | `handoff.session.ended`                   | a direct session ended, with its [cause](../metrics.md#direct-sessions)                                                                                                                                                                                                                                                                                                                                                                                           |
 | `handoff.unselected`                      | a local loss notice on a [direct link](../routing.md#direct-neighbors), with its cause. `session_forbidden` starts no hold and leaves one that runs as it is. The routes of that session stay out of use until it closes.                                                                                                                                                                                                                                         |
@@ -891,6 +899,8 @@ Each kind carries these attributes:
 | `ike.message.fragmented`                      | `exchange`, `message_id`, `fragments`, `threshold`                                                                                                                                                                                                                                                            |
 | `babel.neighbor.up`, `.down`                  | none                                                                                                                                                                                                                                                                                                          |
 | `handoff.attempt.started`                     | `role`, which is `initiator` or `responder`                                                                                                                                                                                                                                                                   |
+| `handoff.public.chosen`                       | `role`, `own` and `other`, the public address and port of each end                                                                                                                                                                                                                                            |
+| `handoff.public.limited`                      | `role`                                                                                                                                                                                                                                                                                                        |
 | `handoff.attempt.ended`                       | `role`, `result`                                                                                                                                                                                                                                                                                              |
 | `handoff.session.ended`                       | `cause`, which is `dropped`, `unused` or `used`                                                                                                                                                                                                                                                               |
 | `handoff.unselected`                          | `cause`, which is `link_down`, `address_removed` or `session_forbidden`                                                                                                                                                                                                                                       |

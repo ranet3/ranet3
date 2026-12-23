@@ -248,10 +248,11 @@ not.
 
 ## Direct sessions
 
-Two nodes on one link that reach each other through a third node can take their
-traffic over that link. A node opens such a direct session by itself, with no
-setting for it, once traffic asks for one. Without traffic it sends nothing for
-it, at startup, while idle or after a change of its network.
+Two nodes that reach each other through a third node can take their traffic over
+a link they share, or between their public addresses where no link joins them. A
+node opens such a direct session by itself, with no setting for it, once traffic
+asks for one. Without traffic it sends nothing for it, at startup, while idle or
+after a change of its network.
 
 A packet asks for a direct session where all of these hold:
 
@@ -271,14 +272,14 @@ A packet asks for a direct session where all of these hold:
 The node then opens an IKE SA to the other one between their overlay addresses,
 over the sessions that carry the traffic, so each node on the way forwards it
 without reading it. The two prove themselves to each other in it before either
-names an address. Here and on the link each goes by the first endpoint with an
-`id` in its signed record, so a node whose `link.endpoints` leaves that one out
-answers no other node. The node that asks uses the first single address of the
-family in its own record. That address and the one it asks each have to be
-announced as an unsourced `/32` or `/128`. No direct session starts from or to
-an address that lies only inside a wider announced prefix. A node that answers
-no other one, and whose first single address in each family is not announced
-that way, gets no direct session with any node.
+names an address. Here and in the dial that follows each goes by the first
+endpoint with an `id` in its signed record, so a node whose `link.endpoints`
+leaves that one out answers no other node. The node that asks uses the first
+single address of the family in its own record. That address and the one it asks
+each have to be announced as an unsourced `/32` or `/128`. No direct session
+starts from or to an address that lies only inside a wider announced prefix. A
+node that answers no other one, and whose first single address in each family is
+not announced that way, gets no direct session with any node.
 
 The node that asked then lists up to 4 of its addresses on links other hosts can
 share, those of its default route's interface first. An address where 2 attempts
@@ -291,6 +292,34 @@ none inside the overlay does. The node that asked dials the other one from the
 first address to the second, and the two prove themselves again. The other one
 answers this dial with `link.listen` off too, and sends 1 octet to the first
 node ahead of it, which opens a firewall that lets answers in.
+
+Where no link joins the two, they try their public addresses. As an attempt
+begins, each of them asks up to 2 peers of each address family where they see
+it. Those are peers it has a configured session with, at public addresses, that
+[can tell](design/protocol-deviations.md#the-address-a-peer-sees). The node that
+asked lists what it learned behind its addresses on links. The other one pairs
+that with its own where none of the listed addresses is on a network of its own,
+or where its address there failed twice. A NAT picks the port, so no trust
+document can sign it. A node takes such an address from another one only where
+all of these hold:
+
+- The other node proved itself in the exchange.
+- The address is public. It is no private one and none a carrier has between its
+  NAT and its customers
+  ([RFC 6598](https://www.rfc-editor.org/rfc/rfc6598.html)), and it is outside
+  the overlay and every network this host is on. An IPv6 one is in `2000::/3`,
+  which [no RFC asks for](design/protocol-deviations.md).
+- The port is 1024 or higher, or the other node's record signs it.
+- Fewer than 12 attempts at a public address began with that node within the
+  last hour, whichever of the two asked. The count is of the time this daemon
+  runs, and [a restart begins it anew](design/limits.md#direct-sessions).
+
+The traffic stays on its path through the third node until the session carries
+it, and where the attempt fails. A session passes a NAT only where each of the
+two NATs gives its host one port toward every address, which
+[RFC 4787 section 4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1)
+calls endpoint-independent mapping. Each of the two nodes learns the other one's
+public address by it.
 
 The session keeps to this interface and this pair of addresses. Traffic moves to
 it once the other node's host routes arrive over it, by the rules
@@ -323,13 +352,17 @@ Each further failure doubles the delay, up to 20 minutes, and an hour without
 one or a session of 10 minutes with payload that ended by itself clears it. An
 attempt whose address on this host was gone as the other node's answer came
 starts a delay of its own, which the next change of this host's network ends.
-The node that dialed on the link in the failed attempt waits 30 seconds more and
-asks 10 seconds after the next packet, so the other one gets its turn. A node
-that is refused, because the other one holds a configured session with it or is
-busy, waits 62 seconds. A change of this host's network asks each node its
+The node that dialed the other one in the failed attempt waits 30 seconds more
+and asks 10 seconds after the next packet, so the other one gets its turn. A
+node that is refused, because the other one holds a configured session with it
+or is busy, waits 62 seconds. A change of this host's network asks each node its
 traffic went to in the last minute without regard to the delay after a failure,
 at most every 10 seconds and no sooner than 22 seconds after the last exchange
-with that node, which can still hold its place there.
+with that node, which can still hold its place there. A change within 30 seconds
+of the last question where this host is can leave that attempt
+[without a public address](design/limits.md#direct-sessions). While both daemons
+run, no change of the network, no new session and no reload gives 2 nodes more
+than 12 attempts at a public address within an hour.
 
 The command `ranet3 debug handoff` lists the sessions, the attempts and the
 delays, [the metrics](metrics.md#series) count them, and
@@ -347,21 +380,33 @@ exclude = ["ens4"]
 ```
 
 In both address families the node then names no address of such an interface to
-another node, answers with none and dials from none. The first request of a dial
-that an attempt expects draws no answer where it comes in on such an interface,
-and it counts there as [`interface`](metrics.md#refused-datagrams). The attempt
-goes on, so a copy of the request that comes in on another interface still meets
-it. Once a session on a permitted interface stands, its packets are taken from
-any. On Linux a handshake that began on a permitted interface also goes on if
-its path moves to one that is left out, and an IPv6 session can send over one
-that has a better route to the other address, as
-[the limits](design/limits.md#direct-sessions) say of each direct session.
+another node, answers with none and dials from none. The same holds for a
+[public address](#direct-sessions) a peer sees it at behind such an interface. A
+host whose global unicast and private addresses are all on excluded interfaces
+gets no direct session through a NAT, and in a family where they all are it asks
+no peer. Where another interface has one, an attempt can still name no public
+address, since the peers it asks can all see the host behind the excluded
+interface. The first request of a dial that an attempt expects draws no answer
+where it comes in on such an interface, and it counts there as
+[`interface`](metrics.md#refused-datagrams). The attempt goes on, so a copy of
+the request that comes in on another interface still meets it. Once a session on
+a permitted interface stands, its packets are taken from any. On Linux a
+handshake that began on a permitted interface also goes on if its path moves to
+one that is left out, and an IPv6 session can send over one that has a better
+route to the other address, as [the limits](design/limits.md#direct-sessions)
+say of each direct session.
+
+The interface that holds an address is the one that counts for it. On Linux that
+can be the loopback. A session between public addresses that starts from an
+address there leaves by whatever interface its route takes, an excluded one too.
+An entry `lo` keeps such sessions away.
 
 The list is about direct sessions alone. Configured sessions, the mesh traffic
 they carry over that interface and the exits stay as they are. Where one
 interface has both the exchange and an address in use for the mesh, the
-configured sessions on that address stay, and every direct session over the
-interface falls away, one with a host of this node's own network there included.
+configured sessions on that address stay, and every direct session from an
+address of the interface falls away, one with a host of this node's own network
+there included.
 
 The list holds for this node alone, and the other node needs no such key.
 Nothing tells the other one of it. Its attempts over that link fail, and it
@@ -369,8 +414,9 @@ waits between them as after any failure, up to 20 minutes.
 
 A reload applies a new list at once. A session on an interface that the list now
 matches ends, and so does an attempt there, or one that waits for the answer to
-a question that names an address of such an interface. Neither is a failure at
-this node, and the traffic goes back to the sessions with the third node.
+a question that names an address of such an interface or a public one behind it.
+Neither is a failure at this node, and the traffic goes back to the sessions
+with the third node.
 
 ## Direct neighbors
 
@@ -2794,8 +2840,9 @@ gives the order for the mirror, its rules and its own lookups.
   starts a pass at once, and so does each change of the addresses the underlay
   sends to: a reload that changes the trust document's literal endpoints, a
   dialer's first resolution or one to another address than its last, a dialer
-  that ends after resolving, and a session that starts, ends or moves to another
-  endpoint.
+  that ends after resolving, an attempt at a [direct session](#direct-sessions)
+  that goes to a public address or ends after it did, and a session that starts,
+  ends or moves to another endpoint.
 
 See [the control socket](control-socket.md#acting-on-a-running-node) for what
 `ranet3 disable reconciler` withdraws. A start by `ranet3 enable reconciler`
@@ -3171,7 +3218,9 @@ reaches a socket bound to the utun or to an address of it, as
 [where a lookup ends on macOS](#where-a-lookup-ends-on-macos) says. An address
 the underlay sends to is a literal address of a node's endpoint in the trust
 document, the address a running dialer last resolved an endpoint written as a
-hostname to, or the address a live session sends to.
+hostname to, the public address an attempt at a
+[direct session](#direct-sessions) goes to, or the address a live session sends
+to.
 
 iOS and Android have no reconciler. [Platforms](platforms.md) covers each
 platform in full.
