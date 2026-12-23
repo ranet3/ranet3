@@ -181,7 +181,7 @@ func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
 // an up node holds what its file and the stopped set say
 // the filter stays, since a down node's kernel still forwards and its services still trust mesh sources
 // on a start, wait limits how long the caller waits for the reconciler's pass
-// the pass can outlast that wait, and a stop ignores it
+// the pass can outlast that wait, and a stop uses it only to wait for the last withdrawal of a failed mesh
 // c.runningMu is held
 func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil
