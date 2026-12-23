@@ -421,6 +421,9 @@ func (m *pairMachine) RuleConnect(tc hegel.TestCase) {
 	switch {
 	case failed[outcome] != nil:
 		m.connectsFailed++
+		if pending.gen != m.gen {
+			p.held = false
+		}
 		local := ""
 		if key := m.keys[p.peer]; key.local.IsValid() {
 			local = key.local.String()

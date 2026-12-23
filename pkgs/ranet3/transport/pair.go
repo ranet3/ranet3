@@ -112,7 +112,7 @@ type pairTable struct {
 	gen uint64
 	// fallbacks counts the sockets a send or a read failed on
 	fallbacks atomic.Uint64
-	// connectsFailed counts the connects that failed, whose pairs stay on the shared socket until the next sweep
+	// connectsFailed counts the connects that failed, whose pairs stay on the shared socket until the next sweep or change of the network
 	connectsFailed atomic.Uint64
 }
 
@@ -202,6 +202,10 @@ func (h *Hub) openPair(p *pair, gen uint64) {
 	if err != nil || h.closed.Load() {
 		t.open--
 		if err != nil {
+			if t.gen != gen {
+				// the connect can have failed for an address the change took away
+				p.held.Store(false)
+			}
 			t.connectsFailed.Add(1)
 			slog.Debug("transport could not connect a socket to a busy peer", "local", p.key.local, "interface", p.key.index, "remote", p.key.remote, "err", err)
 			// local is empty for a pair whose route picks the address
