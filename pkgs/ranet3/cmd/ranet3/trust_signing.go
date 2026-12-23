@@ -585,9 +585,9 @@ func unusedBackup(backup, dir string) error {
 }
 
 // repeatInit delivers the recorded first snapshot again for an identical
-// request, the only init an existing admin state takes. It never starts a
-// journal, so an admin state that init left before its first commit stays
-// refused
+// request, the only init an existing admin state takes. It completes an init
+// that stopped after its own head was written. It never starts a journal, so an
+// admin state that init left before that head stays refused
 func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, document trust.Document, backup string, create meshCreation, publish func(string, []byte, fs.FileMode) error) error {
 	state, err := loadMeshState(dir)
 	if err != nil {
@@ -771,8 +771,6 @@ func signTrustDocument(w io.Writer, input string, body []byte, document trust.Do
 		} else if payload.Height == 1 || head.Digest != *payload.Previous {
 			return fmt.Errorf("publisher: expected parent differs from head %d %x", head.Payload.Height, head.Digest)
 		}
-	} else if payload.Height != 1 {
-		return errors.New("publisher: no recoverable signed head")
 	}
 	if !retry {
 		signed, err = trust.SignPayload(payload, signer)
@@ -995,6 +993,10 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 			}
 		}
 	}
+	if !initialize && len(journals[0]) < journalRecordBytes {
+		// nothing here tells whose record the backup holds: an init that stopped can have lost its backup to another mesh
+		return nil, fmt.Errorf("publisher: issuance stopped, %s holds no whole record", filepath.Join(p.dirs[0], "journal"))
+	}
 	long, short := 0, 1
 	if len(journals[1]) > len(journals[0]) {
 		long, short = 1, 0
@@ -1043,9 +1045,6 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 		}
 	}
 	if p.journal.height == 0 {
-		if !initialize {
-			return nil, errors.New("publisher: no recoverable signed head")
-		}
 		return p, nil
 	}
 	if p.verified == nil {
