@@ -476,8 +476,11 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 
 	setLinkFlags(t, conn, link.index, unix.IFF_UP)
 	change := next("a link up with no address")
-	links("a link up with no address", change.After.IPv4.Links, Link{Name: linkName})
-	links("a link up with no address", change.After.IPv6.Links, Link{Name: linkName})
+	with := func(prefixes, peers []netip.Prefix) Link {
+		return Link{Name: linkName, Index: int(link.index), Broadcast: true, Prefixes: prefixes, Peers: peers}
+	}
+	links("a link up with no address", change.After.IPv4.Links, with(nil, nil))
+	links("a link up with no address", change.After.IPv6.Links, with(nil, nil))
 	for _, family := range change.Families() {
 		if family.PathMoved() || !family.LinksMoved() {
 			t.Errorf("a link up with no address moved %s's path %v and its links %v", family.Family, family.PathMoved(), family.LinksMoved())
@@ -489,7 +492,7 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	change = next("an IPv4 address")
-	links("an IPv4 address", change.After.IPv4.Links, Link{Name: linkName, Prefixes: []netip.Prefix{prefix("198.51.100.10/24")}})
+	links("an IPv4 address", change.After.IPv4.Links, with([]netip.Prefix{prefix("198.51.100.10/24")}, nil))
 	if !slices.Equal(change.After.IPv4.Addresses, addrs("198.51.100.10")) {
 		t.Errorf("an IPv4 address reads the addresses %v", change.After.IPv4.Addresses)
 	}
@@ -498,7 +501,7 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	change = next("an IPv6 address")
-	links("an IPv6 address", change.After.IPv6.Links, Link{Name: linkName, Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}})
+	links("an IPv6 address", change.After.IPv6.Links, with([]netip.Prefix{prefix("2001:db8::10/64")}, nil))
 
 	// a point-to-point address of each family, its far end apart as the kernel routes it
 	addr := netip.MustParseAddr
@@ -507,13 +510,13 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 	}
 	change = next("an IPv4 point-to-point address")
 	links("an IPv4 point-to-point address", change.After.IPv4.Links,
-		Link{Name: linkName, Prefixes: []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32")}, Peers: []netip.Prefix{prefix("198.51.100.128/25")}})
+		with([]netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32")}, []netip.Prefix{prefix("198.51.100.128/25")}))
 	if _, err := conn.execute(unix.RTM_NEWADDR, add, addressMessage(link.index, addr("2001:db8:5::1"), addr("2001:db8:6::"), 64, 0, false).Data); err != nil {
 		t.Fatal(err)
 	}
 	change = next("an IPv6 point-to-point address")
 	links("an IPv6 point-to-point address", change.After.IPv6.Links,
-		Link{Name: linkName, Prefixes: []netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}})
+		with([]netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64")}, []netip.Prefix{prefix("2001:db8:6::/128")}))
 
 	body := make([]byte, unix.SizeofIfInfomsg)
 	binary.NativeEndian.PutUint32(body[4:], link.index)
@@ -536,16 +539,28 @@ func linkMessage(index uint32, name string, flags uint32) netlink.Message {
 	return netlink.Message{Kind: unix.RTM_NEWLINK, Data: netlink.PutAttrString(body, unix.IFLA_IFNAME, name)}
 }
 
-// the reader keeps the links that are up and leaves out a down one and the mesh's
+// the reader keeps the links that are up, says which of them other hosts share, and leaves out a down one and the mesh's
+// a flag that follows the carrier or a capture changes nothing it reads, so none of them wakes what follows the links
 func TestReaderKeepsUpLinksOutsideTheMesh(t *testing.T) {
 	const mesh = 9
-	got := upLinks([]netlink.Message{
-		linkMessage(2, "eth0", unix.IFF_UP|unix.IFF_RUNNING),
-		linkMessage(3, "eth1", unix.IFF_RUNNING),
-		linkMessage(mesh, "ranet0", unix.IFF_UP|unix.IFF_RUNNING),
-	}, mesh)
-	if want := map[uint32]string{2: "eth0"}; !maps.Equal(got, want) {
-		t.Errorf("the reader takes %v as up, want %v", got, want)
+	want := map[uint32]Link{
+		1: {Name: "lo", Index: 1},
+		2: {Name: "eth0", Index: 2, Broadcast: true},
+		4: {Name: "ppp0", Index: 4},
+		5: {Name: "nbma0", Index: 5},
+	}
+	for _, moving := range []uint32{0, unix.IFF_RUNNING, unix.IFF_LOWER_UP, unix.IFF_DORMANT, unix.IFF_PROMISC, unix.IFF_ALLMULTI} {
+		got := upLinks([]netlink.Message{
+			linkMessage(1, "lo", moving|unix.IFF_UP|unix.IFF_LOOPBACK|unix.IFF_BROADCAST),
+			linkMessage(2, "eth0", moving|unix.IFF_UP|unix.IFF_BROADCAST),
+			linkMessage(3, "eth1", moving|unix.IFF_BROADCAST),
+			linkMessage(4, "ppp0", moving|unix.IFF_UP|unix.IFF_POINTOPOINT|unix.IFF_BROADCAST),
+			linkMessage(5, "nbma0", moving|unix.IFF_UP),
+			linkMessage(mesh, "ranet0", moving|unix.IFF_UP|unix.IFF_BROADCAST),
+		}, mesh)
+		if !maps.EqualFunc(got, want, Link.Equal) {
+			t.Errorf("with the flags %#x the reader takes %v as up, want %v", moving, got, want)
+		}
 	}
 }
 
@@ -578,7 +593,8 @@ func addressMessage(index uint32, local, address netip.Addr, bits uint8, flags u
 // a point-to-point address keeps its far end apart, as the kernel routes it: on IPv4 the far end's network with the local address a host, on IPv6 the local address's network with the far end a host
 // an address on a down link, a link-local one and one still in or failed by duplicate address detection stay out
 func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
-	up := map[uint32]string{2: "eth0", 4: "docker0"}
+	eth0, docker0 := Link{Name: "eth0", Index: 2, Broadcast: true}, Link{Name: "docker0", Index: 4}
+	up := map[uint32]Link{2: eth0, 4: docker0}
 	addr := netip.MustParseAddr
 	none := netip.Addr{}
 	v4 := upAddresses([]netlink.Message{
@@ -589,11 +605,9 @@ func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
 		addressMessage(2, addr("203.0.113.65"), addr("198.51.100.200"), 25, 0, false),
 		addressMessage(2, none, addr("2001:db8::9"), 64, 0, false),
 	}, unix.AF_INET, up)
-	want := []Link{{Name: "docker0"}, {
-		Name:     "eth0",
-		Prefixes: []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32"), prefix("203.0.113.65/32")},
-		Peers:    []netip.Prefix{prefix("198.51.100.128/25"), prefix("203.0.113.2/32")},
-	}}
+	eth0.Prefixes = []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32"), prefix("203.0.113.65/32")}
+	eth0.Peers = []netip.Prefix{prefix("198.51.100.128/25"), prefix("203.0.113.2/32")}
+	want := []Link{docker0, eth0}
 	if !sameLinks(v4, want) {
 		t.Errorf("the reader takes IPv4's links as %v, want %v", v4, want)
 	}
@@ -608,7 +622,9 @@ func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
 		addressMessage(2, addr("198.51.100.11"), addr("198.51.100.11"), 24, 0, false),
 		addressMessage(2, addr("2001:db8:5::1"), addr("2001:db8:6::"), 64, 0, false),
 	}, unix.AF_INET6, up)
-	want = []Link{{Name: "docker0"}, {Name: "eth0", Prefixes: []netip.Prefix{prefix("2001:db8::5/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}}}
+	eth0.Prefixes = []netip.Prefix{prefix("2001:db8::5/64"), prefix("2001:db8:5::1/64")}
+	eth0.Peers = []netip.Prefix{prefix("2001:db8:6::/128")}
+	want = []Link{docker0, eth0}
 	if !sameLinks(v6, want) {
 		t.Errorf("the reader takes IPv6's links as %v, want %v", v6, want)
 	}
@@ -628,7 +644,7 @@ func defaultMessage(index uint32, gateway netip.Addr, kind uint8, metric uint32)
 // the reader takes the unicast default of lowest metric, whatever order the dump holds the candidates in
 // an unreachable default leaves by lo on IPv6, which is up, and is no way off the host
 func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
-	up := map[uint32]string{1: "lo", 2: "en7", 3: "wlan0"}
+	up := map[uint32]Link{1: {Name: "lo"}, 2: {Name: "en7"}, 3: {Name: "wlan0"}}
 	dockGateway, wifiGateway := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1")
 	dock := defaultMessage(2, dockGateway, unix.RTN_UNICAST, 100)
 	wifi := defaultMessage(3, wifiGateway, unix.RTN_UNICAST, 600)
@@ -717,7 +733,7 @@ func TestRouteHopTakesTheFirstLiveHop(t *testing.T) {
 func TestMixedMultipathDefaultWatch(t *testing.T) {
 	const mesh, uplink = 9, 2
 	gateway := netip.MustParseAddr("192.0.2.1")
-	up := map[uint32]string{uplink: "eth0"}
+	up := map[uint32]Link{uplink: {Name: "eth0"}}
 	for _, indexes := range [][2]uint32{{mesh, uplink}, {uplink, mesh}} {
 		body := make([]byte, unix.SizeofRtMsg)
 		body[0] = unix.AF_INET
@@ -744,7 +760,7 @@ func TestMixedMultipathDefaultWatch(t *testing.T) {
 // a malformed default gives way to a well formed one of higher metric, and a live uplink behind a hop on the mesh is refused the same way
 func TestReaderRefusesAMultipathDefaultWithAMalformedLaterHop(t *testing.T) {
 	const mesh = 9
-	up := map[uint32]string{2: "eth0", 3: "eth1", 4: "wlan0"}
+	up := map[uint32]Link{2: {Name: "eth0"}, 3: {Name: "eth1"}, 4: {Name: "wlan0"}}
 	first, second, wifiGateway := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("203.0.113.1")
 	wifi := defaultMessage(4, wifiGateway, unix.RTN_UNICAST, 600)
 	overrun := multipathDefault(nexthop(2, 0, first), sizedHop(nexthop(3, 0, second), 64))

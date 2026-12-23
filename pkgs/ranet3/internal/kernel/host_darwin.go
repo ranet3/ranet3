@@ -103,7 +103,8 @@ func readLinks(list func() ([]net.Interface, error), fetch ribFetch) ([]HostInte
 	for _, device := range devices {
 		link := HostInterface{
 			Index: device.Index, Name: device.Name,
-			Up: device.Flags&net.FlagUp != 0, PointToPoint: device.Flags&net.FlagPointToPoint != 0, Loopback: device.Flags&net.FlagLoopback != 0,
+			Up: device.Flags&net.FlagUp != 0, Broadcast: device.Flags&net.FlagBroadcast != 0,
+			PointToPoint: device.Flags&net.FlagPointToPoint != 0, Loopback: device.Flags&net.FlagLoopback != 0,
 		}
 		for _, address := range held[device.Index] {
 			if address.Prefix.Addr().Is6() && address.Prefix.Addr().IsGlobalUnicast() {

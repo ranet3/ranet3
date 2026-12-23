@@ -103,7 +103,7 @@ func readAttrs(health kernel.WatchHealth) []slog.Attr {
 	return []slog.Attr{slog.Bool("failing", health.Failing()), slog.Int("failures", health.Failures), slog.String("err", err)}
 }
 
-// changeAttrs names what moved in each family that moved, the default with what it was, the addresses added and removed, and the links added, removed and whose prefixes or far ends moved
+// changeAttrs names what moved in each family that moved, the default with what it was, the addresses added and removed, and the links added, removed and changed
 func changeAttrs(change kernel.NetworkChange) []slog.Attr {
 	var attrs []slog.Attr
 	for _, family := range change.Families() {
@@ -131,7 +131,7 @@ func changeAttrs(change kernel.NetworkChange) []slog.Attr {
 	return attrs
 }
 
-// linkMoves names the links that came, those that went and those whose prefixes or far ends moved, each sorted
+// linkMoves names the links that came, those that went and those that moved under their name, each sorted
 func linkMoves(before, after []kernel.Link) (added, removed, changed []string) {
 	was := make(map[string]kernel.Link, len(before))
 	for _, link := range before {
@@ -142,7 +142,7 @@ func linkMoves(before, after []kernel.Link) (added, removed, changed []string) {
 		switch {
 		case !ok:
 			added = append(added, link.Name)
-		case !slices.Equal(old.Prefixes, link.Prefixes) || !slices.Equal(old.Peers, link.Peers):
+		case !old.Equal(link):
 			changed = append(changed, link.Name)
 		}
 		delete(was, link.Name)

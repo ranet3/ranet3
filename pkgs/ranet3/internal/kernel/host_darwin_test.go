@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -189,6 +190,30 @@ func readFailing(read func(answer func() error) (string, error), err error, fail
 		return nil
 	})
 	return got, calls, readErr
+}
+
+// each flag of an interface is read from the system's flag of that name, and from no other
+func TestInterfaceReadKeepsEachFlag(t *testing.T) {
+	empty := func(int, route.RIBType, int) ([]byte, error) { return nil, nil }
+	for _, c := range []struct {
+		flags net.Flags
+		want  HostInterface
+	}{
+		{0, HostInterface{}},
+		{net.FlagUp, HostInterface{Up: true}},
+		{net.FlagBroadcast, HostInterface{Broadcast: true}},
+		{net.FlagPointToPoint, HostInterface{PointToPoint: true}},
+		{net.FlagLoopback, HostInterface{Loopback: true}},
+		{net.FlagRunning | net.FlagMulticast, HostInterface{}},
+	} {
+		c.want.Index, c.want.Name = 5, "en0"
+		got, err := readLinks(func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 5, Name: "en0", Flags: c.flags}}, nil
+		}, empty)
+		if err != nil || !reflect.DeepEqual(got, []HostInterface{c.want}) {
+			t.Errorf("an interface with the flags %v reads as %+v and %v, want %+v", c.flags, got, err, c.want)
+		}
+	}
 }
 
 func linkNames(links []HostInterface) string {

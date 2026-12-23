@@ -33,18 +33,23 @@ type NetworkFamily struct {
 // Link is one up interface outside the mesh, with the addresses of one family it carries
 // each prefix is an address under the length of the network it is on, sorted and each once
 // Peers is the far end of each point-to-point address, a network the kernel routes by the link that holds none of its addresses, sorted and each once
+// Broadcast is whether other hosts share the link, which a loopback or a point-to-point one never does
+// no flag that follows the carrier or a capture is here, since each move of a Link is signaled
 type Link struct {
-	Name     string
-	Prefixes []netip.Prefix
-	Peers    []netip.Prefix
+	Name      string
+	Index     int
+	Broadcast bool
+	Prefixes  []netip.Prefix
+	Peers     []netip.Prefix
+}
+
+// Equal reports whether other is the same link with the same addresses, one made anew under its name being another
+func (l Link) Equal(other Link) bool {
+	return l.Name == other.Name && l.Index == other.Index && l.Broadcast == other.Broadcast && slices.Equal(l.Prefixes, other.Prefixes) && slices.Equal(l.Peers, other.Peers)
 }
 
 // sameLinks compares two link lists, each sorted as the reader gives one
-func sameLinks(a, b []Link) bool {
-	return slices.EqualFunc(a, b, func(x, y Link) bool {
-		return x.Name == y.Name && slices.Equal(x.Prefixes, y.Prefixes) && slices.Equal(x.Peers, y.Peers)
-	})
-}
+func sameLinks(a, b []Link) bool { return slices.EqualFunc(a, b, Link.Equal) }
 
 // NetworkState is the host's network outside the mesh
 type NetworkState struct {
@@ -74,7 +79,7 @@ func (c FamilyChange) PathMoved() bool {
 	return c.DefaultMoved() || len(c.Added) > 0 || len(c.Removed) > 0
 }
 
-// LinksMoved reports whether a link came, went, or moved a prefix or a far end
+// LinksMoved reports whether a link came, went, was made anew under its name, or moved a prefix or a far end
 func (c FamilyChange) LinksMoved() bool { return !sameLinks(c.LinksBefore, c.LinksAfter) }
 
 // Families is one entry for each family where anything moved

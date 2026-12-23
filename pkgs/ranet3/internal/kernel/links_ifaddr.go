@@ -290,7 +290,10 @@ func hostLinks(interfaces []HostInterface, mesh int) (v4, v6 NetworkFamily) {
 		for family, out := range []*NetworkFamily{&v4, &v6} {
 			slices.SortFunc(held[family], comparePrefixes)
 			slices.SortFunc(far[family], comparePrefixes)
-			out.Links = append(out.Links, Link{Name: device.Name, Prefixes: held[family], Peers: slices.Compact(far[family])})
+			out.Links = append(out.Links, Link{
+				Name: device.Name, Index: device.Index, Broadcast: device.Broadcast && !device.PointToPoint && !device.Loopback,
+				Prefixes: held[family], Peers: slices.Compact(far[family]),
+			})
 		}
 	}
 	for _, out := range []*NetworkFamily{&v4, &v6} {
