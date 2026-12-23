@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-23
 order: 35
 ---
 
@@ -293,6 +293,9 @@ handshake reads an ID.
   entry refuses a request that reaches it over IPv6, with or without an IDr.
   [The trust document](trust.md#families) describes these refusals.
 - With `listen` off and `dial.all` off, `dial.to` needs at least 1 entry.
+- `listen` is for the dials of `dial.to` and `dial.all`. A node answers the dial
+  of a [direct session](routing.md#direct-sessions), which the two nodes agree
+  on through the mesh first, whatever `listen` is.
 - `discover` opens a separate IPv4 socket on Linux and macOS. It finds peers but
   never dials them. [LAN discovery](discovery.md) gives the link rules,
   schedule, visibility and limits.

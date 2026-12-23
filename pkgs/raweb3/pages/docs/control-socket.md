@@ -280,6 +280,7 @@ POST.
 | `/v0/exit/clear`      | POST      | empty body                                                         | a result                                         |
 | `/v0/debug/events`    | GET, HEAD | query `kind`, `peer`, `attr`, `since`, `follow`                    | events, 1 JSON object per line                   |
 | `/v0/debug/discovery` | GET, HEAD | none                                                               | LAN discovery view, a JSON object                |
+| `/v0/debug/handoff`   | GET, HEAD | none                                                               | direct sessions view, a JSON list                |
 | `/v0/debug/pmtu`      | GET, HEAD | query `peer`                                                       | path MTU view, a JSON object                     |
 | `/v0/debug/sender`    | GET, HEAD | query `peer`                                                       | sender view, a JSON object                       |
 | `/v0/debug/runtime`   | GET, HEAD | none                                                               | process view, a JSON object                      |
@@ -547,8 +548,9 @@ Each verb acts as follows:
 - `disable steering` leaves the steer policies loaded and stops acting on them,
   so a diagnostic still reports what was stopped. It leaves the path of the
   chosen exit, which [`exit use` and `exit clear`](#changing-the-exit) change.
-- `disable responder` refuses the next handshake and leaves the sessions this
-  node already holds alone.
+- `disable responder` refuses the next handshake of a peer that dials this node
+  by its configuration and leaves the sessions this node already holds alone. It
+  has no part in [direct sessions](routing.md#direct-sessions).
 - `redial` is for a peer that dials this node and cannot be dialed back. Such a
   peer does not retry on its own. `redial` drops what this node holds for that
   peer and sets its dialers going at once, instead of after the reconnect delay.
@@ -561,6 +563,8 @@ Each verb acts as follows:
 - `redial --all` does the same for every session and every dialer. It is for a
   network change the node's watch cannot see, such as a captive portal that
   changes no address or route.
+- A direct session that `redial` closes has no dialer. The next packet that
+  [asks for one](routing.md#direct-sessions) begins an attempt.
 
 `redial`, `rekey`, `debug probe` and `debug nat` refuse a call that names a peer
 and `--all`, and a call that names neither.
