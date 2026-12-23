@@ -1250,8 +1250,9 @@ func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 }
 
 // leftBehind is nil unless a failed mesh ended Run, whose last withdrawal it
-// then waits for. The caller has stored its disable, which that withdrawal
-// either read and followed or read too late, and left says which.
+// then waits for. An end that is there as the wait ends stands. The caller has
+// stored its disable, which that withdrawal either read and followed or read
+// too late, and left says which.
 func (r *Reconciler) leftBehind(ctx context.Context) error {
 	r.ending.Lock()
 	failed := r.failed
@@ -1261,13 +1262,17 @@ func (r *Reconciler) leftBehind(ctx context.Context) error {
 	}
 	select {
 	case <-failed:
-		if r.left == nil {
-			return nil
-		}
-		return fmt.Errorf("kernel: this node is stopping after a failure: %w", r.left)
 	case <-ctx.Done():
-		return fmt.Errorf("kernel: this node is stopping after a failure and its kill switch may still stand: %w", context.Cause(ctx))
+		select {
+		case <-failed:
+		default:
+			return fmt.Errorf("kernel: this node is stopping after a failure and its kill switch may still stand: %w", context.Cause(ctx))
+		}
 	}
+	if r.left == nil {
+		return nil
+	}
+	return fmt.Errorf("kernel: this node is stopping after a failure: %w", r.left)
 }
 
 // wakeLoop can rely on a queued wake because the loop reads current state.

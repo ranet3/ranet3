@@ -34,7 +34,8 @@ a subsystem it does not run.
 A disable of the reconciler waits for no pass. The exception is a daemon
 that stops after a failure of the mesh. A disable that finds the
 reconciler's last withdrawal begun waits for it, and fails if that
-withdrawal failed or left the kill switch.`, false),
+withdrawal failed or left the kill switch, or if the command's wait
+ends first.`, false),
 		r.subsystemCommand("enable", "Enable a subsystem", `This starts a disabled subsystem. The node must be up and configured
 to run that subsystem. A node that is stopping does not start the
 reconciler.
@@ -83,8 +84,10 @@ Disabled subsystems stay disabled. If up starts the reconciler, its
 next pass handles the addresses, rules, routes and kill switch. Under
 cap.table.sourced, up waits for that pass. If the pass fails or
 the start is withdrawn, up fails. The daemon marks the node down
-again and asks the reconciler to stop. An unfinished pass can still
-write to the kernel. Route withdrawal and cleanup may still be due.
+again and asks the reconciler to stop, which waits as a down does
+where the daemon stops after a failure of the mesh. An unfinished
+pass can still write to the kernel. Route withdrawal and cleanup may
+still be due.
 
 If up cannot remove the down flag after a committed start, the node
 stays down. On success the node resumes Babel, answering and dialing
