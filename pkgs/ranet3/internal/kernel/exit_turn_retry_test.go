@@ -177,6 +177,9 @@ func turnRetryRun(t *testing.T, change uint64, destination netip.Prefix) {
 			got, last := published(!waits && change != 0)
 			k.listingStepCalls(t, list, add)
 			want, applied := clean, change
+			if failure == nil && r.captures(route) {
+				want.Leads.IPv6 = ExitLeadNoAddress
+			}
 			if waits {
 				want.RoutesJudged, applied = false, 0
 				want.RoutePending = got.RoutePending
@@ -260,6 +263,7 @@ func turnRetryRun(t *testing.T, change uint64, destination netip.Prefix) {
 
 		setListError(nil)
 		r.wakeLoop()
+		clean.Leads.IPv6 = ExitLeadNoAddress
 		if got, last := published(change != 0); got != clean || last != change {
 			t.Fatalf("recovery = %+v, last applied %d", got, last)
 		}

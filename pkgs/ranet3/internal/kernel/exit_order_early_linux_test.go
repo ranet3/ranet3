@@ -197,7 +197,7 @@ func TestExitOrderEarlyAddresses(t *testing.T) {
 					}
 					want := ExitReport{
 						Change: change, Judged: judged, RoutesJudged: true, RulesJudged: judged,
-						AskedKnown: true, Switch: ExitSwitchDeleted, OtherError: r.Stats().Err,
+						AskedKnown: true, Switch: ExitSwitchDeleted, OtherError: r.Stats().Err, Doubt: true,
 					}
 					if got != want || got.Applied(change) != judged || last != applied || fake.fallback != nil || fake.fallbackDeletes != 1 || !r.fallbackClear {
 						t.Fatalf("a pass that never asks for the switch gave %+v, last applied %d and clearance %t, want %+v", got, last, r.fallbackClear, want)

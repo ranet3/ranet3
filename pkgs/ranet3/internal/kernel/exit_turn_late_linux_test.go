@@ -169,6 +169,53 @@ func turnLateRun(t *testing.T, disarm, restore error) {
 	quiet(sweep - time.Nanosecond)
 }
 
+// A trial that its own pass refuses leaves the same doubt as a withdrawn one where its peers could not be taken out.
+func TestExitTurnRefusedTrialLeavesDoubt(t *testing.T) {
+	fault, disarm := errors.New("trial retirement failed"), errors.New("could not disarm trial peers")
+	for _, tc := range []struct {
+		name   string
+		disarm error
+	}{
+		{"failed disarm", disarm},
+		{"clean disarm", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _, _, stop := sourcedTransactionHarness(t)
+				t.Cleanup(stop)
+				synctest.Wait()
+				_, _, start, _ := r.ExitReports()
+				a := r.Table()
+				a.change = turnLateA
+				if err := owedReply(t, r, "initial table", owedTable(t, r, a)); err != nil {
+					t.Fatal(err)
+				}
+				before := turnLateSettled(t, r, start, r.sw != nil)
+
+				p := &turnLatePlatform{sourcedTransactionPlatform: r.plat.(*sourcedTransactionPlatform), disarmErr: tc.disarm}
+				retire := func() error {
+					if r.table.change == turnLateB {
+						return fault
+					}
+					return nil
+				}
+				p.failRetire.Store(&retire)
+				r.use(p)
+				b := a
+				b.change = turnLateB
+				reply := owedReply(t, r, "refused trial", owedTable(t, r, b))
+				if want := errors.Join(fault, tc.disarm).Error(); !errors.Is(reply, fault) || errors.Is(reply, ErrUnrestored) ||
+					errors.Is(reply, disarm) != (tc.disarm != nil) || reply.Error() != want {
+					t.Fatalf("the refused trial returned %v, want %q", reply, want)
+				}
+				changed := turnLateSettled(t, r, before, false, tc.disarm)
+				<-time.After(minRetryInterval)
+				turnLateSettled(t, r, changed, r.sw != nil)
+			})
+		})
+	}
+}
+
 func turnLateSettled(t *testing.T, r *Reconciler, previous <-chan struct{}, cleared bool, faults ...error) <-chan struct{} {
 	t.Helper()
 	synctest.Wait()
@@ -197,6 +244,8 @@ func turnLateSettled(t *testing.T, r *Reconciler, previous <-chan struct{}, clea
 	if cleared {
 		expected.Switch = ExitSwitchDeleted
 	}
+	// the peers of the trial can still be let in
+	expected.Doubt = len(faults) > 0 && faults[0] != nil
 	if report != expected || last != turnLateA || r.Table().change != turnLateA || changed == previous {
 		t.Fatalf("report %+v, last applied %d, confirmed %d, want a fresh %+v", report, last, r.Table().change, expected)
 	}
