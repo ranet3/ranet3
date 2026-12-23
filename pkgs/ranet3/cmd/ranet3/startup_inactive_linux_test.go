@@ -110,7 +110,7 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 	} else if !reflect.DeepEqual(input, want) {
 		t.Error("the inactive reconciler needs change 1 declining defaults without a mode or path")
 	}
-	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit or fallback = "uplink" to allow direct egress without this warning)`
+	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`
 	if !strings.Contains(logged.String(), " level=WARN msg="+strconv.Quote(warning)+"\n") {
 		t.Error("the exact direct egress warning without fields was missing at startup")
 	}

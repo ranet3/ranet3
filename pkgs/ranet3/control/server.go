@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 )
 
@@ -267,7 +268,7 @@ func handler(src Source, timeout time.Duration) http.Handler {
 	sink, _ := src.(Sink)
 	verbs := make(chan struct{}, maxConnections)
 	act := func(path string, run func(context.Context, Sink, Request) (Result, error)) {
-		registerVerb(mux, path, sink, timeout, verbs, run)
+		registerVerb(mux, path, sink, timeout, verbs, decodeRequest, run)
 	}
 	act(PathDisable, func(ctx context.Context, s Sink, r Request) (Result, error) {
 		return s.SetSubsystem(ctx, r.Subsystem, false)
@@ -280,6 +281,10 @@ func handler(src Source, timeout time.Duration) http.Handler {
 	act(PathReload, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Reload(ctx) })
 	act(PathDown, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Down(ctx) })
 	act(PathUp, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Up(ctx) })
+	registerVerb(mux, PathExitUse, sink, timeout, verbs, decodeUse, func(ctx context.Context, s Sink, choice *ExitChoice) (Result, error) {
+		return s.UseExit(ctx, choice)
+	})
+	act(PathExitClear, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.ClearExit(ctx) })
 	mux.Handle(PathDebug, newDebugServer(src))
 	return mux
 }
@@ -341,7 +346,7 @@ func scrape(mux *http.ServeMux, path string, src Source) {
 // anything but GET and HEAD. POST rather than PUT because none of the verbs is
 // idempotent, a second rekey being a second exchange rather than the same one
 // restated.
-func registerVerb(mux *http.ServeMux, path string, sink Sink, timeout time.Duration, verbs chan struct{}, run func(context.Context, Sink, Request) (Result, error)) {
+func registerVerb[R any](mux *http.ServeMux, path string, sink Sink, timeout time.Duration, verbs chan struct{}, decode func([]byte) (R, error), run func(context.Context, Sink, R) (Result, error)) {
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		journal(r, "control verb")
 		if !writing(w, r) {
@@ -353,7 +358,7 @@ func registerVerb(mux *http.ServeMux, path string, sink Sink, timeout time.Durat
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		if request, ok := readRequest(w, r.WithContext(ctx)); ok {
+		if request, ok := readRequest(w, r.WithContext(ctx), decode); ok {
 			select {
 			case verbs <- struct{}{}:
 			default:
@@ -401,24 +406,38 @@ func writing(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // readRequest decodes the body of a write, and answers the caller itself where it cannot
-func readRequest(w http.ResponseWriter, r *http.Request) (Request, bool) {
+func readRequest[R any](w http.ResponseWriter, r *http.Request, decode func([]byte) (R, error)) (R, bool) {
+	var none R
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequest))
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		http.Error(w, "the body did not come whole within the request timeout", http.StatusBadRequest)
-		return Request{}, false
+		return none, false
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return Request{}, false
+		return none, false
 	}
-	var request Request
-	if len(body) > 0 {
-		if err := jsonv2.Unmarshal(body, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return Request{}, false
-		}
+	request, err := decode(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return none, false
 	}
 	return request, true
+}
+
+func decodeRequest(body []byte) (request Request, err error) {
+	if len(body) > 0 {
+		err = jsonv2.Unmarshal(body, &request, jsonv2.RejectUnknownMembers(true))
+	}
+	return request, err
+}
+
+func decodeUse(body []byte) (*ExitChoice, error) {
+	choice, useDefault, err := exitchoice.DecodeUse(body)
+	if err != nil || useDefault {
+		return nil, err
+	}
+	return (*ExitChoice)(&choice), nil
 }
 
 // answerResult writes what a write came to

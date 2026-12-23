@@ -33,7 +33,7 @@ func serveNAT(d *debugServer, w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	request, ok := readRequest(w, r)
+	request, ok := readRequest(w, r, decodeRequest)
 	if !ok {
 		return
 	}

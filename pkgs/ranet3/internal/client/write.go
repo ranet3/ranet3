@@ -18,7 +18,7 @@ import (
 
 // This file is the runtime's side of the control socket's write path: the
 // verbs of control.Sink and the operational state they own, down and up
-// apart, which updown.go holds. exit_verb.go holds those of control.ExitSink.
+// apart, which updown.go holds, and the exit verbs, which exit_verb.go holds.
 //
 // None of them touches the configuration, which keeps its two entry points,
 // the file and SIGHUP. What they act on is whether a subsystem the file

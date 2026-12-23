@@ -208,7 +208,7 @@ func TestKernelStatusCarriesTheWritesOwed(t *testing.T) {
 // ready and a line under the rows says what is refused and why.
 func TestKernelStatusTellsOfTrafficRefusedForAWaitingTable(t *testing.T) {
 	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}
-	const line = "\nKernel: this host's unbound traffic is refused for a reloaded cap.table that is not in force yet: "
+	const line = "\nKernel: this host's unbound traffic is refused for a changed cap.table that is not in force yet: "
 	for _, waiting := range []string{"", "write the kill switch: first\nsecond"} {
 		stats := kernel.Stats{At: time.Now(), SwitchWaiting: waiting}
 		var out strings.Builder

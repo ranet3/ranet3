@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -79,6 +80,41 @@ func TestReportExitResult(t *testing.T) {
 }
 `, detail, tc.state, tc.record)
 			checkExitReport(t, result, nil, tc.want, detail+"\n", want)
+		}
+	}
+}
+
+// An exit command ends by the state in its answer, and prints an answer beside the error that it is incomplete.
+func TestExitCommandsReportTheirAnswer(t *testing.T) {
+	socket, sink := serveWritingStub(t)
+	for _, tc := range []struct {
+		state string
+		want  error
+	}{{"applied", nil}, {"saved", nil}, {"pending", writeMissed}, {"replaced", writeMissed}} {
+		sink.mu.Lock()
+		sink.exit = &control.ExitResult{State: tc.state, Record: "saved"}
+		sink.mu.Unlock()
+		for _, args := range [][]string{{"exit", "use", "west"}, {"exit", "clear"}} {
+			out, err := execute(t, append(args, "--control", socket)...)
+			if err != tc.want || !strings.Contains(out, "the daemon took exit "+args[1]) {
+				t.Errorf("%v answered %s ended with %v and printed %q, want %v and the answer", args, tc.state, err, out, tc.want)
+			}
+		}
+	}
+
+	incomplete := errors.New("the answer is incomplete")
+	for _, state := range []string{"applied", "pending"} {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		r := reader{}
+		result := &control.Result{Detail: "Done.", Exit: &control.ExitResult{State: state, Record: "saved"}}
+		if err := r.reportExit(cmd, result, incomplete); err != incomplete || out.String() != "Done.\n" {
+			t.Errorf("an incomplete answer of %s ended with %v and printed %q, want its error and the detail", state, err, out.String())
+		}
+		out.Reset()
+		if err := r.reportExit(cmd, nil, incomplete); err != incomplete || out.Len() != 0 {
+			t.Errorf("no answer ended with %v and printed %q, want its error alone", err, out.String())
 		}
 	}
 }
