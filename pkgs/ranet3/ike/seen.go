@@ -164,7 +164,6 @@ func (s *Session) askedWithin() bool {
 func (s *Session) startQuestion(told func(SeenAsk)) (*pendingRequest, error) {
 	question := []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_SEEN_ADDRESS})}}
 	answered := make(chan struct{})
-	// With fragmentation negotiated, this small request fits the floor and needs no path lookup before the claim.
 	pending, err := s.startRequest(&localRequest{exchange: INFORMATIONAL, inner: question, result: make(chan requestResult, 1), dpd: true, seen: true,
 		answered: answered, wentOut: s.markAsked, claimed: func() { told(SeenAsk{Answered: answered}) }, floor: true})
 	if err != nil {

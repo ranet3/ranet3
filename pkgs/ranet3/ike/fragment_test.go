@@ -1393,19 +1393,24 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 	}
 }
 
-func TestFloorRequestThatDoesNotFitTheFloorIsReadiedForThePath(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		s, _ := fragmentingSession(t, &recorder{})
-		s.pathMTU = pathMTUOf(1500)
-		_, key := modelKEM(t, ML_KEM_768)
-		pending, err := s.startRequest(&localRequest{exchange: IKE_FOLLOWUP_KE, inner: []RawPayload{{Type: PayloadKE, Body: EncodeKE(ML_KEM_768, key)}, linkPayload([]byte("link1"))}, floor: true})
+// a question goes out whole before anything asks the path, so under every IKE cipher it fits the IPv4 floor, the smaller of the two
+func TestQuestionFitsTheFloorUnderEveryCipher(t *testing.T) {
+	for _, cipher := range (Suites{}).ikeCiphers() {
+		params, err := aeadParams(cipher.ID, cipher.KeyLengthBits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending.message.whole) <= floorRoom || pending.total != 0 || pending.threshold != 1500 {
-			t.Errorf("the request of %d octets went in %d fragments under %d, want it whole under 1500 and larger than the floor's room of %d", len(pending.message.whole), pending.total, pending.threshold, floorRoom)
+		s, _ := fragmentingSession(t, &recorder{})
+		s.current.suite.EncrID, s.current.suite.EncrKeyBits = cipher.ID, cipher.KeyLengthBits
+		s.current.skei = make([]byte, params.KeyLen+params.SaltLen)
+		pending, err := s.startQuestion(func(SeenAsk) {})
+		if err != nil {
+			t.Fatal(err)
 		}
-	})(t)
+		if len(pending.message.whole) > floorRoom || pending.total != 0 || pending.threshold != 576 {
+			t.Errorf("the question under cipher %d with keys of %d bits is %d octets in %d fragments under %d, want it whole under 576 within %d", cipher.ID, cipher.KeyLengthBits, len(pending.message.whole), pending.total, pending.threshold, floorRoom)
+		}
+	}
 }
 
 // a request sent stepDownSends times under a path MTU above its family's floor goes under the floor at its next send, and an answer resent as often goes under the path's threshold still

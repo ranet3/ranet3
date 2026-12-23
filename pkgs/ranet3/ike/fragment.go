@@ -203,17 +203,15 @@ func (s *Session) sealRequest(ctx *ikeContext, header Header, inner []RawPayload
 	return s.transmit(message, form{})
 }
 
-// With fragmentation negotiated, a request that fits the family floor needs no path lookup before the claim.
-// Each send still checks the path in cutFor.
+// sealFloorRequest seals a request that fits its family's floor whole, so nothing asks the path, which can block, before the claim
+// each send still checks the path in cutFor
 func (s *Session) sealFloorRequest(ctx *ikeContext, header Header, inner []RawPayload) (*transmission, error) {
 	message, err := ctx.seal(ctx.localEncryptionKey(), header, inner)
 	if err != nil {
 		return nil, err
 	}
-	if threshold, room := s.floor(); s.fragments && len(message.whole) <= room {
-		return &transmission{message: message, datagrams: [][]byte{message.whole}, threshold: threshold}, nil
-	}
-	return s.transmit(message, form{})
+	threshold, _ := s.floor()
+	return &transmission{message: message, datagrams: [][]byte{message.whole}, threshold: threshold}, nil
 }
 
 // resend sends t through send once more, cut again first where cutFor says, and reports whether it was cut again
