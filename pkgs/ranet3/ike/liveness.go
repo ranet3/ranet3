@@ -1558,9 +1558,9 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	s.answeredOn(ctx)
 	// a failed reply keeps the session, since the peer retransmits and is answered from the reply kept above
-	// a kept IKE SA's reply goes to the request's source, which need not be the endpoint the record of sends is about, so it neither ends an outage of sends there nor starts one
+	// the reply goes to the request's source, which need not be the endpoint the record of sends is about on a kept IKE SA or at an end that stays, so there it neither ends an outage of sends nor starts one
 	err = s.sendTo(sent.datagrams, source)
-	if !kept {
+	if !kept && !s.moved(source) {
 		s.noteSend(err)
 	}
 	return !kept
