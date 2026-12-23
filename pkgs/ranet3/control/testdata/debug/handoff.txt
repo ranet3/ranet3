@@ -1,0 +1,7 @@
+Node             State               Link  Address    Age  Hosts in use  Hold                         Asks again in
+example/alpha    session             lan   192.0.2.1  3s   2 of 2        -                            -
+example/bravo    session, link down  lan   192.0.2.1  3s   0 of 1        12s of 20s, link not proved  -
+example/bravo-2  session             lan   192.0.2.1  3s   0 of 1        link not proved              -
+example/charlie  initiator, link     lan   192.0.2.1  3s   -             -                            3s
+example/charlie  responder, refusal  -     -          -    -             -                            3s
+example/delta    none                -     -          -    -             -                            1m30s

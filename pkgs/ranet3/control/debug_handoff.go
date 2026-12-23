@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package control
+
+import (
+	"cmp"
+	"fmt"
+	"io"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+// PathDebugHandoff is the path of the direct sessions with other nodes and the attempts at them
+const PathDebugHandoff = PathDebug + "handoff"
+
+// the stages of a HandoffAttempt
+const (
+	// HandoffProof is the handshake of the exchange between two overlay addresses
+	HandoffProof = "proof"
+	// HandoffQuestion is the exchange from there until the two ends agree on a link
+	HandoffQuestion = "question"
+	// HandoffLink is the handshake on that link
+	HandoffLink = "link"
+	// HandoffRefusal is an exchange this node refuses, which is no attempt
+	HandoffRefusal = "refusal"
+	// HandoffClosing is an attempt that is over, whose exchange is not closed yet
+	HandoffClosing = "closing"
+)
+
+// HandoffSource is a Source that makes direct sessions
+type HandoffSource interface{ DebugHandoff() []HandoffNode }
+
+// HandoffNode is another node with a direct session, an attempt, traffic of this host within the last minute or a wait
+type HandoffNode struct {
+	Node string `json:"node"`
+	// Destination is the address of the node that traffic of this host last went to
+	Destination netip.Addr `json:"destination,omitzero"`
+	// Wait is how long this node still asks the other one nothing, unless its network changes
+	Wait Duration `json:"wait"`
+	// Delay is the wait after the last failure, which the next one doubles, and zero without one in the last hour
+	Delay    Duration         `json:"delay"`
+	Attempts []HandoffAttempt `json:"attempts,omitempty"`
+	Session  *HandoffSession  `json:"session,omitempty"`
+}
+
+type HandoffAttempt struct {
+	// Role is initiator at the node that asks
+	Role  string `json:"role"`
+	Stage string `json:"stage"`
+	// Age is absent until this end sent something or the other one proved itself
+	Age *Duration `json:"age,omitempty"`
+	// Own and Other are the overlay addresses of the exchange
+	Own   netip.Addr `json:"own,omitzero"`
+	Other netip.Addr `json:"other,omitzero"`
+	// Link and Address are this end's on the link, once there is one
+	Link    string     `json:"link,omitempty"`
+	Address netip.Addr `json:"address,omitzero"`
+}
+
+type HandoffSession struct {
+	// Path is the session's in the other views
+	Path    string     `json:"path"`
+	Link    string     `json:"link"`
+	Address netip.Addr `json:"address"`
+	Age     Duration   `json:"age"`
+	// Down is whether the link is down and keeps the address
+	Down bool `json:"down"`
+	// Hosts counts the addresses of the node with a route over the session, and InUse those this node sends to by it
+	Hosts int `json:"hosts"`
+	InUse int `json:"in_use"`
+	// Hold is how long the last loss of the link keeps those routes out of use, and Left what remains of it
+	Hold Duration `json:"hold"`
+	Left Duration `json:"left"`
+	// Waiting is whether the link has yet to prove itself after a loss
+	Waiting bool `json:"waiting"`
+}
+
+// Handoff asks for the direct sessions and the attempts
+func (c *Client) Handoff() ([]HandoffNode, error) { return read[[]HandoffNode](c, PathDebugHandoff) }
+
+// RenderHandoff writes a row for each session and attempt, and one for each other node
+func RenderHandoff(w io.Writer, nodes []HandoffNode) {
+	var rows [][]string
+	for _, n := range nodes {
+		row := func(state, link string, address netip.Addr, age, hosts, hold string) {
+			at := "-"
+			if address.IsValid() {
+				at = address.String()
+			}
+			wait := "-"
+			if n.Wait > 0 {
+				wait = shortDuration(time.Duration(n.Wait))
+			}
+			rows = append(rows, []string{n.Node, state, cmp.Or(link, "-"), at, age, hosts, hold, wait})
+		}
+		if s := n.Session; s != nil {
+			state, hold := "session", "-"
+			if s.Down {
+				state = "session, link down"
+			}
+			if s.Left > 0 {
+				hold = shortDuration(time.Duration(s.Left)) + " of " + shortDuration(time.Duration(s.Hold))
+			}
+			if s.Waiting {
+				hold = strings.TrimPrefix(hold+", link not proved", "-, ")
+			}
+			row(state, s.Link, s.Address, shortDuration(time.Duration(s.Age)), fmt.Sprintf("%d of %d", s.InUse, s.Hosts), hold)
+		}
+		for _, a := range n.Attempts {
+			age := "-"
+			if a.Age != nil {
+				age = shortDuration(time.Duration(*a.Age))
+			}
+			row(a.Role+", "+a.Stage, a.Link, a.Address, age, "-", "-")
+		}
+		if n.Session == nil && len(n.Attempts) == 0 {
+			row("none", "", netip.Addr{}, "-", "-", "-")
+		}
+	}
+	table(w, []string{"Node", "State", "Link", "Address", "Age", "Hosts in use", "Hold", "Asks again in"}, rows)
+}
