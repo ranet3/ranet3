@@ -713,7 +713,7 @@ func signTrustDocument(w io.Writer, input string, body []byte, document trust.Do
 	if err := trust.CheckOverlap(options.keys, payload); err != nil {
 		return fmt.Errorf("%s: %w", input, err)
 	}
-	publisher, err := openTrustPublisher(options, options.initialize)
+	publisher, err := openTrustPublisher(options)
 	if err != nil {
 		return err
 	}
@@ -921,7 +921,7 @@ func appendPublisherFile(path string, raw []byte) error {
 	return errors.Join(err, file.Close())
 }
 
-func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPublisher, err error) {
+func openTrustPublisher(options publisherOptions) (_ *trustPublisher, err error) {
 	if options.primary == "" || options.backup == "" {
 		return nil, errors.New("publisher: both durable copies are required")
 	}
@@ -960,7 +960,7 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 		}
 	}
 	if missing[0] || missing[1] {
-		if !initialize || !missing[0] || !missing[1] {
+		if !options.initialize || !missing[0] || !missing[1] {
 			return nil, errors.New("publisher: issuance stopped until the journal and signed head are recovered")
 		}
 		for _, dir := range p.dirs {
@@ -974,7 +974,7 @@ func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPubl
 			}
 		}
 	}
-	if !initialize && len(journals[0]) < journalRecordBytes {
+	if !options.initialize && len(journals[0]) < journalRecordBytes {
 		// nothing here tells whose record the backup holds: an init that stopped can have lost its backup to another mesh
 		return nil, fmt.Errorf("publisher: issuance stopped, %s holds no whole record", filepath.Join(p.dirs[0], "journal"))
 	}

@@ -318,9 +318,8 @@ type trustPersistence struct {
 	syncDir func(string) error
 }
 
-// LoadTrust prepares a local decision and disk record without publishing it.
-// previous is nil only at a start. Base checks cannot read membership, while
-// Members checks the index the selected row would run.
+// TrustChecks are the caller's own checks of a load. Base cannot read
+// membership, while Members checks the index the selected row would run.
 type TrustChecks struct {
 	Base    func(*config.Config) error
 	Members func(*trustdoc.Index) error
@@ -365,6 +364,8 @@ var readAuthKey = trustdoc.LoadPrivateKeys
 // syncedTrustStore writes the store as every product load does, through a synced rename
 var syncedTrustStore = trustPersistence{statefile.ReplaceSynced, statefile.SyncDirectory}
 
+// LoadTrust prepares a local decision and disk record without publishing it.
+// previous is nil only at a start.
 func LoadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *TrustHeld, checks *TrustChecks) (TrustResult, error) {
 	return loadTrust(cfg, dir, previous, serving, checks, syncedTrustStore)
 }
