@@ -207,6 +207,63 @@ func TestNextSessionProvesTheLinkTheLastOneLost(t *testing.T) {
 	})(t)
 }
 
+// a link that goes down as its session begins starts a hold at the end that has the session by then, and the other end takes none over it
+func TestLinkLostAsItsSessionBegins(t *testing.T) {
+	for which, name := range []string{"ahead of the registration", "after the registration"} {
+		t.Run(name, speaking(func(t *testing.T) {
+			specs := nodeSpecs(2)
+			for i := range specs {
+				specs[i].link = specs[i].link[1:]
+			}
+			m := newDirectMesh(t, specs...)
+			m.wire(t)
+			near, far, moves := m.nodes[0], m.nodes[1], m.nodes[which]
+			m.speaks(t)
+			var last func()
+			m.within(func() {
+				m.queue = func(message exchangeMessage, arrives func()) {
+					if last == nil && directSteps[stepLinkProved].is(message, near) {
+						last = arrives
+						return
+					}
+					arrives()
+				}
+			})
+			m.runs(t)
+			time.Sleep(speakersMeet)
+			synctest.Wait()
+			near.wants(far.in6())
+			if last == nil || near.directWith(far.id) != nil || far.directWith(near.id) == nil {
+				t.Fatal("the end that asked waits for no last answer")
+			}
+			up, lost := moves.links, time.Now()
+			for _, links := range []map[string]fakeLink{unplugged(up), up} {
+				m.setLinks(moves, links)
+				moves.direct.networkChanged()
+			}
+			last()
+			synctest.Wait()
+			signaled, holds := map[string]uint64{}, uint64(0)
+			if which == 0 {
+				if near.directWith(far.id) != nil {
+					t.Error("the end that lost the link took the session")
+				}
+				// the change has the node asked again once the place of the last exchange is gone
+				after(lost, 25*time.Second)
+			} else {
+				signaled, holds = map[string]uint64{"link_down": 1}, 1
+				after(lost, 9900*time.Millisecond)
+				moves.goes(t, near.in6(), relayPath)
+				after(lost, 10100*time.Millisecond)
+			}
+			meet(t, near, far)
+			if got := moves.Client.speaker.Stats().Handoff; got.Holddowns != holds || !maps.Equal(got.Signaled, signaled) {
+				t.Errorf("the speaker recorded %+v, want %d holds for %v", got, holds, signaled)
+			}
+		}))
+	}
+}
+
 // a document that forbids a session takes its routes ahead of its publication and holds nothing against the link, so the next session's are in use at once
 func TestForbiddenSessionStartsNoHoldOfTheSpeaker(t *testing.T) {
 	speaking(func(t *testing.T) {
