@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# runs the root tests of pkgs/ranet3 and pkgs/wireguard under the race detector in a VM, a job for each suite of
+# checks/race. The driver of the VM starts outside of a Nix build, so no cached result stands in for a run. A push to a
+# branch test-race-* starts it from that branch's own copy of this file, and ci.yaml leaves such a branch out
+name: Race
+
+on:
+  push:
+    branches: ["test-race-*"]
+  schedule:
+    - cron: "7 22 * * *"
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: The suite to run
+        type: choice
+        options: [all, exit, kill-switch, direct, client, daemon, kernel, egress]
+        default: all
+      count:
+        description: How many times it runs
+        type: string
+        default: "1"
+      only:
+        description: A pattern of the tests to run, all of the suite where empty
+        type: string
+        default: ""
+      here:
+        description: Run on the runner itself, as on one without KVM
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+concurrency:
+  # a newer push stops the run of the older one, and no push stops a run of the night or by hand
+  group: race-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  Suite:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    # a hosted runner ends a job after 6 hours
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(inputs.suite && inputs.suite != 'all' && format('["{0}"]', inputs.suite)
+          || '["exit", "kill-switch", "direct", "client", "daemon", "kernel", "egress"]') }}
+    env:
+      RACE_SUITE: ${{ matrix.suite }}
+      RACE_COUNT: ${{ inputs.count || github.event_name == 'schedule' && '5' || '1' }}
+      RACE_ONLY: ${{ inputs.only }}
+      RACE_HERE: ${{ inputs.here || false }}
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Build
+        timeout-minutes: 40
+        run: |
+          nix build .#checks.x86_64-linux.race.driver -o driver --accept-flake-config --print-build-logs
+          nix build .#checks.x86_64-linux.race.here -o here --accept-flake-config --print-build-logs
+      - name: Run
+        timeout-minutes: 280
+        run: |
+          mkdir out
+          if [[ $RACE_HERE == false && -r /dev/kvm && -w /dev/kvm ]]; then
+            driver/bin/nixos-test-driver -o out
+          else
+            # without KVM the VM is too slow for the tests' own limits, and the runner's kernel stands in for the VM's
+            echo "::warning title=Race::$RACE_SUITE runs on the runner itself and its kernel $(uname -r), not in the VM."
+            sudo here/bin/ranet3-race-here "$RACE_SUITE" "$PWD/out/race" --count "$RACE_COUNT" --only "$RACE_ONLY"
+          fi
+      - name: Summary
+        if: ${{ !cancelled() && hashFiles('out/race/*/summary.md') != '' }}
+        timeout-minutes: 5
+        run: cat out/race/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload
+        if: ${{ !cancelled() && hashFiles('out/race/**') != '' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          # the attempt, since a failed one leaves its artifact too
+          name: race-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: out/race
+          if-no-files-found: error
