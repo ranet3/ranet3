@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-21
+updated: 2026-12-23
 order: 10
 ---
 
@@ -23,8 +23,9 @@ readme.md               the front page of the repository
 .gitignore              build results, test binaries, root-level PEM files
                         and files named trust.cose
 .github/workflows/      ci.yaml runs the flake through atelier, label.yaml labels pull requests,
-                        pages.yaml deploys raweb3, every night fuzz.yaml runs the fuzz targets
-                        and vulncheck.yaml runs govulncheck, benchmark.yaml compares the
+                        pages.yaml deploys raweb3, every night fuzz.yaml runs the fuzz targets,
+                        race.yaml the root tests under the race detector and vulncheck.yaml
+                        govulncheck, benchmark.yaml compares the
                         benchmarks of a pull request with its base and every night, in a sweep,
                         those of the default branch, and comment.yaml writes a pull request's
                         comparison on it, and every night bump.yaml opens a pull request for a
