@@ -9,11 +9,12 @@ const (
 	DatagramSize  = 128
 	DiscoveryPort = 49472
 	Skew          = 120 * time.Second
-	EntryLife     = 90 * time.Second
 	ordinaryMin   = 240 * time.Second
 	ordinaryMax   = 360 * time.Second
 	sparseMin     = 480 * time.Second
 	sparseMax     = 720 * time.Second
+	lostExchange  = sparseMax
+	EntryLife     = sparseMax + lostExchange
 	burstMin      = 20 * time.Millisecond
 	burstMax      = 120 * time.Millisecond
 	// ArrivalRate is how many datagrams a second, and at once, a link takes in before its receiver reads the host's state for them

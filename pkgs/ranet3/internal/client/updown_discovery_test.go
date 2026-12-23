@@ -206,7 +206,7 @@ func (n *discoveringNode) meets(t *testing.T) func(port uint16) error {
 		t.Fatal(err)
 	}
 	waitFor(t, convergeBudget, "discovery to answer bravo", func() bool { return n.traffic().answers == 1 })
-	if entries := n.client.discovery.entries(n.peerID, time.Now()); len(entries) != 1 {
+	if entries := n.client.discovery.entries(n.peerID); len(entries) != 1 {
 		t.Fatalf("discovery answered bravo and holds %+v of it, want one entry", entries)
 	}
 	return ask
@@ -226,7 +226,7 @@ func (n *discoveringNode) closed(t *testing.T, want string) {
 	d.mu.Lock()
 	socket, links := d.socket != nil, len(d.links)
 	d.mu.Unlock()
-	entries := d.entries(n.peerID, time.Now())
+	entries := d.entries(n.peerID)
 	if view := n.client.DebugDiscovery(); socket || links != 0 || len(entries) != 0 || view.Enabled || view.Reason != want || len(view.Links) != 0 {
 		t.Errorf("discovery holds a socket %t, %d links and the entries %+v, and reads %+v, want none of them for %q", socket, links, entries, view, want)
 	}

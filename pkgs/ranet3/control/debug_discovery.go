@@ -41,6 +41,7 @@ type DiscoveryEntry struct {
 	Address netip.Addr `json:"address"`
 	Port    uint16     `json:"port"`
 	Last    time.Time  `json:"last"`
+	Ago     Duration   `json:"ago"`
 }
 
 func RenderDiscovery(w io.Writer, info DiscoveryInfo) {
@@ -62,7 +63,7 @@ func RenderDiscovery(w io.Writer, info DiscoveryInfo) {
 		slices.Sort(reasons)
 		rows = append(rows, []string{"Refused", strings.Join(reasons, ", ")}, []string{"Suppressed", fmt.Sprint(link.Suppressed)})
 		for _, entry := range link.Entries {
-			rows = append(rows, []string{"Peer " + entry.Node, fmt.Sprintf("%s:%d, heard %s UTC", entry.Address, entry.Port, entry.Last.UTC().Format(time.DateTime))})
+			rows = append(rows, []string{"Peer " + entry.Node, fmt.Sprintf("%s:%d, heard %s ago, at %s UTC", entry.Address, entry.Port, sinceText(time.Duration(entry.Ago)), entry.Last.UTC().Format(time.DateTime))})
 		}
 	}
 	pairs(w, rows)
