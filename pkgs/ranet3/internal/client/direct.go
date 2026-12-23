@@ -47,9 +47,6 @@ type direct struct {
 	addressesAt func(*net.Interface) ([]net.Addr, error)
 	// oneHolder is whether a session loses an IPv4 address that a second interface of this host takes too, as on darwin, which then sends from either
 	oneHolder bool
-	// holds reports whether something still holds back the registration of a session with node, and nil holds back none
-	// it runs under the set's mu
-	holds func(node identity.Identity) bool
 	// takePayload reports whether peer sent a packet that was neither Babel's nor an exchange's since the last call, and nil reports none
 	takePayload func(peer *netstack.Peer) bool
 	// budget keeps what other nodes can draw from this one here apart from what configured dials need
@@ -74,7 +71,7 @@ const (
 	notStopped stopReason = iota
 	// byDocument has a trust document no longer let the two ends prove themselves
 	byDocument
-	// byLostAddress has this host lose the address of its end
+	// byLostAddress has this host lose the address of its end, or the link under it go down
 	byLostAddress
 	// byConfigured has a configured session with the node
 	byConfigured
@@ -499,7 +496,7 @@ func (d *direct) refused(a *directAttempt, err error) {
 	}
 }
 
-// networkChanged ends each session and attempt whose address this host lost, takes the routes over a link that is down out of use, and has the nodes this host's traffic goes to asked again, regardless of the delay after a failure
+// networkChanged ends each session whose address this host lost and each attempt whose link went down, takes the routes of a session over such a link out of use, and has the nodes this host's traffic goes to asked again, regardless of the delay after a failure
 func (d *direct) networkChanged() {
 	if d == nil {
 		return
@@ -526,7 +523,7 @@ func (d *direct) networkChanged() {
 		case now == linkGone:
 			set.retire(path, live)
 			gone = append(gone, live)
-		case direct.neighbor == nil || was == direct.down:
+		case was == direct.down:
 		case direct.down:
 			direct.neighbor.Unselect(babel.LinkDown)
 		default:
@@ -539,9 +536,9 @@ func (d *direct) networkChanged() {
 			d.stop(a, byLostAddress)
 		}
 	}
-	// the table knows an interface by its name, which another one can have by now
+	// the table knows an interface by its name, which another one can have by now, and host was read ahead of the lock
 	for _, a := range d.attempts {
-		if a.held == nil && a.link != (directLink{}) && state(a.link) == linkGone {
+		if a.held == nil && a.link != (directLink{}) && state(a.link) != linkUp {
 			d.stop(a, byLostAddress)
 		}
 	}

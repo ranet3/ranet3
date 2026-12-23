@@ -96,37 +96,70 @@ func TestSessionFollowsItsLink(t *testing.T) {
 	}
 }
 
-// a link that goes down while its session waits for the registration holds the routes back from the first one on
-func TestLinkLostAheadOfTheRegistrationIsTold(t *testing.T) {
-	bubble.Run(func(t *testing.T) {
-		specs := nodeSpecs(2)
-		for i := range specs {
-			specs[i].link = specs[i].link[1:]
+// an attempt ends as its link goes down, though the interface keeps the address and is up again before the next message
+// so a link was up from the choice of its addresses to the registration of the session on it, and the speaker has no loss to hear of there
+func TestAttemptEndsAsItsLinkGoesDown(t *testing.T) {
+	for which := range 2 {
+		for i := stepQuestion + 2; i < stepLinkProved; i++ {
+			for _, late := range []bool{false, true} {
+				t.Run(fmt.Sprintf("node %d, %d, %s, once the network is read %t", which+1, i, directSteps[i].name, late), bubble.Run(func(t *testing.T) {
+					specs := nodeSpecs(2)
+					for i := range specs {
+						// linux keeps an IPv4 address on an interface that is down
+						specs[i].link = specs[i].link[1:]
+					}
+					m := newDirectMesh(t, specs...)
+					m.wire(t)
+					near, far, moves, other := m.nodes[0], m.nodes[1], m.nodes[which], m.nodes[1-which]
+					up := moves.links
+					var falls, fell atomic.Bool
+					moves.direct.interfaceOf = func(name string) (*net.Interface, error) {
+						iface, err := moves.interfaceOf(name)
+						if falls.CompareAndSwap(true, false) {
+							m.setLinks(moves, unplugged(up))
+						}
+						return iface, err
+					}
+					var lost []*directAttempt
+					m.within(func() {
+						m.passed = func(message exchangeMessage) {
+							if !directSteps[i].is(message, near) || !fell.CompareAndSwap(false, true) {
+								return
+							}
+							moves.sessions.mu.Lock()
+							for _, a := range moves.direct.attempts {
+								if a.link != (directLink{}) {
+									lost = append(lost, a)
+								}
+							}
+							moves.sessions.mu.Unlock()
+							if falls.Store(late); !late {
+								m.setLinks(moves, unplugged(up))
+							}
+							moves.direct.networkChanged()
+							m.setLinks(moves, up)
+							moves.direct.networkChanged()
+						}
+					})
+					m.runs(t)
+					near.wants(far.in6())
+					time.Sleep(22 * time.Second)
+					synctest.Wait()
+					if len(lost) != 1 || lost[0].held != nil {
+						t.Errorf("%d attempts had the link that went down, want one, which led to no session", len(lost))
+					}
+					for _, handle := range moves.speaker.registered() {
+						if handle.marks != 1 || len(handle.losses) != 0 {
+							t.Errorf("the speaker heard of %d links that are up and of the losses %v", handle.marks, handle.losses)
+						}
+					}
+					if moves.failed(t, other) {
+						t.Error("the attempt counts as a failure")
+					}
+				}))
+			}
 		}
-		m := newDirectMesh(t, specs...)
-		near, far := m.nodes[0], m.nodes[1]
-		held := true
-		near.direct.holds = func(identity.Identity) bool { return held }
-		m.runs(t)
-		near.wants(far.in6())
-		paired(t, near, far)
-		up := near.links
-		m.setLinks(near, map[string]fakeLink{"lan": link(1, net.FlagBroadcast, near.link[0])})
-		near.direct.networkChanged()
-		near.sessions.mu.Lock()
-		held = false
-		near.sessions.mu.Unlock()
-		time.Sleep(registerPoll)
-		synctest.Wait()
-		if handles := near.speaker.registered(); len(handles) != 1 || !handles[0].down || handles[0].marks != 0 || !slices.Equal(handles[0].losses, []babel.LinkLoss{babel.LinkDown}) {
-			t.Fatalf("registered over a link that is down: %+v", handles)
-		}
-		m.setLinks(near, up)
-		near.direct.networkChanged()
-		if handle := near.speaker.registered()[0]; handle.down || handle.marks != 1 {
-			t.Error("the link is up again and its routes stay out of use")
-		}
-	})(t)
+	}
 }
 
 // a send the host refuses can come ahead of the network watch, and ends the session where its interface has the address no longer, without a failure

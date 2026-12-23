@@ -23,10 +23,6 @@ import (
 )
 
 const (
-	// registerWait bounds how long a session waits for its registration, which holds is asked for each registerPoll
-	// a packet can take 56 seconds to stop circling between two nodes that disagree on the owner of its destination
-	registerWait = time.Minute
-	registerPoll = time.Second
 	// routeWait is how long after its registration a session can stay without a route
 	// a lost first update comes again with the periodic one after 15 seconds by default
 	routeWait = 20 * time.Second
@@ -41,7 +37,7 @@ const (
 type directSession struct {
 	attempt *directAttempt
 	peer    *netstack.Peer
-	// neighbor is nil until the session is registered, and the set's mu guards it
+	// neighbor is there from the moment the set has the session, and the set's mu guards it
 	neighbor directHandle
 	// down is whether its link was down at the last look, under the set's mu
 	down bool
@@ -107,11 +103,7 @@ func (d *direct) serve(ctx context.Context, a *directAttempt, sess *ike.Session,
 			// take returns only once the session before this one closed, and neither the exchange nor the wait for a route waits for that
 			settle()
 			d.working.Go(func() { d.watch(path, live) })
-			return func() {
-				if direct.neighbor != nil {
-					direct.neighbor.Close()
-				}
-			}
+			return direct.neighbor.Close
 		},
 	})
 	set := d.client.sessions
@@ -123,25 +115,19 @@ func (d *direct) serve(ctx context.Context, a *directAttempt, sess *ike.Session,
 	}
 }
 
-// register makes the peer of live a neighbor of the speaker unless something holds that back, and reports whether it is one
+// register makes the peer of live a neighbor of the speaker
 // the set's mu is held
-func (d *direct) register(live *liveSession) bool {
+func (d *direct) register(live *liveSession) {
 	direct := live.direct
-	if direct.neighbor == nil && (d.holds == nil || !d.holds(live.peer.Node())) {
-		// carries lets the first packet through, so this comes ahead of it
-		direct.peer.SetDirect()
-		direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
-		if direct.down {
-			direct.neighbor.Unselect(babel.LinkDown)
-		} else {
-			direct.neighbor.MarkLinkUp()
-		}
-		direct.carries.Store(true)
-	}
-	return direct.neighbor != nil
+	// carries lets the first packet through, so this comes ahead of it
+	direct.peer.SetDirect()
+	direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
+	// the link has not gone down since the attempt has it, which would have ended that
+	direct.neighbor.MarkLinkUp()
+	direct.carries.Store(true)
 }
 
-// watch registers live, which holds path, and ends it where it waits for that too long, has no route in time or carries nothing for ten minutes
+// watch ends live, which holds path, where it has no route in time or carries nothing for ten minutes
 func (d *direct) watch(path string, live *liveSession) {
 	set, direct, over := d.client.sessions, live.direct, live.session.Mux().Done()
 	after := func(wait time.Duration) bool {
@@ -150,22 +136,6 @@ func (d *direct) watch(path string, live *liveSession) {
 			return false
 		case <-time.After(wait):
 			return true
-		}
-	}
-	for waited := time.Duration(0); ; waited += registerPoll {
-		set.mu.Lock()
-		// one that lost the path leaves the neighbor to the session that took it
-		registered := set.live[path] == live && d.register(live)
-		set.mu.Unlock()
-		if registered {
-			break
-		}
-		if waited == registerWait {
-			d.drop(path, live, handoff.Dropped)
-			return
-		}
-		if !after(registerPoll) {
-			return
 		}
 	}
 	if err := direct.neighbor.SetHelloInterval(directHello); err != nil {
@@ -216,13 +186,9 @@ func (d *direct) carried(direct *directSession) bool {
 }
 
 // alone is how live ended where nothing but itself or its peer ended it
-// one that still waited for its registration could carry nothing, so its end says nothing of the link
 // the set's mu is held
 func (d *direct) alone(live *liveSession) handoff.Ending {
-	switch {
-	case live.direct.neighbor == nil:
-		return handoff.Dropped
-	case d.carried(live.direct) || live.direct.used.Load():
+	if d.carried(live.direct) || live.direct.used.Load() {
 		return handoff.Used
 	}
 	return handoff.Unused
@@ -297,7 +263,7 @@ func (d *direct) revokes(live *liveSession) {
 
 // parts ends the registration of live, which the set no longer holds, so that nothing takes a route over it while its close waits for the peer
 func (d *direct) parts(live *liveSession) {
-	if live.direct != nil && live.direct.neighbor != nil {
+	if live.direct != nil {
 		live.direct.neighbor.Close()
 	}
 }
