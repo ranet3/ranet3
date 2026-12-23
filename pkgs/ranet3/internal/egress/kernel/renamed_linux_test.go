@@ -274,10 +274,11 @@ func TestNftablesPutsBackAChainRenamedAwayAndFlushed(t *testing.T) {
 	requireEmptyRuleset(t, check)
 }
 
-// Another writer's rename of one owner's chain out of its names wakes that
-// owner alone, by the chain's handle, and its rename back wakes it again, by
-// name, while a chain of no owner's that another writer makes, renames, writes
-// a rule in, flushes and deletes in the table wakes none of the three
+// Another writer's rename of the translator's or the filter's chain out of its
+// names wakes that owner, by the chain's handle, and its rename back wakes it
+// again, by name, and neither wakes the other of the two. The kill switch wakes
+// for every chain made, renamed or deleted in the table, one of no owner's too,
+// whose rules and flush wake none of the three.
 func TestOwnersWakeForTheirOwnChainRenamedAwayAlone(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")
@@ -305,19 +306,19 @@ func TestOwnersWakeForTheirOwnChainRenamedAwayAlone(t *testing.T) {
 	another := dialAnother(t)
 	const unowned = "unowned"
 	writeAs(t, another, "make chain "+unowned, nftables.Chain{Table: nftables.Table, Name: unowned, Hook: nftables.NoHook}.Create(unix.NFPROTO_INET))
-	expect("another writer's chain of no owner's made")
+	expect("another writer's chain of no owner's made", "switch")
 	renameChain(t, another, unowned, renamedAway(unowned))
-	expect("that chain renamed")
+	expect("that chain renamed", "switch")
 	writeAs(t, another, "add a rule to chain "+renamedAway(unowned), anotherWritersAccept(unix.NFPROTO_INET, renamedAway(unowned)))
 	expect("a rule written in it")
 	writeAs(t, another, "flush chain "+renamedAway(unowned), nftables.Chain{Table: nftables.Table, Name: renamedAway(unowned)}.Flush(unix.NFPROTO_INET))
 	expect("its flush")
 	deleteRenamed(t, another, unowned)
-	expect("its deletion")
+	expect("its deletion", "switch")
 	for chain, owner := range map[string]string{BorderChain: "filter", EntryChain: "filter", LimitChain: "translator", forward6.Name: "translator", ChainName: "translator", "fallback": "switch"} {
 		renameChain(t, another, chain, renamedAway(chain))
-		expect(fmt.Sprintf("another writer's rename of chain %s to %s", chain, renamedAway(chain)), owner)
+		expect(fmt.Sprintf("another writer's rename of chain %s to %s", chain, renamedAway(chain)), owner, "switch")
 		renameChain(t, another, renamedAway(chain), chain)
-		expect(fmt.Sprintf("its rename of chain %s back", renamedAway(chain)), owner)
+		expect(fmt.Sprintf("its rename of chain %s back", renamedAway(chain)), owner, "switch")
 	}
 }

@@ -11,11 +11,11 @@
 //
 // On linux the translation is chains in the nftables inet table named after
 // this tool, nftables.Table, which the antispoof filter and internal/kernel's
-// kill switch write their own chains in: a nat postrouting chain that
-// translates, a filter forward chain, which sends IPv6's packets on to a
-// regular chain of IPv6's and holds IPv4's lines itself, and for each family
-// the timeout objects the translation attaches, a set that holds each mesh
-// source under a class that translates to its share of the flows
+// kill switch and sourced filter write their own chains in: a nat postrouting
+// chain that translates, a filter forward chain, which sends IPv6's packets on
+// to a regular chain of IPv6's and holds IPv4's lines itself, and for each
+// family the timeout objects the translation attaches, a set that holds each
+// mesh source under a class that translates to its share of the flows
 // (exit-nodes.md, "Each source's share of the flows"), and a set of the sources
 // whose class is none, which the forward chain passes. Their names are the
 // ownership marker, the way Table.Proto is the reconciler's in

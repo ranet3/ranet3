@@ -13,37 +13,23 @@ import (
 	"hegel.dev/go/hegel"
 
 	"ranet3.com/pkgs/ranet3/internal/netlink"
+	"ranet3.com/pkgs/ranet3/internal/nftables/nfttest"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
-// owners is the three writers of Table as the model knows them, each chain,
-// named set and ct timeout by the name its owner writes it under, written apart
-// from any Scope
-var owners = []struct {
-	name     string
-	chains   []string
-	sets     []string
-	timeouts []string
-}{
-	{"translator", []string{"forward", "forward6", "postrouting"}, []string{"flows4", "flows6"}, []string{"udp4", "icmp6"}},
-	{"filter", []string{"antispoof", "entry"}, []string{"carved4", "carved6", "owned4", "owned6", "none4", "none6"}, nil},
-	{"switch", []string{"fallback", "output"}, []string{"lan4", "forwarded", "lan6", "self4", "self6", "tcpports", "udpports"}, nil},
-}
+// owners is the writers of Table as the model knows them, written apart from
+// any Scope
+var owners = nfttest.Owners
 
 // ownerOf is the owner the model gives a chain, set or object name, -1 for a
 // stranger's
 func ownerOf(name string) int {
-	for i, o := range owners {
-		if slices.Contains(o.chains, name) || slices.Contains(o.sets, name) || slices.Contains(o.timeouts, name) {
-			return i
-		}
-	}
-	return -1
+	return slices.IndexFunc(owners, func(o nfttest.Owner) bool { return o.Writes(name) })
 }
 
 func ownerScope(i int) Scope {
 	o := owners[i]
-	return Scope{Chains: o.chains, Sets: o.sets, Timeouts: o.timeouts}
+	return Scope{Chains: o.Chains, Sets: o.Sets, Timeouts: o.Timeouts}
 }
 
 // requestName is the table, chain, set or object a request names, by its kind
@@ -71,7 +57,7 @@ func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 		owner := hegel.Draw(ht, pbt.Spanning(0, len(owners)-1))
 		var pool []string
 		for _, o := range owners {
-			pool = slices.Concat(pool, o.chains, o.sets, o.timeouts)
+			pool = slices.Concat(pool, o.Chains, o.Sets, o.Timeouts)
 		}
 		pool = append(pool, "other", "stranger_set", "forward9")
 		l := listing{}
@@ -80,9 +66,9 @@ func TestWithdrawalTakesTheOwnersObjectsAlone(t *testing.T) {
 		for _, name := range slices.Compact(drawn) {
 			i := ownerOf(name)
 			switch {
-			case i >= 0 && slices.Contains(owners[i].sets, name), name == "stranger_set":
+			case i >= 0 && slices.Contains(owners[i].Sets, name), name == "stranger_set":
 				l.sets = append(l.sets, name)
-			case i >= 0 && slices.Contains(owners[i].timeouts, name):
+			case i >= 0 && slices.Contains(owners[i].Timeouts, name):
 				l.objects = append(l.objects, object{kind: unix.NFT_OBJECT_CT_TIMEOUT, name: name})
 			default:
 				l.chains = append(l.chains, name)
@@ -118,18 +104,18 @@ func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, requests []R
 	}
 	if owned == 0 {
 		if len(requests) != 0 {
-			ht.Fatalf("over %+v holding nothing of the %s's the withdrawal sends %d requests", l, owners[owner].name, len(requests))
+			ht.Fatalf("over %+v holding nothing of the %s's the withdrawal sends %d requests", l, owners[owner].Name, len(requests))
 		}
 		return
 	}
 	if deletes := slices.IndexFunc(requests, func(r Request) bool { return r.Kind == Command(unix.NFT_MSG_DELTABLE) }); deletes >= 0 {
-		ht.Fatalf("over %+v the %s's withdrawal deletes the shared table at request %d", l, owners[owner].name, deletes)
+		ht.Fatalf("over %+v the %s's withdrawal deletes the shared table at request %d", l, owners[owner].Name, deletes)
 	}
 	lastFlush, firstDelete := -1, len(requests)
 	for i, r := range requests {
 		name := requestName(r)
 		if ownerOf(name) != owner {
-			ht.Fatalf("the %s's withdrawal over %+v names %s, which is not its own", owners[owner].name, l, name)
+			ht.Fatalf("the %s's withdrawal over %+v names %s, which is not its own", owners[owner].Name, l, name)
 		}
 		if r.Kind == Command(unix.NFT_MSG_DELRULE) {
 			lastFlush = i
@@ -157,24 +143,24 @@ func withdrawsAlone(ht *hegel.T, owner int, l listing, held string, requests []R
 			continue
 		}
 		if sent(unix.NFT_MSG_DELRULE, name) == 0 {
-			ht.Fatalf("the withdrawal leaves the chain %s of the %s's unflushed", name, owners[owner].name)
+			ht.Fatalf("the withdrawal leaves the chain %s of the %s's unflushed", name, owners[owner].Name)
 		}
 		want := 1
 		if name == held {
 			want = 0
 		}
 		if sent(unix.NFT_MSG_DELCHAIN, name) != want {
-			ht.Fatalf("the %s's withdrawal over %+v deletes its chain %s %d times, want %d", owners[owner].name, l, name, sent(unix.NFT_MSG_DELCHAIN, name), want)
+			ht.Fatalf("the %s's withdrawal over %+v deletes its chain %s %d times, want %d", owners[owner].Name, l, name, sent(unix.NFT_MSG_DELCHAIN, name), want)
 		}
 	}
 	for _, name := range l.sets {
 		if ownerOf(name) == owner && sent(unix.NFT_MSG_DELSET, name) != 1 {
-			ht.Fatalf("the %s's withdrawal over %+v deletes its set %s %d times, want once", owners[owner].name, l, name, sent(unix.NFT_MSG_DELSET, name))
+			ht.Fatalf("the %s's withdrawal over %+v deletes its set %s %d times, want once", owners[owner].Name, l, name, sent(unix.NFT_MSG_DELSET, name))
 		}
 	}
 	for _, o := range l.objects {
 		if ownerOf(o.name) == owner && sent(unix.NFT_MSG_DELOBJ, o.name) != 1 {
-			ht.Fatalf("the %s's withdrawal over %+v deletes its object %s %d times, want once", owners[owner].name, l, o.name, sent(unix.NFT_MSG_DELOBJ, o.name))
+			ht.Fatalf("the %s's withdrawal over %+v deletes its object %s %d times, want once", owners[owner].Name, l, o.name, sent(unix.NFT_MSG_DELOBJ, o.name))
 		}
 	}
 }
@@ -189,19 +175,19 @@ func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 		owner := hegel.Draw(ht, pbt.Spanning(0, len(owners)-1))
 		o := owners[owner]
 		var c, stale Contents
-		for _, name := range o.chains {
+		for _, name := range o.Chains {
 			chain := Chain{Table: Table, Name: name, Type: "filter", Hook: unix.NF_INET_FORWARD}
 			c.Chains = append(c.Chains, chain)
 			if hegel.Draw(ht, hegel.Booleans()) {
 				stale.Chains = append(stale.Chains, chain)
 			}
 		}
-		for _, name := range o.sets {
+		for _, name := range o.Sets {
 			if hegel.Draw(ht, hegel.Booleans()) {
 				stale.Sets = append(stale.Sets, Set{Table: Table, Name: name})
 			}
 		}
-		for _, name := range o.timeouts {
+		for _, name := range o.Timeouts {
 			if hegel.Draw(ht, hegel.Booleans()) {
 				stale.Timeouts = append(stale.Timeouts, Timeout{Table: Table, Name: name})
 			}
@@ -224,22 +210,22 @@ func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 		}
 		for _, chain := range c.Chains {
 			if sent(unix.NFT_MSG_NEWCHAIN, chain.Name) != 1 || sent(unix.NFT_MSG_DELRULE, chain.Name) != 1 {
-				ht.Fatalf("the %s's rewrite makes its chain %s %d times and flushes it %d times, want once each", o.name, chain.Name, sent(unix.NFT_MSG_NEWCHAIN, chain.Name), sent(unix.NFT_MSG_DELRULE, chain.Name))
+				ht.Fatalf("the %s's rewrite makes its chain %s %d times and flushes it %d times, want once each", o.Name, chain.Name, sent(unix.NFT_MSG_NEWCHAIN, chain.Name), sent(unix.NFT_MSG_DELRULE, chain.Name))
 			}
 		}
 		for _, chain := range stale.Chains {
 			if sent(unix.NFT_MSG_DELCHAIN, chain.Name) != 1 {
-				ht.Fatalf("the %s's rewrite deletes its stale chain %s %d times, want once", o.name, chain.Name, sent(unix.NFT_MSG_DELCHAIN, chain.Name))
+				ht.Fatalf("the %s's rewrite deletes its stale chain %s %d times, want once", o.Name, chain.Name, sent(unix.NFT_MSG_DELCHAIN, chain.Name))
 			}
 		}
 		for _, set := range stale.Sets {
 			if sent(unix.NFT_MSG_DELSET, set.Name) != 1 {
-				ht.Fatalf("the %s's rewrite deletes its stale set %s %d times, want once", o.name, set.Name, sent(unix.NFT_MSG_DELSET, set.Name))
+				ht.Fatalf("the %s's rewrite deletes its stale set %s %d times, want once", o.Name, set.Name, sent(unix.NFT_MSG_DELSET, set.Name))
 			}
 		}
 		for _, timeout := range stale.Timeouts {
 			if sent(unix.NFT_MSG_DELOBJ, timeout.Name) != 1 {
-				ht.Fatalf("the %s's rewrite deletes its stale object %s %d times, want once", o.name, timeout.Name, sent(unix.NFT_MSG_DELOBJ, timeout.Name))
+				ht.Fatalf("the %s's rewrite deletes its stale object %s %d times, want once", o.Name, timeout.Name, sent(unix.NFT_MSG_DELOBJ, timeout.Name))
 			}
 		}
 		for i, r := range requests {
@@ -260,7 +246,7 @@ func TestRewriteDeletesTheStaleObjectsAlone(t *testing.T) {
 				}
 			}
 			if ownerOf(name) != owner {
-				ht.Fatalf("the %s's rewrite names %s", o.name, name)
+				ht.Fatalf("the %s's rewrite names %s", o.Name, name)
 			}
 		}
 	})

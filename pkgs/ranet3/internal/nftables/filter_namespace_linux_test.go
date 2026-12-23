@@ -765,7 +765,7 @@ func TestNftablesWithdrawalLeavesChainAddedAfterListing(t *testing.T) {
 	conn, another := dial(t), dial(t)
 	var h Hold
 	t.Cleanup(h.Release)
-	owned := Chain{Table: Table, Name: owners[1].chains[0], Hook: NoHook}
+	owned := Chain{Table: Table, Name: owners[1].Chains[0], Hook: NoHook}
 	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), owned.Create(unix.NFPROTO_INET)}); err != nil {
 		t.Fatalf("write the filter's chain: %v", err)
 	}
