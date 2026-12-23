@@ -341,6 +341,44 @@ func TestRefusedReloadNamesTheRequestItCost(t *testing.T) {
 	}
 }
 
+// A node without cap.exit names the reload that cost it its table as any other does, since no pass will. With the table handed over again it
+// follows no exit, so nothing tells of one.
+func TestRefusedReloadNamesTheTableItCostANodeWithoutAnExit(t *testing.T) {
+	refused := errors.New("the trial fails")
+	p := publishOf(t, nil)
+	first, before := p.stamp(), len(p.published())
+	written := capturedLog(t)
+	p.reload(t, publishEqual)
+	answer := make(chan error, 1)
+	answer <- refused
+	p.leaf.answers = append(make([]chan error, len(p.leaf.tables)), answer)
+	next := *p.c.config()
+	publishNear(&next)
+	writeConfig(t, p.path, &next)
+	if err := p.c.ReloadFrom(p.path); !errors.Is(err, refused) {
+		t.Fatalf("the reload ended with %v, want %v", err, refused)
+	}
+	p.settle(first, nil)
+	p.publish()
+	if waits := p.c.exitWaits.Load(); waits == nil || !strings.HasPrefix(waits.cause, tableLost) || written.count("the tun waits for the reconciler") != 1 {
+		t.Errorf("the node waits for %+v with %d lines in the log, want the refused reload in one", waits, written.count("the tun waits for the reconciler"))
+	}
+	if pending := p.c.requestedExit(nil).Pending; pending == nil || pending.Step != "next reload" {
+		t.Errorf("the status waits for %+v, want the next reload", pending)
+	}
+	next.Cap.Exit = nil
+	writeConfig(t, p.path, &next)
+	if err := p.c.ReloadFrom(p.path); err != nil {
+		t.Fatal(err)
+	}
+	p.settle(p.stamp(), aheadOff)
+	p.publish()
+	p.want(t, "with the table handed over again", publishWant{mtu: 1400})
+	if got, lines := len(p.published())-before, written.count("the tun follows the requested exit"); got != 0 || lines != 0 {
+		t.Errorf("the node recorded %d times and logged %d lines on an exit it follows", got, lines)
+	}
+}
+
 // Past the hand-over the refused table's defaults can stand in the kernel until
 // a later pass, and the reconciler's last report can be older than that table.
 // The tun refuses until a report on the table before, handed back, says that it
@@ -592,6 +630,12 @@ func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 					stands = publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
 				}
 				p.want(t, "after the refusal", stands)
+				if exit := p.c.requestedExit(nil); !tc.keeps && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
+					t.Errorf("the tun refuses and the status is %+v", exit)
+				}
+				if got := p.c.exitView().owed; got != stands.owed {
+					t.Errorf("a reader is told that the tun waits for its exit %t, want %t", got, stands.owed)
+				}
 				reads := func(change uint64, edit func(*kernel.ExitReport)) {
 					p.settle(change, func(r *kernel.ExitReport) {
 						if start.clean != nil {

@@ -1,0 +1,48 @@
+This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the routes: netlink: operation not permitted.
+Requested  path west 2001:db8:b:106::2 2001:db8:b:306::3
+Applied    none
+Change     7, 6 applied last
+TUN        MTU 1320, the requested exit still owed, MTU 1336 waiting
+Report     change 7 judged, kill switch passing, IPv4 host traffic not led into the tun: no overlay address, IPv6 host traffic led into the tun, routes: netlink: operation not permitted
+Path east  2001:db8:b:206::3
+Path west  2001:db8:b:106::2 2001:db8:b:306::3
+==
+This node takes no exit, and its internet traffic is refused. It holds a choice it cannot read: unreadable choice.
+Requested  unknown
+Applied    none
+Change     3, 2 applied last
+TUN        MTU 1400
+Report     change 2 judged, kill switch not holding, kill switch: no chain, routes pending: no gateway yet, rules: no rule, the change in doubt: no address, left of a refused table: no claim on an address, change 3 not taken: the table is held back
+Choice     unreadable: version must be the integer 1
+==
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+The reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300 kernel: lookup of 2001:db8:: is taken by table 300.
+Requested  path west 2001:db8:b:106::2 2001:db8:b:306::3
+Applied    path west 2001:db8:b:106::2 2001:db8:b:306::3
+Change     4, 4 applied last
+TUN        MTU 1320
+Report     change 4 judged, kill switch passing, host traffic led into the tun, other: kernel: lookup of 192.0.2.0 is taken by table 300 kernel: lookup of 2001:db8:: is taken by table 300
+==
+This node takes no exit until ranet3 up, since it is down. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The kernel holds no exit and no kill switch.
+Requested  path west 2001:db8:b:106::2 2001:db8:b:306::3
+Applied    none
+Change     4, 3 applied last
+TUN        MTU 1320
+Report     change 4 stopped
+==
+This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
+It is down and has yet to withdraw the exit and its kill switch.
+Requested  path east 2001:db8:b:206::3
+Applied    none
+Change     4, 4 applied last
+TUN        MTU 1320, the requested exit still owed
+Report     change 4 judged, outdated, kill switch passing, host traffic led into the tun
+==
+This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself.
+Requested  off
+Applied    off
+Change     0, 0 applied last
+TUN        MTU 1400
+Report     none, this node runs no reconciler

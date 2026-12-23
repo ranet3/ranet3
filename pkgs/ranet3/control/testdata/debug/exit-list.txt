@@ -1,0 +1,485 @@
+== a kill switch no pass came to
+This node still sends its internet traffic by east, and its kill switch is not confirmed. It was asked for east, the file's default.
+The change is not in place yet, waiting for the reconciler's next pass: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== a kill switch that is gone
+This node still sends its internet traffic by west, and its kill switch is not confirmed. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== a kill switch that is gone and rules not read
+This node still steers to east, and the last pass could not tell whether it carries. It was asked for east, the file's default.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== a kill switch that is gone behind a dead exit
+This node still steers to east, which carries nothing, and its kill switch does not hold: 2001:db8:b:206::3, no route. It was asked for east, the file's default.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== auto
+This node takes auto, the exit the mesh selects, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            in force
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== clear
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== clear beside another fault
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== default
+This node takes east, the file's default. Kill switch passing.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== disabled
+This node takes no exit, and its internet traffic leaves by its own uplink. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+Its reconciler is disabled, and the kernel holds no exit and no kill switch.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== disabled with a failed withdrawal
+This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+Its reconciler is disabled and could not withdraw all of the exit: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down
+This node takes no exit until ranet3 up, since it is down. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The kernel holds no exit and no kill switch.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down with a failed withdrawal
+This node takes no exit, and its kill switch can still refuse its internet traffic. It was asked for east, the file's default.
+It is down and could not withdraw all of the exit: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down withdrawing
+This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
+It is down and has yet to withdraw the exit and its kill switch.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down without the block
+This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down without the block and with an exit left
+This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now.
+It is down and could not withdraw all of the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held
+This node takes no exit, and its internet traffic is refused. It holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held beside the uplink
+This node takes no exit, and its internet traffic leaves by its own uplink. It holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held beside the uplink on a disabled node
+This node takes no exit, and its internet traffic leaves by its own uplink. It holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined.
+Its reconciler is disabled, and the kernel holds no exit and no kill switch.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held list
+This node takes no exit, and its internet traffic is refused. It holds the segments 2001:db8:b:406::4, chosen with ranet3 exit use --sids at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer valid.
+Path    Segments                             State
+east    2001:db8:b:206::3                    default
+west    2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto    the exit the mesh selects            not chosen
+--sids  2001:db8:b:406::4                    held
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held on a node that is down
+This node takes no exit, and its internet traffic leaves by its own uplink until ranet3 up has it refused again. It holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined.
+It is down, and the kernel holds no exit and no kill switch.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== held unread
+This node takes no exit, and its internet traffic is refused. It holds a choice it cannot read: unreadable choice.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== left over
+This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself.
+The choice is not removed, and the next reload or start without cap.exit tries again: remove /var/lib/ranet3/exit: read-only file system.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== list
+This node takes the segments 2001:db8:b:406::4, chosen with ranet3 exit use --sids at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+Path    Segments                             State
+east    2001:db8:b:206::3                    default
+west    2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto    the exit the mesh selects            not chosen
+--sids  2001:db8:b:406::4                    in force
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== off
+This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== one family
+This node takes east, the file's default. Kill switch passing.
+The exit does not carry IPv4, which is refused: the tun holds no IPv4 overlay address.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== one family beside the uplink
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. No kill switch, since the fallback is the uplink.
+The exit does not carry IPv4, which leaves by this node's own uplink: the tun holds no IPv4 overlay address.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== one family while the other waits
+This node takes east, the file's default.
+The exit does not carry IPv6, which can go nowhere: no IPv6 default route into the tun is installed.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== path
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== path beside another fault
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+The reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300 kernel: lookup of 2001:db8:: is taken by table 300.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== path the default names
+This node takes east, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC. Kill switch passing.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending
+This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the reconciler's next pass.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending auto on the kill switch
+This node takes no exit, and its internet traffic is refused. It was asked for auto, the exit the mesh selects, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            requested
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending before any pass
+This node takes no exit. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the reconciler's next pass.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending clear
+This node still takes west. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending clear behind a dead exit
+This node still takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending clear on the kill switch
+This node takes no exit, and its kill switch can still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending clear on the rules
+This node takes no exit, and part of its internet traffic can go nowhere. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the rules: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending default
+This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending from direct egress
+This node takes no exit, and its internet traffic leaves by its own uplink. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the reconciler's next pass.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending from direct egress beside another route
+This node takes no exit, and part of its internet traffic can go nowhere. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending hold
+This node still takes west. It holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on a dead exit
+This node takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route. It was asked for east, the file's default.
+The change is not in place yet, waiting for the routes: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on a reload
+This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
+The change is not in place yet, waiting for the reload.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on an error
+This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the routes: netlink: operation not permitted.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on rules not read
+This node takes east, and the last pass could not tell whether it carries. It was asked for east, the file's default.
+The change is not in place yet, waiting for the rules: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on the kill switch
+This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on the kill switch ahead of the routes
+This node takes no exit, and its kill switch does not hold. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: chain output does not read back as written.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  requested
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending on the rule to the tun
+This node takes east, which carries nothing, and its internet traffic is refused: no rule leads the host's traffic to its default route. It was asked for east, the file's default.
+The change is not in place yet, waiting for the rules: device or resource busy.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending without a default
+This node still takes west. It has none to take, since cap.exit writes no default and no exit is chosen.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending without the block
+This node still takes the segments 2001:db8:b:406::4. It writes no cap.exit now.
+The change is not in place yet, waiting for the routes: another route holds the key 0.0.0.0/1.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== pending without the block on the kill switch
+This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now.
+The change is not in place yet, waiting for the kill switch: device or resource busy.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== uncarried
+This node takes east, which carries nothing, and its internet traffic is refused: 2001:db8:b:206::3, no route. It was asked for east, the file's default.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== uncarried beside the uplink
+This node takes east, which carries nothing, and its internet traffic leaves by its own uplink: 2001:db8:b:206::3, no route. It was asked for east, the file's default.
+Path  Segments                             State
+east  2001:db8:b:206::3                    requested, carries nothing, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unchosen
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.
+The fallback holds nothing until an exit is chosen.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unchosen beside the uplink
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unsynced
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. Kill switch passing.
+The choice is saved, durability unknown, so a crash can undo it: sync /var/lib/ranet3: input/output error.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unsynced removal
+This node takes east, the file's default. Kill switch passing.
+The choice is removed, durability unknown, so a crash can bring it back: sync /var/lib/ranet3: input/output error.
+Path  Segments                             State
+east  2001:db8:b:206::3                    in force, default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== uplink
+This node takes west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east. No kill switch, since the fallback is the uplink.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  in force
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh

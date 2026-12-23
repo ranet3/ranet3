@@ -460,6 +460,9 @@ func reloadRecordEnd(t *testing.T, r *exitRecord, outcome string) (func(string) 
 			t.Fatalf("%s missed end for %q", phase, outcome)
 		}
 		check(outcome)
+		if cause != nil && r.cause != cause.Error() {
+			t.Fatalf("after %s the record gives the cause %q, want %q", phase, r.cause, cause)
+		}
 		if phase == "finishStart" || cause == nil {
 			if err != nil {
 				t.Fatalf("%s returned an unexpected error", phase)
@@ -518,7 +521,7 @@ func reloadRecordSnapshot(t *testing.T, r *exitRecord) func(string) {
 			want = exitRecord{dir: before.dir}
 		}
 		if outcome == reloadRecordKept || outcome == reloadRecordUnknown {
-			want.outcome = outcome
+			want.outcome, want.cause = outcome, r.cause
 		}
 		if *r != want {
 			t.Fatalf("record after %q = %+v, want %+v", outcome, *r, want)

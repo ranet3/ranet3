@@ -234,6 +234,7 @@ func (c *Client) commitReloadExit(run *reloadRun) {
 
 // publishReload requires reloadMu. For a delayed offer, moveDevice already installed any new steering.
 func (c *Client) publishReload(run *reloadRun, delayed bool) error {
+	defer c.noteExit()
 	c.commitReloadExit(run)
 	old, cfg, oldView, result, tun := run.oldView.cfg, run.cfg, run.oldView, run.result, run.tun
 	x := result.Index
@@ -371,6 +372,7 @@ func (c *Client) resyncPeers(run *reloadRun) {
 
 // The caller holds reloadMu and any table reservation.
 func (c *Client) beginTable(run *reloadRun, selected exitSelection) error {
+	defer c.noteExit()
 	old, next := run.oldView.cfg, run.cfg
 	var err error
 	if c.tableApart && old.Cap.Table == nil {

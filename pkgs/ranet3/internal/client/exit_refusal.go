@@ -100,6 +100,7 @@ func (c *Client) refuseAhead(run *reloadRun) {
 	run.handed, run.followed, run.carried = true, c.Mesh.Steering(), c.carries
 	c.settled, c.carries = false, run.tun.carries
 	c.led = c.led || run.table.selected.catches()
+	c.exitLeft = c.exitLeft || c.led
 	if run.tun.refuse {
 		c.Mesh.SetSteering(run.followed.WithRefusal())
 	}
@@ -123,6 +124,7 @@ func (c *Client) endRefusal(run *reloadRun, gone bool) {
 		return
 	}
 	run.handed = false
+	defer c.noteExit()
 	switch same := sameRequest(c.requested, run.table.selected); {
 	case gone && c.keepsTun(run):
 		c.carries = run.carried
@@ -148,6 +150,7 @@ func (c *Client) restamp(run *reloadRun) error {
 	if !run.handed {
 		return nil
 	}
+	defer c.noteExit()
 	change, err := c.issueExit()
 	if err == nil {
 		previous := c.requested
@@ -227,6 +230,7 @@ func (c *Client) unsettle() {
 		}
 	}
 	c.owe()
+	c.noteExit()
 }
 
 // steer installs steering outside a reload, with the sessions' searches on it.

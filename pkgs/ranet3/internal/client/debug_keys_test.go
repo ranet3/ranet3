@@ -454,6 +454,7 @@ func TestDebugViewsCarryNoKeyOfALiveSession(t *testing.T) {
 				control.PathDebugNAT:      nat,
 				control.PathDebugEgress:   c.DebugEgress(),
 				control.PathDebugEvents:   c.DebugEvents(control.EventQuery{}),
+				control.PathDebugExit:     c.DebugExit(),
 				control.PathDebugNetmon:   c.DebugNetmon(),
 				control.PathDebugPMTU:     c.DebugPMTU(""),
 				control.PathDebugRoute:    route,

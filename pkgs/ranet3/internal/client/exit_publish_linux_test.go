@@ -78,7 +78,7 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	adapter.DropHold = func() {}
 	c.SetReconciler(adapter)
 	// A start refuses a default until a report settles it.
-	c.steeringPending, c.led = true, selected.catches()
+	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
 	p.settle(1, nil)
 	p.publish()
@@ -460,6 +460,13 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			p.reload(t, tc.change)
 			waits := publishWant{sids: publishRefuses, mtu: tc.small, waiting: tc.mtu, owed: true}
 			p.want(t, "before any pass", waits)
+			owes := func(when string, exit bool) {
+				t.Helper()
+				if debug := p.c.DebugExit(); debug.Owed != exit || debug.Waiting == nil || debug.Waiting.MTU != tc.mtu {
+					t.Errorf("%s the debug view has the exit owed %t and %+v waiting, want %t and an MTU of %d", when, debug.Owed, debug.Waiting, exit, tc.mtu)
+				}
+			}
+			owes("before any pass", true)
 			p.dev.writes = nil
 			writes := []int{tc.mtu}
 			if tc.moves {
@@ -490,6 +497,16 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 			small, mtu := strconv.Itoa(tc.small), strconv.Itoa(tc.mtu)
 			if got := p.published(); len(got) != 1 || got[0]["mtu"] != small || got[0]["waiting"] != mtu || !strings.Contains(got[0]["err"], refused.Error()) {
 				t.Errorf("three equal refusals were recorded as %v, want one", got)
+			}
+			// The exit is in, so a pass that fails behind it has the tun wait for nothing.
+			owes("after a refused growth", false)
+			written := capturedLog(t)
+			p.settle(p.stamp(), func(r *kernel.ExitReport) { r.RouteError = "the write failed" })
+			p.publish()
+			p.want(t, "after a failed pass", waits)
+			owes("after a failed pass", false)
+			if waiting, lines := p.c.exitWaits.Load(), written.count("the tun waits for the reconciler"); waiting != nil || lines != 0 {
+				t.Errorf("after a failed pass the exit in force waits for %+v, with %d lines in the log", waiting, lines)
 			}
 			p.dev.set = nil
 			p.settle(p.stamp(), nil)
@@ -695,6 +712,69 @@ func TestPublishExitLeavesANodeWithoutAnExitAlone(t *testing.T) {
 	p.publish()
 	if got := p.published(); len(got) != 1 || got[0]["state"] != "off" || written.count(says) != 1 {
 		t.Errorf("a node that dropped its exit recorded %v and logged %d lines, want one of each", got, written.count(says))
+	}
+}
+
+// A node without cap.exit waits for no exit, also where the first pass of a start fails or the exit it had is not out yet. The pass logs its own
+// error and the status names it.
+func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
+	const failed = "the write failed"
+	for name, tc := range map[string]struct {
+		exit   *exitchoice.File
+		starts func(*testing.T, *publishCase)
+		// tells counts the lines that the tun follows the request, one where the node had an exit
+		tells int
+	}{
+		"a start of the daemon": {nil, func(_ *testing.T, p *publishCase) {
+			p.c.reloadMu.Lock()
+			defer p.c.reloadMu.Unlock()
+			p.c.steeringPending = true
+			p.c.Mesh.SetSteering(p.c.requested.steering.WithRefusal())
+			p.c.noteExit()
+		}, 0},
+		"up": {nil, func(t *testing.T, p *publishCase) {
+			for _, ask := range []func(context.Context) (control.Result, error){p.c.Down, p.c.Up} {
+				if _, err := ask(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
+		"enable reconciler": {nil, func(t *testing.T, p *publishCase) {
+			for _, on := range []bool{false, true} {
+				if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, on); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 0},
+		"a file that drops the exit": {publishExitOf("near", "none", "near", "far"), func(t *testing.T, p *publishCase) {
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := publishOf(t, tc.exit)
+			before := len(p.published())
+			written := capturedLog(t)
+			tc.starts(t, p)
+			for range 2 {
+				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RouteError = false, failed })
+				p.publish()
+				if waits := p.c.exitWaits.Load(); waits != nil || !p.c.exitView().owed {
+					t.Errorf("behind a failed pass the node waits for %+v and owes the tun its request %t, want no exit and true", waits, p.c.exitView().owed)
+				}
+			}
+			if pending := p.c.requestedExit(nil).Pending; pending == nil || pending.Error != failed {
+				t.Errorf("behind a failed pass the status waits for %+v, want the pass's error", pending)
+			}
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			p.want(t, "once a pass is through", publishWant{mtu: 1400})
+			if waits := written.count("the tun waits for the reconciler"); waits != 0 {
+				t.Errorf("the log has %d lines on an exit the node waits for", waits)
+			}
+			if got, lines := len(p.published())-before, written.count("the tun follows the requested exit"); got != tc.tells || lines != tc.tells {
+				t.Errorf("the node recorded %d times and logged %d lines that the tun follows its request, want %d", got, lines, tc.tells)
+			}
+		})
 	}
 }
 

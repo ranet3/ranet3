@@ -36,6 +36,13 @@ type exitWaiting struct {
 	drain bool
 }
 
+// switchUnstood opens each cause that is the kill switch, and tableLost each
+// that is a refused reload (Client.lost).
+const (
+	switchUnstood = "the kill switch does not stand: "
+	tableLost     = "the refused reload of "
+)
+
 // exitReported reports whether a reconciler has to say what it did with cfg's
 // table before the tun can follow it. A stopped one has to as well, since it
 // withdraws the table before in its own time. The caller holds reloadMu.
@@ -50,6 +57,10 @@ func (c *Client) exitReported(cfg *config.Config) bool {
 func (c *Client) publishExit(read exitRead) {
 	if read.settles {
 		c.overtaken = nil
+	}
+	if c.awaitsNone() && (read.emptied || !read.report.Outdated && read.report.InPlace(read.change, false)) {
+		c.exitLeft = false
+		defer c.noteExit()
 	}
 	if !c.steeringPending {
 		c.settled = read.settles
@@ -76,6 +87,7 @@ func (c *Client) publishExit(read exitRead) {
 	tell := c.noted != read.change || waited && !c.requested.off()
 	c.noted = read.change
 
+	defer c.noteExit()
 	steering := c.requested.steering
 	moved := !sameSteeringDefault(c.Mesh.Steering(), steering)
 	if moved {
@@ -103,6 +115,11 @@ func (c *Client) publishExit(read exitRead) {
 	}
 }
 
+// awaitsNone reports that nothing asks for an exit and that the kernel can still
+// hold something of one, which a report behind the one that settled the request
+// can be the first to have found gone. The caller holds reloadMu.
+func (c *Client) awaitsNone() bool { return c.exitLeft && c.requested.unasked() }
+
 // owesGrowth reports that the tun follows the request and lacks its larger MTU
 // alone. The caller holds reloadMu.
 func (c *Client) owesGrowth() bool {
@@ -120,7 +137,7 @@ func (c *Client) noteExitWaiting(read exitRead) {
 		next.cause = exitCause(read, c.requested.switched())
 	}
 	if by := c.lost(read); by != nil {
-		next.cause = fmt.Sprintf("the refused reload of %s took the place of its cap.table, which the next reload hands over again", by.Path)
+		next.cause = tableLost + by.Path + " took the place of its cap.table, which the next reload hands over again"
 		c.lateReload.Store(by)
 	}
 	if next.cause == "" {
@@ -149,15 +166,14 @@ func exitCause(read exitRead, switched bool) string {
 	if report.Change != read.change {
 		return ""
 	}
-	const unstood = "the kill switch does not stand: "
 	cause := ""
 	if switched && report.SwitchError != "" {
 		// The pass can have left its routes alone for that.
-		cause = unstood + report.SwitchError
+		cause = switchUnstood + report.SwitchError
 	}
 	cause = cmp.Or(cause, report.RouteError, report.RoutePending, report.RuleError)
 	if cause == "" && switched && report.Judged && !report.Stands() {
-		cause = unstood + cmp.Or(report.OtherError, "no pass has read it back")
+		cause = switchUnstood + cmp.Or(report.OtherError, "no pass has read it back")
 	}
 	if !report.Judged {
 		cause = cmp.Or(cause, report.OtherError, report.SwitchError, report.AdoptionError)
@@ -191,7 +207,7 @@ func (c *Client) growTUN(mtu int, steering *srv6.SteerTable) error {
 }
 
 // followExit finishes each publication a reload left waiting for the
-// reconciler, until ctx ends.
+// reconciler, and notes when nothing of an exit is left, until ctx ends.
 func (c *Client) followExit(ctx context.Context) {
 	for {
 		c.reloadMu.Lock()
@@ -203,7 +219,7 @@ func (c *Client) followExit(ctx context.Context) {
 			c.publishExit(read)
 			drained, late = c.drain.signals()
 		}
-		if !c.steeringPending {
+		if !c.steeringPending && !c.awaitsNone() {
 			// Only a new request can owe from here, and a stop that finds the lock taken hurries the sessions.
 			read.changed = nil
 		}
