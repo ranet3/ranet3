@@ -84,6 +84,8 @@ type pendingRequest struct {
 	deadline time.Time
 	// reasked marks the send a spent liveness check took for a peer heard after its last send
 	reasked bool
+	// doubt is the one open as the request started, which its answer ends
+	doubt *doubt
 }
 
 type rekeySchedule struct {
@@ -679,12 +681,21 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if livenessHeld() {
 			return time.Now().Add(s.dpdEvery)
 		}
+		// what the peer sends from elsewhere says nothing of the address this end sends to
+		if s.doubt != nil {
+			return s.doubtEnded.Add(s.dpdEvery)
+		}
 		return lastAuthenticated.Add(s.dpdEvery)
 	}
-	// an exchange its IKE SA carries past its lifetime has a silent peer's budget whatever traffic the peer keeps up
+	// an exchange its IKE SA carries past its lifetime has a silent peer's budget whatever traffic the peer keeps up, and so has one outstanding in a doubt
 	peerAlive := func(request *pendingRequest) bool {
 		foldTraffic()
-		return time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
+		return s.doubt == nil && time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
+	}
+	// quiet does not count here, since a rekey of this end's sets it before its first request has the window
+	// a wait with the checks held back can outlast the doubt, so whatever the wait lets in asks again before it starts a request, and the top of the loop ends the session
+	doubtSpent := func() bool {
+		return pending == nil && !expired() && !deleted && !s.closing.Load() && s.doubt != nil && s.doubt.spent(s.retransmitAfter)
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -808,6 +819,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			deleted = true
 			pending, ender = started, started
 		}
+		// ahead of the requests that wait for the window, each of which would have a budget of its own
+		if doubtSpent() {
+			s.mux.Close()
+			if s.endedBy != nil {
+				return s.endedBy
+			}
+			return s.unresponsive(0)
+		}
 		if pending == nil {
 			select {
 			case req := <-s.requests:
@@ -928,7 +947,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			continue
 		case <-s.probes:
 			// a quiet session's rekey or the peer's chain it waits on proves the path, and a liveness check beside them is a request the peer may destroy the IKE SA for
-			if pending == nil && livenessHeld() {
+			if pending == nil && (livenessHeld() || doubtSpent()) {
 				continue
 			}
 			probed, err := s.probe(pending, pending != nil && peerAlive(pending))
@@ -945,7 +964,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		// it is dropped too for an SPI a Child SA took or let go of since the hub handed it on
 		// the hub hands the session another on ESP after its interval
 		case spi := <-s.mux.InvalidSPI():
-			if pending != nil || livenessHeld() || s.mux.KnowsSPI(spi) {
+			if pending != nil || livenessHeld() || doubtSpent() || s.mux.KnowsSPI(spi) {
 				continue
 			}
 			reported, err := s.startLiveness(invalidSPINotify(spi))
@@ -965,6 +984,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		case ask := <-s.seenAsks:
 			if ask.late() {
 				ask.reply <- SeenAsk{NotAsked: SeenLate}
+				continue
+			}
+			if doubtSpent() {
+				ask.reply <- SeenAsk{NotAsked: SeenEnded}
 				continue
 			}
 			if held := s.questionHeld(pending != nil, livenessHeld()); held != "" {
@@ -1034,7 +1057,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				if s.endedBy != nil {
 					return s.endedBy
 				}
-				return fmt.Errorf("ike: peer unresponsive after %d attempts", pending.sent)
+				return s.unresponsive(pending.sent)
 			}
 			// RFC 7296 section 2.1: "A retransmission from the initiator MUST be bitwise identical to the original request."
 			// RFC 7383 section 2.5.2: "it MUST start from larger values and refragment the original message"
@@ -1045,6 +1068,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		}
 		// RFC 7296 section 2.4 asks for a check only "if no cryptographically protected messages have been received"
 		if pending == nil && !time.Now().Before(livenessDue()) {
+			if doubtSpent() {
+				continue
+			}
 			started, err := s.startLiveness()
 			if err != nil {
 				s.mux.Close()
@@ -1261,7 +1287,10 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 		return nil, err
 	}
 	// the request owns its Message ID even when this send fails, which spends an attempt as an unanswered one does
-	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: msgID}
+	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: msgID, doubt: s.doubt}
+	if s.doubt != nil && s.doubt.asked.IsZero() {
+		s.doubt.asked = time.Now()
+	}
 	context.nextLocalMID++
 	if req.claimed != nil {
 		req.claimed()
@@ -1470,8 +1499,18 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		arrived = time.Now()
 		packet = "response"
 	}
+	// the peer answered what this end sent to the address it keeps, wherever the answer came from
+	if matching != nil && matching.doubt != nil && matching.doubt == s.doubt {
+		s.doubt, s.doubtEnded = nil, arrived
+	}
 	if !kept && s.follows() && s.mux.AdoptEndpoint(source) {
+		// an answer can set the NAT to none in a doubt, and the move of the end that follows from then on leaves the address in doubt behind
+		s.doubt = nil
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
+	}
+	// an end that follows sends to source by now
+	if matching == nil && ctx == s.currentContext() && s.moved(source) {
+		s.doubtEndpoint(source)
 	}
 	if matching != nil {
 		s.emit("ike.answer", slog.String("exchange", exchangeName(matching.exchange)), slog.Uint64("message_id", uint64(matching.msgID)),
