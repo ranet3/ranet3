@@ -154,7 +154,11 @@ func sendKinds(kinds []exitKind, e *exitTraffic, stop *atomic.Bool) error {
 func (e *exitTraffic) drained(t *testing.T) time.Duration {
 	t.Helper()
 	at, from := time.Since(e.start), e.bursts.Load()
-	waitFor(t, convergeBudget, "the sender to go on, which has stalled", func() bool { return e.bursts.Load() >= from+2 })
+	for deadline := time.Now().Add(convergeBudget); e.bursts.Load() < from+2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the sender to go on, which has stalled")
+		}
+	}
 	time.Sleep(5 * time.Millisecond)
 	return at
 }

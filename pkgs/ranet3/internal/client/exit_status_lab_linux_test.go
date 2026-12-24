@@ -119,6 +119,9 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 		time.Sleep(200 * time.Millisecond)
 		// a sender that stalled throughout has sent again behind this
 		lab.traffic.drained(t)
+		to := time.Since(lab.traffic.start)
+		// what left by a wrong uplink at the end of the window is captured by then as well
+		time.Sleep(50 * time.Millisecond)
 		places := map[string]string{control.ExitTrafficExit: step.by, control.ExitTrafficUplink: "the leaf", control.ExitTrafficRefused: "nowhere"}
 		wants := map[int]string{4: places[step.traffic], 6: places[step.traffic]}
 		for family, name := range map[int]string{4: "ipv4", 6: "ipv6"} {
@@ -134,7 +137,7 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 		arrived := func() bool {
 			left = map[int]map[string]int{4: {}, 6: {}}
 			for _, s := range lab.traffic.all() {
-				if !s.bound && s.sent >= from {
+				if !s.bound && s.sent >= from && s.sent < to {
 					left[s.family][s.place]++
 				}
 			}
@@ -142,7 +145,7 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 				return wants[family] != "" && wants[family] != "nowhere" && len(left[family]) == 0
 			})
 		}
-		// what the uplinks carry is out by then, and what stays refused for longer is a fault
+		// the window is over, so this second is for the captures alone, and nothing sent in it counts
 		for deadline := time.Now().Add(time.Second); !arrived() && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
