@@ -1,0 +1,63 @@
+{
+  "package": "internal/client",
+  "tests": ["TestUpWithTheReconcilerDisabledNamesTheStopAlone", "TestStatusAndResponderReadBesideAVerbThatWaits"],
+  "root": false,
+  "arms": {
+    "up-plain": {
+      "commit": "HEAD~2",
+      "tree": "6bc8281a851f7803df2be2d14b83b73322f129ec",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestUpWithTheReconcilerDisabledNamesTheStopAlone \\(": 1
+      }
+    },
+    "up-race": {
+      "commit": "HEAD~2",
+      "tree": "6bc8281a851f7803df2be2d14b83b73322f129ec",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestUpWithTheReconcilerDisabledNamesTheStopAlone \\(": 1
+      }
+    },
+    "status-plain": {
+      "commit": "HEAD^",
+      "tree": "f615fb8a064d00e9103ba3d65425f651bee4ed2c",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestUpWithTheReconcilerDisabledNamesTheStopAlone \\(": 1,
+        "^--- PASS: TestStatusAndResponderReadBesideAVerbThatWaits \\(": 1,
+        "^    --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down \\(": 1,
+        "^    --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down/status \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down/responder \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable/status \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable/responder \\(": 1
+      }
+    },
+    "status-race": {
+      "commit": "HEAD^",
+      "tree": "f615fb8a064d00e9103ba3d65425f651bee4ed2c",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestUpWithTheReconcilerDisabledNamesTheStopAlone \\(": 1,
+        "^--- PASS: TestStatusAndResponderReadBesideAVerbThatWaits \\(": 1,
+        "^    --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down \\(": 1,
+        "^    --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down/status \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/down/responder \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable/status \\(": 1,
+        "^        --- PASS: TestStatusAndResponderReadBesideAVerbThatWaits/enable/responder \\(": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "up-plain-8", "arm": "up-plain", "processes": 200, "at_once": 8 },
+    { "name": "up-plain-32", "arm": "up-plain", "processes": 200, "at_once": 32 },
+    { "name": "up-race-8", "arm": "up-race", "processes": 200, "at_once": 8 },
+    { "name": "up-race-32", "arm": "up-race", "processes": 200, "at_once": 32 },
+    { "name": "status-plain-8", "arm": "status-plain", "processes": 200, "at_once": 8 },
+    { "name": "status-plain-32", "arm": "status-plain", "processes": 200, "at_once": 32 },
+    { "name": "status-race-8", "arm": "status-race", "processes": 200, "at_once": 8 },
+    { "name": "status-race-32", "arm": "status-race", "processes": 200, "at_once": 32 }
+  ]
+}
