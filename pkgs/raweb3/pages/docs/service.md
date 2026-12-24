@@ -173,11 +173,13 @@ marked before it gives the lock back. Shutdown can interrupt a pass wait but
 still has to take the lock. It can wait behind a `down` requested even after the
 signal.
 
-On a normal stop request, the daemon waits until it has recorded the final event
-and status of a [pending reload](reloading.md#a-pending-reload), including one
-in `restoring`. It then emits `daemon.stopping` and closes the event stream.
-This order is not guaranteed if the mesh client closes independently, as it can
-after an antispoof readback failure, or if the daemon is forced to exit.
+As it stops, the daemon waits until it has recorded the final event and status
+of a [pending reload](reloading.md#a-pending-reload), including one in
+`restoring`. It then emits `daemon.stopping` and closes the event stream. If the
+mesh client closes independently, as it can after an antispoof readback failure,
+the reconciler, the exit and the antispoof filter do not wait for that, but the
+daemon exits only after it. None of this is guaranteed if the daemon is forced
+to exit.
 
 A confirmed reload that resumes during shutdown can still apply the file or
 fail. It leaves the dialers to shutdown. If a pending reload ends without an
@@ -214,6 +216,7 @@ None of these times bounds the whole shutdown. These waits can outlast the 30
 seconds:
 
 - The reconciler's pass under way and its last withdrawal, which nothing bounds.
+- The recorded end of a pending reload, which can wait for that pass.
 - On Linux the pass under way and the last withdrawal of the exit and of the
   antispoof filter, which wait up to 10 seconds for each answer of nftables.
 - On macOS those of the antispoof filter, where each run of pfctl can take 10

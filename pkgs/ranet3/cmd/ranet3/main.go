@@ -584,9 +584,11 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	// the signal context still stops both, just in that order.
 	meshCtx, stopMesh := context.WithCancel(context.Background())
 	defer stopMesh()
+	announced := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		announceStop(d.node.BeginStop, d.bus)
+		close(announced)
 		withdrawals.Wait()
 		stopMesh()
 	}()
@@ -636,6 +638,8 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 		exits.Wait()
 	}, func() { stopBorder(context.Cause(ctx)) })
+	// a mesh that closed itself can leave a reload to record its end, which no withdrawal above waits for
+	<-announced
 	if failed.Load() {
 		return 1
 	}
