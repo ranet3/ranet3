@@ -276,6 +276,9 @@ type Session struct {
 	announced bool
 	// dialed is whether this end dialed the session, whatever end of its IKE SA a rekey made it since, written before the session is handed out
 	dialed bool
+	// doubt is nil while none is open, and doubtEnded is when an answer last ended one, and only Run's goroutine touches the two
+	doubt      *doubt
+	doubtEnded time.Time
 	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
 	nat    NAT
 	natGen uint64
