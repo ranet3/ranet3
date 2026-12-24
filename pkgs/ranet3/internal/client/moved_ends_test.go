@@ -28,6 +28,9 @@ const (
 	movedEndsMeet = peerAsks + unanswered + 2*time.Second + defaultReconnectDelay
 	// bothGiveUp adds the check of the end that answered, which starts once the other end's session is gone, and the wait for its dial
 	bothGiveUp = movedEndsMeet + peerAsks + unanswered + defaultReconnectDelay
+	// followedEndsMeet is the check of the address kept, which the other end's first request starts as that end moves
+	// and from the last answer on the 10 seconds of silence before the other end asks, its check and the wait for its dial
+	followedEndsMeet = unanswered + 2*time.Second + 10*time.Second + unanswered + defaultReconnectDelay
 	// longAfter is long enough for a session that would end again to do so
 	longAfter = 10 * time.Minute
 )
@@ -117,15 +120,32 @@ func (m *roamingMesh) address() *transport.MemoryConn {
 	return conn
 }
 
-// move gives node a new address and has its watch see that
-func (m *roamingMesh) move(node *roamingNode) {
-	to := m.address()
+// move gives each of nodes a new address, all in one step, and then has their watches see that
+// a node told ahead of the other's step can still reach it at its old address, as where one move follows the other
+func (m *roamingMesh) move(nodes ...*roamingNode) {
+	to := make([]*transport.MemoryConn, len(nodes))
+	for i := range nodes {
+		to[i] = m.address()
+	}
 	m.mu.Lock()
-	delete(m.hosts, node.at)
-	node.at = to
-	m.hosts[to] = node
+	for i, node := range nodes {
+		delete(m.hosts, node.at)
+		node.at = to[i]
+		m.hosts[to[i]] = node
+	}
 	m.mu.Unlock()
-	node.changes <- defaultMove()
+	for _, node := range nodes {
+		node.changes <- defaultMove()
+	}
+}
+
+// followed waits until node sends its session to the address the other end is at
+func (m *roamingMesh) followed(node, other *roamingNode) {
+	m.t.Helper()
+	at := other.at.LocalAddr().String()
+	waitFor(m.t, time.Second, node.name+" following its peer to "+at, func() bool {
+		return slices.ContainsFunc(recorded(node.events, "ike.endpoint.moved"), func(moved control.Event) bool { return moved.Attrs["endpoint"] == at })
+	})
 }
 
 // name has node dial the other end at the address of at
@@ -162,7 +182,7 @@ func (m *roamingMesh) count(kind string) int {
 // each case runs in a process of its own, since netstack pools its batches for the whole process and a batch's channel belongs to the bubble that made it
 func TestEndsThatMovedMeetInOneSession(t *testing.T) {
 	bravoMoves := func(m *roamingMesh) { m.move(m.bravo) }
-	bothMove := func(m *roamingMesh) { m.move(m.alpha); m.move(m.bravo) }
+	bothMove := func(m *roamingMesh) { m.move(m.alpha, m.bravo) }
 	for _, test := range []struct {
 		name                       string
 		move                       func(m *roamingMesh)
@@ -177,6 +197,12 @@ func TestEndsThatMovedMeetInOneSession(t *testing.T) {
 		{"both move at once, and the end that dialed alone reaches the other", bothMove, true, false, movedEndsMeet},
 		{"both move at once, and the end that answered alone reaches the other", bothMove, false, true, movedEndsMeet},
 		{"both move at once, and neither reaches the other", bothMove, false, false, bothGiveUp},
+		// alpha answers bravo until its own check fails, and bravo asks for the last time after that
+		{"the end that answered moves once it followed the other, and it alone reaches the other", func(m *roamingMesh) {
+			m.move(m.alpha)
+			m.followed(m.bravo, m.alpha)
+			m.move(m.bravo)
+		}, false, true, followedEndsMeet},
 		{"the end that dialed moves as it asks at the other's old address", func(m *roamingMesh) {
 			m.move(m.bravo)
 			time.Sleep(unanswered / 2)
