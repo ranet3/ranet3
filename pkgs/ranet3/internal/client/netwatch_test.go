@@ -212,7 +212,7 @@ func TestFollowNetworkRecordsAFailingRead(t *testing.T) {
 }
 
 // a change holding links alone, a container's bridge coming up, wakes the route reconciler and probes no session, wakes no dialer and closes no socket
-// a point-to-point far end moving alone is named among the links that changed
+// a point-to-point far end moving alone is named among the links that changed, and so is a link that becomes a broadcast link
 // a change of the path that follows it wakes the reconciler again and probes every session
 func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	c := writable(t)
@@ -299,11 +299,21 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 		t.Errorf("a far end alone was recorded as %v, want no session probed and ipv4_links_changed=ppp0", event.Attrs)
 	}
 
+	// a link becomes a broadcast link, all else kept
+	broadcast := bridged
+	broadcast.Links = slices.Clone(bridged.Links)
+	broadcast.Links[1].Broadcast = true
+	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: broadcast}}
+	woke("the broadcast flag alone")
+	if event := recordedChanges(3)[2]; event.Attrs["probed"] != "0" || event.Attrs["ipv4_links_changed"] != "docker0" {
+		t.Errorf("the broadcast flag alone was recorded as %v, want no session probed and ipv4_links_changed=docker0", event.Attrs)
+	}
+
 	moved := bridged
 	moved.Default = kernel.DefaultRoute{Interface: "docker0"}
 	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: moved}}
 	woke("a default moving")
-	if event := recordedChanges(3)[2]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
+	if event := recordedChanges(4)[3]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
 		t.Errorf("a default moving was recorded as %v, want one session probed and one dialer woken", event.Attrs)
 	}
 }

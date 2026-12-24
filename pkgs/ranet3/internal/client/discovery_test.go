@@ -178,6 +178,16 @@ func TestDiscoveryLinksAndReload(t *testing.T) {
 	if d.links["link-a"] == second || d.links["link-a"].index != 7 {
 		t.Fatal("a link made anew did not start a burst under its new index")
 	}
+	network.state.IPv4.Links[0].Broadcast = false
+	d.sync(discoveryNow.Add(2600 * time.Millisecond))
+	if len(d.links) != 0 {
+		t.Fatal("a link that ceased to take broadcasts kept its schedule")
+	}
+	network.state.IPv4.Links[0].Broadcast = true
+	d.sync(discoveryNow.Add(2700 * time.Millisecond))
+	if d.links["link-a"] == nil {
+		t.Fatal("a link that takes broadcasts again is no discovery link")
+	}
 	network.state.IPv4.Links[0].Prefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.9/31"), netip.MustParsePrefix("192.0.2.10/32")}
 	if d.selectLinks(network.state.IPv4.Links)["link-a"] != nil {
 		t.Fatal("host and point-to-point prefixes admitted discovery")

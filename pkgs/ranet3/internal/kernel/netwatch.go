@@ -43,7 +43,7 @@ type Link struct {
 	Peers     []netip.Prefix
 }
 
-// Equal reports whether other is the same link with the same addresses, one of another index under the name being another
+// Equal reports whether other is the same link with the same Broadcast, Prefixes and Peers, one of another index under the name being another
 func (l Link) Equal(other Link) bool {
 	return l.Name == other.Name && l.Index == other.Index && l.Broadcast == other.Broadcast && slices.Equal(l.Prefixes, other.Prefixes) && slices.Equal(l.Peers, other.Peers)
 }

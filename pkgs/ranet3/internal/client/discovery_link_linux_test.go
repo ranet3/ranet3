@@ -25,6 +25,8 @@ const (
 	discoveryDummy = "lan0"
 	// linkSignalBudget outlasts a settle window and its read on a loaded machine
 	linkSignalBudget = 5 * time.Second
+	// linkMoveTries bounds how often a test moves the link until the watch reads no state between
+	linkMoveTries = 10
 )
 
 // watchedDiscovery is a discovery that reads its links from the watch of the namespace t runs in, on one broadcast link made there
@@ -83,6 +85,16 @@ func (w *watchedDiscovery) index(t *testing.T) int {
 	return iface.Index
 }
 
+// watchedIndex is the index of the link in state, 0 where state has no such link
+func watchedIndex(state kernel.NetworkState) int {
+	for _, link := range state.IPv4.Links {
+		if link.Name == discoveryDummy {
+			return link.Index
+		}
+	}
+	return 0
+}
+
 // follow has discovery take each change the watch signals, as followNetwork wakes it, until it holds the link under index
 func (w *watchedDiscovery) follow(t *testing.T, index int) {
 	t.Helper()
@@ -104,21 +116,30 @@ func (w *watchedDiscovery) follow(t *testing.T, index int) {
 }
 
 // a link deleted and made again under its name and address is another link to the kernel, which delivers its datagrams under the new index
+// the index alone tells the two apart where the watch reads both in one change
+// on a machine that stalls it can read the host without the link first, a try that says nothing of the index and is made again
 func TestDiscoveryFollowsLinkMadeAnew(t *testing.T) {
 	w := newWatchedDiscovery(t)
-	before := w.index(t)
-	if err := netnstest.DelLink(discoveryDummy); err != nil {
-		t.Fatal(err)
+	for range linkMoveTries {
+		before := w.index(t)
+		if err := netnstest.DelLink(discoveryDummy); err != nil {
+			t.Fatal(err)
+		}
+		w.make(t)
+		after := w.index(t)
+		if after == before {
+			t.Fatalf("the link kept index %d", before)
+		}
+		w.follow(t, after)
+		if _, last := w.watch.State(); watchedIndex(last.Before) == before && watchedIndex(last.After) == after {
+			return
+		}
 	}
-	w.make(t)
-	after := w.index(t)
-	if after == before {
-		t.Fatalf("the link kept index %d", before)
-	}
-	w.follow(t, after)
+	t.Fatalf("the watch read a state between the two links in each of %d tries", linkMoveTries)
 }
 
-// a link that is down for a moment stays a discovery link or comes back, whatever wakes discovery meanwhile
+// a link that is down for a moment stays a discovery link while the watch still has it, whatever wakes discovery, since no signal would bring it back
+// on a machine that stalls the watch can read the link down before discovery looks, a try that says nothing and is made again
 func TestDiscoveryKeepsLinkThatFlaps(t *testing.T) {
 	w := newWatchedDiscovery(t)
 	index := w.index(t)
@@ -130,8 +151,23 @@ func TestDiscoveryKeepsLinkThatFlaps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	flags(0)
-	w.sync(time.Now())
-	flags(unix.IFF_UP)
-	w.follow(t, index)
+	watched := func() bool {
+		state, _ := w.watch.State()
+		return watchedIndex(state) == index
+	}
+	for range linkMoveTries {
+		flags(0)
+		w.sync(time.Now())
+		kept := watched()
+		flags(unix.IFF_UP)
+		if kept {
+			if link := w.links[discoveryDummy]; link == nil || link.index != index {
+				t.Fatalf("discovery let go of %s, which the watch still has under index %d", discoveryDummy, index)
+			}
+			return
+		}
+		waitFor(t, linkSignalBudget, "the watch reading the link up again", watched)
+		w.sync(time.Now())
+	}
+	t.Fatalf("the watch read the link down in each of %d tries", linkMoveTries)
 }
