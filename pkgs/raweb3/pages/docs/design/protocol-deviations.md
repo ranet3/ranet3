@@ -455,20 +455,27 @@ after the move. The peer sends a request from its new address at once if its
 [network watch](../platforms.md#moving-hosts) sees the change, and within 20
 seconds otherwise. The check then fails after 64 seconds, as
 [the IKE limits](limits.md#ike) give for a peer that is still heard, and the
-reconnect delay is 10 seconds. If the peer rekeys the IKE SA, the check on the
-replaced IKE SA ends and another goes out on the new one. From 62 seconds after
-the first request of the doubt started, no further check starts and the session
-ends, so a peer that keeps rekeying holds the session for at most 126 seconds
-from that request.
+reconnect delay is 10 seconds. If this node's own network changed during the
+session as well, that change has woken its dialer, which dials as soon as the
+session ends. This is 62 to 84 seconds after the peer's move, since the check
+fails after 62 seconds if this node no longer hears the peer. If the peer rekeys
+the IKE SA, the check on the replaced IKE SA ends and another goes out on the
+new one. From 62 seconds after the first request of the doubt started, no
+further check starts and the session ends, so a peer that keeps rekeying holds
+the session for at most 126 seconds from that request.
 
 The dial finds the peer if the [endpoint](../trust.md#endpoint) in the trust
 document gives its new address, as a hostname can, and the new session replaces
 the one the peer still holds. If the document gives the old address, the dial
 fails. A peer that can dial this node then does, 20 to 30 seconds after this
 node's last answer, or up to 82 seconds after it if the old session was
-[`preferred`](../control-socket.md#requests-and-answers). If neither end can
-dial the other, nothing passes either way once the session has ended, including
-what the peer could still send over it.
+[`preferred`](../control-socket.md#requests-and-answers). Both ends can move,
+the peer once it has followed this node, and leave only the peer able to dial
+the other. Where neither a rekey nor a Delete nor the last doubt delays this
+node's check, the 2 waits then add up to as much as 146 seconds from the peer's
+first request at its new address, 64 for this node's check and 82 for the
+peer's. If neither end can dial the other, nothing passes either way once the
+session has ended, including what the peer could still send over it.
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 has an endpoint conclude that the other has failed when "repeated attempts to
 contact it have gone unanswered for a timeout period", and a session that
