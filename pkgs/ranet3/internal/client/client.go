@@ -190,8 +190,9 @@ type Client struct {
 	// included, with no request, stop or start since. carries is the state of the
 	// exit before requested where the tun still steers to that, and else empty
 	// (exit_refusal.go). noted is the last change the tun was noted as
-	// following, and refollows says that the tun has to follow it anew (owe).
-	// reloadMu guards all 4.
+	// following, and refollows says that the tun has yet to follow it since a
+	// start, a stop or a refused change (newClientWith, owe). reloadMu guards
+	// all 4.
 	settled   bool
 	carries   string
 	noted     uint64
@@ -577,7 +578,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
 	if requested.table != nil {
-		c.steeringPending = true
+		c.steeringPending, c.refollows = true, true
 		mesh.SetSteering(mesh.Steering().WithRefusal())
 	}
 	c.sessions.steering = mesh.Steering()

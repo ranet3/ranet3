@@ -52,6 +52,15 @@ func publishExitOf(selected, fallback string, names ...string) *exitchoice.File 
 // leaves the tun 1336 and 1320.
 func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	t.Helper()
+	p := publishStarted(t, exit)
+	p.settle(1, nil)
+	p.publish()
+	return p
+}
+
+// publishStarted is publishOf ahead of the first pass.
+func publishStarted(t *testing.T, exit *exitchoice.File) *publishCase {
+	t.Helper()
 	c, path, leaf, _ := exitLeafReload(t, func(old *config.Config) {
 		exitLeafStart(old)
 		old.Cap.Table.Addresses = []schema.Prefix{schema.MustPrefix("192.0.2.2/24"), schema.MustPrefix("3fff::2/20")}
@@ -80,8 +89,6 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 	// A start refuses a default until a report settles it.
 	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
 	device.Mesh.SetSteering(selected.steering.WithRefusal())
-	p.settle(1, nil)
-	p.publish()
 	return p
 }
 
@@ -520,48 +527,76 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 }
 
 // A node that asks for no exit has the tun refuse a default, and so does a stop. After a start, the tun waits for that request again although it
-// refuses as before, and a growth the device refused does not hide what the passes fail at.
+// refuses as before, and an owed growth does not hide what the passes fail at.
 func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.T) {
 	const line, failed = "the tun waits for the reconciler to apply the exit asked for", "the write failed"
-	p := publishOf(t, publishExitOf("near", "none", "near", "far"))
-	p.dev.set = func(int) error { return errors.New("the device refused the mtu") }
-	p.reload(t, func(next *config.Config) {
-		file := *next.Cap.Exit
-		file.Default = nil
-		next.Cap.Exit = &file
-	})
-	p.settle(p.stamp(), aheadOff)
-	p.publish()
-	ends := publishWant{sids: publishRefuses, mtu: 1336, waiting: 1400, owed: true}
-	p.want(t, "with the growth refused", ends)
-	written := capturedLog(t)
-	says := func(when string, lines int, waiting bool) {
-		t.Helper()
-		if got := written.lines(line); len(got) != lines || lines != 0 && !strings.Contains(got[0], failed) {
-			t.Errorf("%s the log tells of the wait in %q, want %d lines with %q", when, got, lines, failed)
-		}
-		if waits := p.c.exitWaits.Load(); (waits != nil) != waiting || p.c.owesGrowth() == waiting {
-			t.Errorf("%s the tun waits for %+v and lacks its larger mtu alone %t, want a wait %t", when, waits, p.c.owesGrowth(), waiting)
-		}
-	}
-	fail := func() {
+	refuse := func(int) error { return errors.New("the device refused the mtu") }
+	fail := func(p *publishCase) {
 		p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RouteError = failed })
 		p.publish()
 	}
-	fail()
-	says("behind a failed pass", 0, false)
-	for _, on := range []bool{false, true} {
-		if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, on); err != nil {
-			t.Fatal(err)
-		}
+	unasked := func(file *exitchoice.File) *exitchoice.File {
+		file.Default = nil
+		return file
 	}
-	fail()
-	fail()
-	says("behind the failed passes of a start", 1, true)
-	p.settle(p.stamp(), aheadOff)
-	p.publish()
-	says("with the request in again", 1, false)
-	p.want(t, "with the request in again", ends)
+	lacksGrowth := func(p *publishCase) bool {
+		p.c.reloadMu.Lock()
+		defer p.c.reloadMu.Unlock()
+		return p.c.owesGrowth()
+	}
+	for name, tc := range map[string]struct {
+		begins func(*testing.T) *publishCase
+		ends   publishWant
+	}{
+		"of the reconciler": {func(t *testing.T) *publishCase {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			p.dev.set = refuse
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = unasked(publishExitOf("near", "none", "near", "far")) })
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			fail(p)
+			if waits := p.c.exitWaits.Load(); waits != nil || !lacksGrowth(p) {
+				t.Errorf("behind a failed pass the tun waits for %+v, want its larger mtu alone", waits)
+			}
+			for _, on := range []bool{false, true} {
+				if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, on); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return p
+		}, publishWant{sids: publishRefuses, mtu: 1336, waiting: 1400, owed: true}},
+		"of the daemon": {func(t *testing.T) *publishCase {
+			p := publishStarted(t, unasked(publishExitOf("near", "none", "near", "far")))
+			p.dev.set = refuse
+			p.reload(t, publishLarger)
+			return p
+		}, publishWant{sids: publishRefuses, mtu: 1400, waiting: 1500, owed: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			written := capturedLog(t)
+			p := tc.begins(t)
+			says := func(when string, lines int, waiting bool) {
+				t.Helper()
+				if got := written.lines(line); len(got) != lines || lines != 0 && !strings.Contains(got[0], failed) {
+					t.Errorf("%s the log tells of the wait in %q, want %d lines with %q", when, got, lines, failed)
+				}
+				if waits, alone := p.c.exitWaits.Load(), lacksGrowth(p); (waits != nil) != waiting || alone == waiting {
+					t.Errorf("%s the tun waits for %+v and lacks its larger mtu alone %t, want a wait %t", when, waits, alone, waiting)
+				}
+				if owed := p.c.DebugExit().Owed; owed != waiting {
+					t.Errorf("%s the debug view has the tun owe the exit asked for %t, want %t", when, owed, waiting)
+				}
+			}
+			p.want(t, "behind the start", tc.ends)
+			fail(p)
+			fail(p)
+			says("behind the failed passes", 1, true)
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			says("with the request in", 1, false)
+			p.want(t, "with the request in", tc.ends)
+		})
+	}
 }
 
 // A growth the device refuses stays owed on a node that dropped its exit too. No later reload asks the device for it ahead of its own change, and
@@ -773,7 +808,7 @@ func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
 		"a start of the daemon": {nil, func(_ *testing.T, p *publishCase) {
 			p.c.reloadMu.Lock()
 			defer p.c.reloadMu.Unlock()
-			p.c.steeringPending = true
+			p.c.steeringPending, p.c.refollows = true, true
 			p.c.Mesh.SetSteering(p.c.requested.steering.WithRefusal())
 			p.c.noteExit()
 		}, 0},
