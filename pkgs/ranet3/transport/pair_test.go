@@ -697,6 +697,86 @@ func TestNetworkChangeClosesEveryPairSocket(t *testing.T) {
 	}
 }
 
+// a send that waits for the count of network changes to move finds no socket from before the change
+// the hub records each close while it drops the sockets, so at the first record the other pair still holds its socket
+func TestNetworkChangeIsCountedOncePairSocketsAreGone(t *testing.T) {
+	closing := func() {}
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare(), Events: func(kind string, _ ...slog.Attr) {
+		if kind == "transport.pair.closed" {
+			closing()
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a change that hangs keeps the table's lock, which the hub's close would wait for as well
+	hung := false
+	t.Cleanup(func() {
+		if !hung {
+			_ = hub.Close()
+		}
+	})
+	fake := fakePairs(hub)
+	var peers []*net.UDPConn
+	var muxes []*Mux
+	var pairs []*pair
+	for range 2 {
+		peer := listenPeer(t, "udp4", "127.0.0.1")
+		at := peer.LocalAddr().(*net.UDPAddr)
+		mux, err := hub.NewMux(at.IP, at.Port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peers, muxes, pairs = append(peers, peer), append(muxes, mux), append(pairs, openNow(mux))
+	}
+	before := hub.Network()
+	question := []byte("under the new count")
+	ask := func() {
+		if hub.Network() == before {
+			return
+		}
+		for _, mux := range muxes {
+			if err := mux.SendIKE(question); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	// the hub calls it under the table's lock, which no send here takes, since each mux holds its pair, carries too little to open a socket and meets none that refuses it
+	held := 0
+	closing = func() {
+		for _, p := range pairs {
+			if p.socket.Load() != nil {
+				held++
+			}
+		}
+		ask()
+	}
+	changed := make(chan struct{})
+	go func() { hub.NetworkChanged(); close(changed) }()
+	select {
+	case <-changed:
+	case <-time.After(arrivalBudget):
+		hung = true
+		t.Fatalf("the network change with a send at each close did not end within %s", arrivalBudget)
+	}
+	ask()
+	if got := hub.Network(); got != before+1 {
+		t.Fatalf("one change moved the count from %d to %d", before, got)
+	}
+	sockets := fake.connected()
+	if len(sockets) != len(pairs) || held != 1 {
+		t.Fatalf("%d pairs connected %d sockets, and %d were held as another closed, want one held, so this proves nothing", len(pairs), len(sockets), held)
+	}
+	for i, socket := range sockets {
+		if sent := socket.sent.Load(); sent != 0 {
+			t.Errorf("%d sends that read the new count left by the socket pair %d had before the change", sent, i+1)
+		}
+		if from := readFrom(t, peers[i], withMarker(question)); from.Port() != hub.port {
+			t.Errorf("peer %d heard from port %d, want the listener's %d", i+1, from.Port(), hub.port)
+		}
+	}
+}
+
 // a socket that carried nothing for a whole sweep closes, and the pair opens one again once busy
 func TestIdlePairClosesItsSocket(t *testing.T) {
 	hub, _, mux := pairHub(t, "udp4", "127.0.0.1")
