@@ -231,9 +231,11 @@ new `overlay` even where a later step failed, until the reconciler takes the old
 table back. A pass already putting it back can still succeed, which gives the
 old `overlay`. If it fails, or the reconciler stops before judging the old
 table, the new `overlay` stands. Where the node left the reload's own table, the
-`overlay` of the last applied reload stands, even if the reconciler had yet to
-take that reload's table. Nothing pending survives a restart. The next start
-reads the file as it is then.
+`overlay` of the file the node serves stands, even if the reconciler had yet to
+take that file's table. Where a reload refused since that file was applied left
+[its confirmed table](#an-overlay-that-moves-under-captable) with the
+reconciler, that table's `overlay` stands instead. Nothing pending survives a
+restart. The next start reads the file as it is then.
 
 When a reload that outlasted either wait ends, the daemon logs
 `reload of <path> that outlasted its wait for the reconciler is applied` at
@@ -596,8 +598,11 @@ count 10 seconds from their own request, as
 that is refused for lack of time and has to be asked again. A reload brings that
 about where it holds the node for longer, which the waits alone allow for about
 15 seconds, or 25 where the device refuses the tun MTU. On a node that is up,
-`up` answers that it is whenever it gets the node. While a reload is pending,
-the next reload and an `up` from down are refused at once.
+`up` answers that it is whenever it gets the node. A reload, an `up` from down
+or a start of a disabled reconciler that gets the node while an earlier reload
+is still `pending` or `restoring` is refused. One sent while the daemon finishes
+a confirmed reload, whose row can still read `pending`, waits for the node and
+can then start.
 
 ## `cap.babel`
 
@@ -948,8 +953,9 @@ does ahead of its table. The daemon does not ask for the previous table, the
 reconciler keeps the reload's, the filter stays as the reload left it, and the
 error says the old policy could not be restored. A node the way back stopped
 starts again from the file on disk. A start sets the tun MTU as it opens the
-device. Where the device refuses it there too, the start fails, and the service
-manager keeps trying until the file or the host changes.
+device. Where the device refuses it there too, the start fails, and
+[the service manager](service.md#restarts-and-the-network) decides whether to
+try again.
 
 A reload refused inside its waits whose way back failed stays in `ranet3 status`
 as a `Reload` row reading `refused`, with the refusal in its note. The node then
