@@ -384,8 +384,9 @@ type BorderFilter struct {
 	// reported is the routes the reconciler's last report says the kernel may
 	// hold
 	reported []meshkernel.Route
-	// promised is the route the reconciler may install for each entry the
-	// source handed since that report, which the next report accounts for
+	// promised is each route, once, that the reconciler may install for an
+	// entry the source handed since that report, which the next report accounts
+	// for
 	promised []meshkernel.Route
 	// derived is the last pass's none sets as derived from the configuration
 	derived []egress.Range
@@ -593,8 +594,17 @@ func (r *routeSource) Snapshot() []sadr.Route[*netstack.Peer] {
 	// read beside the none sets, so a pass under overlays stored later finds what is promised here
 	overlays := f.overlays()
 	handed, _ := f.unentered(snapshot, overlays)
+	promised := make(map[meshkernel.Route]bool, len(f.promised))
+	for _, route := range f.promised {
+		promised[route] = true
+	}
 	for _, overlay := range overlays {
-		f.promised = append(f.promised, meshkernel.Promised(handed, overlay)...)
+		for _, route := range meshkernel.Promised(handed, overlay) {
+			if !promised[route] {
+				promised[route] = true
+				f.promised = append(f.promised, route)
+			}
+		}
 	}
 	return handed
 }

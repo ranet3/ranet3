@@ -546,6 +546,65 @@ func TestPromiseOfASnapshotStandsUntilTheReconcilerReports(t *testing.T) {
 	}
 }
 
+// The source promises the route to a LAN once, however many snapshots hand it
+// before the reconciler reports and however many overlays the filter holds, and
+// that one promise keeps the LAN's addresses out of the none sets until then. A
+// snapshot after the report that still hands the LAN promises its route again
+func TestSnapshotsPromiseEachRouteOnceUntilTheReconcilerReports(t *testing.T) {
+	const snapshots = 100
+	table := netstack.NewRouteTable()
+	be := &fakeBorder{}
+	rt := borderRuntime(nil)
+	rt.Sets = orderAcross(orderClasses, table)
+	f := newBorderFilter(&egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}}, rt, be)
+	orderPass(t, f, "start")
+	t.Cleanup(func() { _ = f.Close() })
+	src := f.Routes(table)
+	sink := src.(meshkernel.InstalledSink)
+	lans := []netip.Prefix{netip.MustParsePrefix("198.51.100.32/27"), netip.MustParsePrefix("2001:db8:76:5::/64")}
+	for _, lan := range lans {
+		orderLearn(table, lan)
+	}
+	orderPass(t, f, "routes")
+	for reports := range 2 {
+		if reports > 0 {
+			sink.Installed(nil)
+		}
+		for range snapshots {
+			handed := src.Snapshot()
+			for _, lan := range lans {
+				if !hands(handed, lan, false) {
+					t.Fatalf("setup: after the pass that wrote the sets without %s the source holds it back", lan)
+				}
+			}
+		}
+		f.noneMu.Lock()
+		promised := slices.Clone(f.promised)
+		f.noneMu.Unlock()
+		for _, lan := range lans {
+			if !slices.ContainsFunc(promised, func(route meshkernel.Route) bool { return route.Destination == lan }) || len(promised) != len(lans) {
+				t.Fatalf("after %d reports and %d snapshots since, the source promises %d routes, want one to each of %v", reports, snapshots, len(promised), lans)
+			}
+		}
+	}
+	for _, lan := range lans {
+		table.Remove(netip.Prefix{}, lan)
+	}
+	orderPass(t, f, "routes")
+	for _, lan := range lans {
+		if host := lan.Addr().Next(); noneHolds(be, host) {
+			t.Fatalf("with the route to %s promised and not reported the none set holds %s", lan, host)
+		}
+	}
+	sink.Installed(nil)
+	orderPass(t, f, "kernel")
+	for _, lan := range lans {
+		if host := lan.Addr().Next(); !noneHolds(be, host) {
+			t.Fatalf("after a report naming no route to %s the none set leaves %s out", lan, host)
+		}
+	}
+}
+
 // A pass writes each family's none ranges into that family's set, and takes
 // out the addresses of a route the kernel holds and of a route the source
 // promised though the held route's addresses sort after the promised one's
