@@ -2906,6 +2906,14 @@ func TestDaemonExitsBehindTheEndOfThePendingReloadThatStoppedIt(t *testing.T) {
 	})
 }
 
+// waitsIn reports whether a goroutine waits for a channel in the function fn itself, not in what fn calls
+func waitsIn(fn any) bool {
+	return slices.ContainsFunc(goroutines(), func(g string) bool {
+		status, frames, _ := strings.Cut(g, "\n")
+		return strings.Contains(status, " [chan receive") && strings.HasPrefix(frames, stackName(fn)+"(")
+	})
+}
+
 // waitClosed waits for reached to close, failing t after daemonSettle
 func waitClosed(t *testing.T, what string, reached <-chan struct{}) {
 	t.Helper()
