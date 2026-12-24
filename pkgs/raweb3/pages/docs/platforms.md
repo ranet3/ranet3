@@ -312,12 +312,22 @@ address it sends from.
 
 ## Moving hosts
 
-A node keeps its sessions when its own addresses change, as a laptop's do when
-it moves from Wi-Fi to a dock or a DHCP lease renews, and when its peer's do. A
-followed request or answer is one whose source address and port the session
-accepts as the peer endpoint under the rules in
-[endpoint updates](design/protocol-deviations.md#endpoint-updates). In either
-role, the node selects the source of each reply as described in
+A session goes on when the addresses of the end that dialed it change, as a
+laptop's do when it moves from Wi-Fi to a dock or a DHCP lease brings another
+address, since the RANet3 peer it dialed follows it. When the addresses of the
+end that was dialed change, the dialing end follows only while its own `NAT` is
+`none`. While that is `behind` or `unknown`, what the dialing end sends still
+goes to the old address. That traffic is lost until the session ends, which can
+take an hour or more, as
+[endpoint updates](design/protocol-deviations.md#endpoint-updates) gives. To end
+the loss sooner, run
+[`ranet3 redial <peer>`](control-socket.md#acting-on-a-running-node) on the
+dialing end. That helps where the [endpoint](trust.md#endpoint) in the trust
+document gives the peer's new address.
+
+A followed request or answer is one whose source address and port the session
+accepts as the peer endpoint under those rules. In either role, the node selects
+the source of each reply as described in
 [answer addresses](design/protocol-deviations.md#answer-addresses). Beyond
 answering requests, a session this node dialed leaves the source address to the
 kernel. Its sends leave from whatever address the host holds at the time. A
@@ -372,10 +382,12 @@ from the reading last acted on, every session is asked to prove its path at
 once, as `ranet3 debug probe` asks it, and resets its NAT status to `unknown`.
 If this node asks its peer which source address and port it sees, an
 [accepted observation](design/protocol-deviations.md#the-address-a-peer-sees)
-can tell this node whether it is behind a NAT. Every dialer that is waiting out
-its reconnect delay, or the wait after a dial the host had no route for, dials
-again. A change of links alone probes no session and wakes no dialer. On Linux
-it wakes the reconciler when `cap.exit` or
+can tell this node whether it is behind a NAT. The change alone asks no
+question. Run `ranet3 debug nat` to ask. Until an observation sets `NAT` to
+`none`, a session this node dialed does not follow its peer. Every dialer that
+is waiting out its reconnect delay, or the wait after a dial the host had no
+route for, dials again. A change of links alone probes no session and wakes no
+dialer. On Linux it wakes the reconciler when `cap.exit` or
 [`cap.table.sourced`](routing.md#sourced-routing-on-linux) is active. Either
 change is recorded as a `network.changed` event naming what moved. A dialer that
 finds its session healthy stands down as it does after any wake, and so does one

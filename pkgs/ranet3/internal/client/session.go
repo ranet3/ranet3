@@ -251,8 +251,8 @@ type sessionSet struct {
 	// still in flight completes after closeAll has swept, and without this it
 	// would install a session nobody is left to tell the peer about.
 	shut bool
-	// hurried has closeAll end each session as close does, for a stop that already waited for a verb and for a down that
-	// got the node once the stop had begun
+	// hurried has closeAll end each session as close does, for a stop that already waited for a verb, for a down that got the
+	// node once the stop had begun and for a confirmed reload that conclude resumes in a stop
 	hurried bool
 	// hurrying closes with hurried, which ends a leave under way at its grace, for a down the stop finds closing its sessions
 	hurrying chan struct{}

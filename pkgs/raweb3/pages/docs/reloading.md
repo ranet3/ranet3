@@ -272,9 +272,9 @@ the daemon still lists the reconciler as disabled. Once the start commits,
 On a down node, `up` checks the down flag and restores it if missing. Only then
 does the daemon provisionally clear the down state. Earlier refusals leave the
 node down without asking the reconciler to stop. If admission fails, the daemon
-begins to stop before it has removed the flag, or it cannot remove the flag,
-`up` fails. The daemon marks the node down again with the original timestamp and
-asks the reconciler, if configured, to stop. This holds even if the start itself
+begins to stop during the start, or it cannot remove the flag, `up` fails. The
+daemon marks the node down again with the original timestamp and asks the
+reconciler, if configured, to stop. This holds even if the start itself
 succeeded. See
 [Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh).
 
@@ -510,10 +510,12 @@ places below it show it where the filter holds a second overlay:
   gives
 
 The note, `toward` and the line of `ranet3 debug rules` show the requested
-overlays, even while the host check is pending. `ready` says whether the filter
-verified its rules and sets. It can change before the pass publishes its
-statistics. On error, `ranet3 status` keeps the previous drop counters. The sets
-in `ranet3 debug rules` show what the last completed pass requested. The command
+overlays, even while the host check is pending. `ready` says whether the last
+check verified the filter's rules and sets. While a check is pending, it can
+still be that of the request before. A reload goes on only once its own request
+has read back. `ready` can change before the pass publishes its statistics. On
+error, `ranet3 status` keeps the previous drop counters. The sets in
+`ranet3 debug rules` show what the last completed pass requested. The command
 reads the counters as it runs.
 
 While the state lasts, every later reload hands the reconciler its table,
