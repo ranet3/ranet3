@@ -15,8 +15,10 @@ lib.mkPackageCheck {
   package = ranet3;
   name = "test";
   tools = [ writableTmpDirAsHomeHook ];
+  # the client's tests come near go test's own 10 minutes for a package under
+  # the race detector
   command = ''
-    HEGEL_LIBHEGEL_PATH=${libhegel} go test -race ./...
+    HEGEL_LIBHEGEL_PATH=${libhegel} go test -race -timeout 20m ./...
     for cache in "$HOME/Library/Caches/hegel-go" "$HOME/.cache/hegel-go"; do
       if [ -e "$cache" ]; then
         echo "a test wrote hegel's library cache at $cache" >&2
