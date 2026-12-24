@@ -427,13 +427,14 @@ failure does not replace its cause. A successful restart opens a new tun.
 
 A node that closed itself over
 [an antispoof readback failure](reloading.md#prepublication-failures) shuts down
-as for this failure and exits 1. A stop signal behind either failure still
-releases the kill switch if it comes before the daemon has begun to stop for the
-failure, and a `ranet3 down` or `ranet3 disable reconciler` does if it is
-accepted before the reconciler withdraws. If every restart is refused, the
-operator removes the switch by hand as
-[routing](routing.md#the-kill-switch-on-linux) gives, on macOS as
-[its section](routing.md#the-kill-switch-on-macos) gives.
+as for this failure and exits 1, also where a stop signal follows the failure.
+Where the daemon's stop had begun before the readback failed, the failure alone
+does not make it exit 1. A stop signal behind either failure still releases the
+kill switch if it comes before the daemon has begun to stop for the failure, and
+a `ranet3 down` or `ranet3 disable reconciler` does if it is accepted before the
+reconciler withdraws. If every restart is refused, the operator removes the
+switch by hand as [routing](routing.md#the-kill-switch-on-linux) gives, on macOS
+as [its section](routing.md#the-kill-switch-on-macos) gives.
 
 The reconciler tries to withdraw its routes and rules. On Linux with `cap.table`
 it can leave [the down set](routing.md#the-overlay-while-a-node-is-down) and
