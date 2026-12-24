@@ -1,0 +1,58 @@
+{
+  "package": "internal/client",
+  "tests": ["TestEndsThatMovedMeetInOneSession", "TestSessionsShowAnOpenDoubt"],
+  "root": false,
+  "arms": {
+    "repaired": {
+      "commit": "HEAD^",
+      "tree": "6b7a8a1ca449591bd63e87eb15e1b6be1caea7dd",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestEndsThatMovedMeetInOneSession \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_it_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_neither_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_dialed_moves,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_the_end_that_dialed_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_the_end_that_answered_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_neither_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves_once_it_followed_the_other,_and_it_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_dialed_moves_as_it_asks_at_the_other's_old_address \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves_after_the_other \\(": 1,
+        "^--- PASS: TestSessionsShowAnOpenDoubt \\(": 1
+      }
+    },
+    "old": {
+      "commit": "HEAD~4",
+      "tree": "bbeee726327bce5d0f4a9cbb0ff313b7058171b3",
+      "race": true,
+      "known": "1m34s after the move the ends hold the sessions [] and [example/alpha-1:0@0]",
+      "least": 5,
+      "lines": {
+        "^--- PASS: TestEndsThatMovedMeetInOneSession \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_it_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves,_and_neither_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_dialed_moves,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_both_reach_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_the_end_that_dialed_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_the_end_that_answered_alone_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/both_move_at_once,_and_neither_reaches_the_other \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_dialed_moves_as_it_asks_at_the_other's_old_address \\(": 1,
+        "^    --- PASS: TestEndsThatMovedMeetInOneSession/the_end_that_answered_moves_after_the_other \\(": 1,
+        "^--- PASS: TestSessionsShowAnOpenDoubt \\(": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "repaired-1", "arm": "repaired", "processes": 25, "at_once": 4 },
+    { "name": "repaired-2", "arm": "repaired", "processes": 25, "at_once": 4 },
+    { "name": "repaired-3", "arm": "repaired", "processes": 25, "at_once": 4 },
+    { "name": "repaired-4", "arm": "repaired", "processes": 25, "at_once": 4 },
+    { "name": "old-1", "arm": "old", "processes": 20, "at_once": 4 },
+    { "name": "old-2", "arm": "old", "processes": 20, "at_once": 4 },
+    { "name": "old-3", "arm": "old", "processes": 20, "at_once": 4 },
+    { "name": "old-4", "arm": "old", "processes": 20, "at_once": 4 }
+  ]
+}
