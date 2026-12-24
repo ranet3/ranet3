@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-24
+updated: 2026-12-25
 order: 30
 ---
 
@@ -355,7 +355,9 @@ The duration flags take the
   which leaves the exit followed, the reconciler's last report on the change
   with the error of each step, whether one leaves the change itself in doubt,
   and whether a default route and the rule to it lead the host's traffic of each
-  family into the tun, and each path of `cap.exit.paths`.
+  family into the tun, and each path of `cap.exit.paths`. With no `cap.table` it
+  gives no report and says so, and whether the node tries again to delete a kill
+  switch an earlier instance may have left.
 - `debug egress` is the exit: on Linux its status line as `ranet3 status` gives
   it, a `Labels` row reading `none` and the cause where the kernel refused the
   exit's connection label, which holds until the daemon restarts, as
@@ -742,7 +744,7 @@ connections to the reads.
 | `kernel.taken`                            | a reconciler lookup became taken or not, or a taken one changed its answer, on macOS the overlay's alone                                                                                                                                                                                                                                                                                                                                                          |
 | `kernel.forward`                          | a link `cap.exit.forward` matched began or stopped being left out of the mode                                                                                                                                                                                                                                                                                                                                                                                     |
 | `kernel.exit`                             | under `cap.exit`, the tun came to hold no overlay address of a family, or the state ended                                                                                                                                                                                                                                                                                                                                                                         |
-| `kernel.fallback`                         | the kill switch, on macOS its rejects, began holding, passing or not holding, or ended                                                                                                                                                                                                                                                                                                                                                                            |
+| `kernel.fallback`                         | the kill switch, on macOS its rejects, began holding, passing or not holding, or ended, or with no `cap.table` a try to delete one an earlier instance may have left failed or a later one worked                                                                                                                                                                                                                                                                 |
 | `kernel.path`                             | in mode 3, the path went up or down, or the steered defaults installed changed                                                                                                                                                                                                                                                                                                                                                                                    |
 | `exit.forwarding`                         | under `cap.exit` on macOS, the start, a reload or `exit use` read the host forwarding a family                                                                                                                                                                                                                                                                                                                                                                    |
 | `exit.published`                          | the tun took the exit or the MTU that [waited for the reconciler](../reloading.md#capsegment-and-linkmtu), or its device refused that MTU. A start of the daemon, `up` and `enable reconciler` give it only where the log had named what the exit waited for                                                                                                                                                                                                      |
@@ -886,7 +888,7 @@ Each kind carries these attributes:
 | `kernel.taken`                                | `family`, `lookup` (`overlay` or `underlay`), `prefix` and `address` for an overlay lookup or `endpoint` with `source` and `interface` where the send carries them, `answer`, `taken`                                                                                                                         |
 | `kernel.forward`                              | `entry`, `link`, `reason` (the tun, the loopback link, or the link a family's default leaves by), `skipped`                                                                                                                                                                                                   |
 | `kernel.exit`                                 | `family`, `addressed` (false where the family came to be left out of the mode, as [limits](../design/limits.md#routes-that-carry-the-hosts-own-traffic) says, and true where the state then ended)                                                                                                            |
-| `kernel.fallback`                             | `state` and `was`, each `holding`, `passing`, `not holding` or `off`                                                                                                                                                                                                                                          |
+| `kernel.fallback`                             | `state` and `was`, each `holding`, `passing`, `not holding` or `off`, or with no `cap.table` `deletion failed` or `off`, `err`                                                                                                                                                                                |
 | `kernel.path`                                 | `state` (`up` or `down`), with `segment` and `verdict` where it is down, and `installed`, the families whose steered default, or on macOS its zero-free cover, the pass left in the table                                                                                                                     |
 | `exit.forwarding`                             | `family`, one event for each family the host forwards                                                                                                                                                                                                                                                         |
 | `exit.published`                              | `state`, how the requested exit resolved (`off`, `auto`, `none`, `held`, `path` or `list`), `mtu`, the tun's MTU, and on a refusal `waiting`, the MTU the device refused, and `err`                                                                                                                           |
@@ -927,13 +929,13 @@ Each kind carries these attributes:
 | `netstack.answer.source`                      | `ipv4`, `ipv6`, `sid`, each only where the node holds it                                                                                                                                                                                                                                                      |
 
 `err` appears on `daemon.reload`, `control.verb`, `kernel.pass`,
-`exit.published`, `egress.pass` and `antispoof.pass` only when the step failed,
-and on a `control.verb` under a session the verb missed it is the reason the
-answer gives. The `trigger` of a `kernel.pass` is `start`, `sweep`, `retry`,
-`grace`, `disable`, `enable`, `reload`, `reload restore`, `network` on a change
-from the watch, `underlay` on macOS when the selection found the host's routes
-changed or the addresses the underlay sends to changed, as
-[when a pass runs](../routing.md#when-a-pass-runs) lists, `mesh` or `kernel`.
+`kernel.fallback`, `exit.published`, `egress.pass` and `antispoof.pass` only
+when the step failed, and on a `control.verb` under a session the verb missed it
+is the reason the answer gives. The `trigger` of a `kernel.pass` is `start`,
+`sweep`, `retry`, `grace`, `disable`, `enable`, `reload`, `reload restore`,
+`network` on a change from the watch, `underlay` on macOS when the selection
+found the host's routes changed or the addresses the underlay sends to changed,
+as [when a pass runs](../routing.md#when-a-pass-runs) lists, `mesh` or `kernel`.
 The `trigger` of an `egress.pass` is `start`, `sweep`, `retry`, `disable`,
 `enable`, `changed` when another writer deleted the table, set a flag on it, or
 added, changed or deleted part of its chains and sets, or `missed` when the
