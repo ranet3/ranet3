@@ -1,0 +1,35 @@
+{
+  "package": "cmd/ranet3",
+  "tests": ["TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft"],
+  "root": true,
+  "arms": {
+    "plain": {
+      "commit": "HEAD^",
+      "tree": "bb9f4308e73ba5d3bff1a7ee8789267cb804c3b9",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft \\(": 1,
+        "^        --- PASS: TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft \\(": 1,
+        "the run in a network namespace of its own passed:$": 1,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 1
+      }
+    },
+    "race": {
+      "commit": "HEAD^",
+      "tree": "bb9f4308e73ba5d3bff1a7ee8789267cb804c3b9",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft \\(": 1,
+        "^        --- PASS: TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft \\(": 1,
+        "the run in a network namespace of its own passed:$": 1,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "plain-4", "arm": "plain", "processes": 200, "at_once": 4 },
+    { "name": "plain-8", "arm": "plain", "processes": 200, "at_once": 8 },
+    { "name": "race-4", "arm": "race", "processes": 200, "at_once": 4 },
+    { "name": "race-8", "arm": "race", "processes": 200, "at_once": 8 }
+  ]
+}
