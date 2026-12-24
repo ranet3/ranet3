@@ -977,6 +977,40 @@ func TestUpOvertakenByTheStopOfAFailedMeshWaitsForTheLastWithdrawal(t *testing.T
 	}
 }
 
+// an up starts no reconciler that somebody disabled, so where the stop of a failed mesh overtakes it and the last withdrawal
+// then takes the kill switch, it names the stop alone, neither a start that failed nor a switch that may still stand
+func TestUpWithTheReconcilerDisabledNamesTheStopAlone(t *testing.T) {
+	c, mesh := failedMeshNode(t)
+	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	endlessWait(c)
+	mesh.failed.Store(true)
+	raised, begun := make(chan error, 1), make(chan struct{})
+	go func() {
+		_, err := c.Up(context.Background())
+		raised <- err
+	}()
+	awaited(t, "the up to hand the disabled reconciler its stop", mesh.stopping)
+	go func() {
+		c.BeginStop()
+		close(begun)
+	}()
+	awaited(t, "the up to stop the reconciler again", mesh.stopping)
+	close(mesh.ended)
+	const want = "control: could not go up: control: this node is stopping, so it cannot go up"
+	if err := awaited(t, "the answer of the up the stop overtook", raised); err == nil || err.Error() != want {
+		t.Errorf("the up the stop overtook answered %v, want %q", err, want)
+	}
+	awaited(t, "the stop behind the up", begun)
+	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() {
+		t.Errorf("the up the stop overtook left the node down %t and its flag %v", c.IsDown(), err)
+	}
+}
+
 // an up whose start waits for no pass is refused where the daemon begins to stop during that start: the node is down again
 // and its flag stays for the next start
 func TestUpOvertakenByAStopWithoutAPassKeepsTheFlag(t *testing.T) {

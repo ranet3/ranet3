@@ -140,12 +140,14 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	c.sessions.open()
 	c.downSince.Store(nil)
 	c.runningMu.Lock()
+	starts := c.running[control.SubsystemReconciler]
 	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	switch stopping := c.refuseWhileStopping("go up"); {
 	case stopping == nil || errors.Is(applyErr, kernel.ErrStopping):
-	case applyErr == nil:
-		// a start that waits for no pass succeeds even where the daemon began to stop during it
+	case applyErr == nil || !starts:
+		// a start that waits for no pass succeeds even where the daemon began to stop during it, and a disabled reconciler
+		// was handed a stop, which the one below hands it again and then answers for
 		applyErr = stopping
 	default:
 		// on one line, since the command shows the first line of an error alone
