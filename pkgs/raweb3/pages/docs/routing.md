@@ -918,9 +918,15 @@ left after withdrawal. The lookups of main go before the refusals and the filter
 goes last.
 
 The reconciler checks each offer. A queued table can be superseded or refused
-before adoption. The queue is internal to the kernel reconciler. The daemon
-serializes reloads. See [A pending reload](reloading.md#a-pending-reload) for
-which offers need an answer and when the daemon refuses another `ranet3 reload`.
+before adoption. An applied reload's table that needed no answer can still be
+queued when a newer reload offers one that needs an answer. The reconciler then
+adopts the applied table and runs a pass for it before it checks the newer one,
+so the applied table stays in force if the newer one is refused or left. That
+pass counts in the newer reload's wait. A newer table that needs no answer
+replaces every queued one. The queue is internal to the kernel reconciler. The
+daemon serializes reloads. See [A pending reload](reloading.md#a-pending-reload)
+for which offers need an answer and when the daemon refuses another
+`ranet3 reload`.
 
 For a queued table that needs an answer, the reconciler checks again against the
 table now in force before saving kernel state or checking occupancy. Another

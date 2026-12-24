@@ -1335,6 +1335,10 @@ type accepted struct {
 	announced []netip.Prefix
 	addresses []netip.Prefix
 	done      chan error
+	// first is the change this one, owed an answer, superseded in the queue
+	// while that one was owed none. The loop takes it ahead of this one, since
+	// the node already serves it. ending guards it.
+	first *accepted
 	// outcome makes withdrawal and confirmation mutually exclusive.
 	outcome atomic.Int32
 }
@@ -1404,14 +1408,26 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 		r.owed.Store(nil)
 	}
 	previous := r.next.Swap(handed)
-	if previous != nil && previous.done != nil {
-		previous.done <- fmt.Errorf("kernel: a newer cap.table superseded this reload")
+	if previous != nil {
+		applied := previous
+		if previous.done != nil {
+			applied = previous.first
+			previous.done <- fmt.Errorf("kernel: a newer cap.table superseded this reload")
+		}
+		// A change owed no answer replaces an applied one for good.
+		if done != nil {
+			handed.first = applied
+		}
 	}
+	r.wakeReload()
+	return done, nil
+}
+
+func (r *Reconciler) wakeReload() {
 	select {
 	case r.reload <- struct{}{}:
 	default:
 	}
-	return done, nil
 }
 
 // ErrStopping is SetTable's refusal once Run has begun its last withdrawal, which reads the capability it took before then
@@ -1438,10 +1454,7 @@ func (r *Reconciler) SegmentsChanged() {
 	if !r.Table().steers() {
 		return
 	}
-	select {
-	case r.reload <- struct{}{}:
-	default:
-	}
+	r.wakeReload()
 }
 
 // EndpointsChanged wakes the loop for a pass where Runtime.Underlay or Sends may answer otherwise than for the last pass
@@ -1456,10 +1469,18 @@ func (r *Reconciler) EndpointsChanged() {
 	}
 }
 
+// adopt takes the queued change, or the applied one that change superseded,
+// whose pass then runs before the change left queued is taken.
 func (r *Reconciler) adopt() bool {
 	// SetTable must see a sourced key under judgment as soon as it leaves the queue.
 	r.ending.Lock()
 	next := r.next.Swap(nil)
+	if next != nil && next.first != nil {
+		queued := next
+		next, queued.first = queued.first, nil
+		r.next.Store(queued)
+		r.wakeReload()
+	}
 	r.judging = next != nil && next.table.Sourced != nil
 	r.ending.Unlock()
 	if next == nil {
@@ -1532,7 +1553,8 @@ func (r *Reconciler) adopt() bool {
 	}
 	// A new kill switch must stand before its table takes effect. Only darwin
 	// writes one here and only linux removes a key above, so no refusal here
-	// follows a removal that it would have to undo.
+	// follows a removal that it would have to undo. No change owed an answer
+	// is queued behind this one either, since only linux takes a key.
 	if err := r.standSwitch(next.table); err != nil {
 		if !r.notTaken(next, err) {
 			r.unstood = err
@@ -1861,11 +1883,14 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		r.answerTable(r.judgedReload, ErrStopping)
 		r.activeReload, r.judgedReload = nil, nil
 	}
-	if pending := r.next.Load(); pending != nil && pending.done != nil {
-		r.next.Store(nil)
+	pending := r.next.Load()
+	owed := pending != nil && pending.done != nil
+	if owed {
+		r.next.Store(pending.first)
+	}
+	r.adopt()
+	if owed {
 		r.answerTable(pending, ErrStopping)
-	} else {
-		r.adopt()
 	}
 	var withdrawErr error
 	if r.holdOwed {
