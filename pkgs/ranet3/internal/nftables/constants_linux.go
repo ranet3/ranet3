@@ -79,8 +79,6 @@ const (
 	connlimitCount  = 1
 	connlimitFlags  = 2
 	connlimitInvert = 1
-	// NFTA_TABLE_HANDLE is absent from x/sys
-	tableHandle = 4
 	// NFTA_FLOWTABLE_TABLE is absent from x/sys
 	flowtableTable = 1
 	// NFTA_CHAIN_FLAGS and NFT_CHAIN_BINDING are absent from x/sys
