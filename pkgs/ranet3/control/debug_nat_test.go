@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,6 +75,17 @@ func TestNATRendersAsTheGoldenFiles(t *testing.T) {
 	RenderNAT(&out, sessions)
 	golden(t, "nat.txt", []byte(out.String()))
 	goldenJSON(t, "nat.json", sessions)
+}
+
+// a session in doubt adds a table of its own and a field of its own, and a session in none has neither
+func TestNATShowsAnOpenDoubt(t *testing.T) {
+	doubted := announcedSession("hub", 5, "behind", SeenQuestion{NotAsked: "outstanding"})
+	doubted.Doubt = &EndpointDoubt{From: netip.MustParseAddrPort("198.51.100.7:40112"), Age: Duration(12 * time.Second)}
+	sessions := []Session{doubted, announcedSession("edge", 7, "none", SeenQuestion{Asked: true})}
+	var out strings.Builder
+	RenderNAT(&out, sessions)
+	golden(t, "nat-doubt.txt", []byte(out.String()))
+	goldenJSON(t, "nat-doubt.json", sessions)
 }
 
 // Lacking NATSource is distinct from a selection error on a supported source.

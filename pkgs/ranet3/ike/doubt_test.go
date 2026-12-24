@@ -331,8 +331,13 @@ func TestRekeyInsideACheckLeavesRoomForAnother(t *testing.T) {
 		p.move(1)
 		p.responder.Probe()
 		time.Sleep(peerRekeys)
+		opened := p.initiator.OpenDoubt()
 		if err := p.responder.RekeyIKE(); err != nil {
 			t.Fatal(err)
+		}
+		// the rekey ends the check and not the doubt
+		if got := p.initiator.OpenDoubt(); got != opened || got == (Doubt{}) {
+			t.Errorf("after the peer's rekey the session tells the doubt %+v, want %+v as before", got, opened)
 		}
 		p.mu.Lock()
 		lost = false
@@ -510,6 +515,39 @@ func TestAnswerToACheckSentBeforeTheMoveEndsNoDoubt(t *testing.T) {
 		movedRequest(p, moved, 2)
 		wantDoubts(t, doubts, 2)
 		checkAtOnce(p)
+	})(t)
+}
+
+// a view reads the address in doubt, where the peer's last request from elsewhere came from and when the first one did, and nothing once an answer ended the doubt
+func TestOpenDoubtIsToldUntilAnAnswerEndsIt(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		p, _, _ := stayingPeer(t)
+		told := func(when string, want Doubt) {
+			t.Helper()
+			if got := p.session.OpenDoubt(); got != want {
+				t.Errorf("%s the session tells the doubt %+v, want %+v", when, got, want)
+			}
+		}
+		var atEvent Doubt
+		p.session.events = func(_, _ identity.Identity, kind string, _ ...slog.Attr) {
+			if kind == "ike.endpoint.doubted" {
+				atEvent = p.session.OpenDoubt()
+			}
+		}
+		told("before a move", Doubt{})
+		first, second := listenPeer(t), listenPeer(t)
+		opened := Doubt{At: p.session.Mux().Endpoint().AddrPort(), From: addrOf(first.LocalAddr().(*net.UDPAddr)), Since: time.Now()}
+		movedRequest(p, first, 0)
+		if atEvent != opened {
+			t.Errorf("as the doubt's event goes out the session tells the doubt %+v, want %+v", atEvent, opened)
+		}
+		told("after a move", opened)
+		check := checkAtOnce(p)
+		time.Sleep(requestTimeout / 2)
+		movedRequest(p, second, 1)
+		told("after another move", Doubt{At: opened.At, From: addrOf(second.LocalAddr().(*net.UDPAddr)), Since: opened.Since})
+		p.answerCheck(check)
+		told("after the answer", Doubt{})
 	})(t)
 }
 
