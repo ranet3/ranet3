@@ -1109,6 +1109,8 @@ type Session struct {
 	Announced bool `json:"announced"`
 	// Seen is the last observation the session accepted from the peer, absent until the first
 	Seen *SeenAddress `json:"seen,omitempty"`
+	// Doubt is set while the session asks whether Remote still reaches the peer
+	Doubt *EndpointDoubt `json:"doubt,omitempty"`
 	// Question describes this call alone and is absent outside debug nat.
 	Question *SeenQuestion `json:"question,omitempty"`
 }
@@ -1128,6 +1130,14 @@ type SeenAddress struct {
 	Local netip.AddrPort `json:"local,omitzero"`
 	// Ago measures the time from receipt of the answer to this read.
 	Ago Duration `json:"ago"`
+}
+
+// EndpointDoubt is a session's open question whether the address it sends to still reaches the peer
+type EndpointDoubt struct {
+	// From is the address and port the peer's last request from another address came from
+	From netip.AddrPort `json:"from"`
+	// Age is how long before this read the first one came
+	Age Duration `json:"age"`
 }
 
 // Peer is one node this one dials, with its dialer's state. A responder-only

@@ -469,6 +469,9 @@ func sessionEntry(session liveSessionView) control.Session {
 	if seen.Address.IsValid() {
 		entry.Seen = &control.SeenAddress{Address: seen.Address, Local: seen.Local, Ago: control.Duration(time.Since(seen.At))}
 	}
+	if doubt := session.session.OpenDoubt(); doubt.From.IsValid() {
+		entry.Doubt = &control.EndpointDoubt{From: doubt.From, Age: control.Duration(time.Since(doubt.Since))}
+	}
 	return entry
 }
 

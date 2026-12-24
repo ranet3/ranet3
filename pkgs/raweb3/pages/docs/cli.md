@@ -358,7 +358,10 @@ any revision. Every command under `debug` takes `--control` and `--json`.
   when available. It also shows whether this node is behind a NAT. Both ends
   announce the question only where both support IKE fragmentation, so a peer
   that does not negotiate fragmentation is never asked. A session that does not
-  ask says why.
+  ask says why. A session with a
+  [doubt](design/protocol-deviations.md#endpoint-updates) open whether its peer
+  moved also shows the address it sends to and the one the peer's last request
+  from elsewhere came from.
 - `debug route` follows this host's own packet from `src` to `dst`, with `--iif`
   one arriving on that link, or with `--peer` one arriving through a session
   from that node, named as `redial` names a peer. An unspecified `src` such as
