@@ -61,15 +61,17 @@ See "A pending reload" on the reloading page for the pass wait.`, true),
 reboots until ranet3 up. If the node cannot write the flag before
 leaving the mesh, it stays up.
 
-The node stops dialing, answering and speaking Babel. The daemon,
-its tun, the control socket and the metrics stay. On the move from
-up to down, and on a repeated down once the daemon has begun to stop,
-the node asks its reconciler, if any, to withdraw its routes, rules,
-addresses and kill switch. The command waits for no pass and does not
-report a later withdrawal failure. The exception is a daemon that
-stops after a failure of the mesh. A down that finds the reconciler's
-last withdrawal begun waits for it, and fails if that withdrawal
-failed or left the kill switch, or if the command's wait ends first.
+On leaving the mesh the node closes every session, trying to send an
+IKE Delete for each, and stops dialing, answering and speaking Babel.
+The daemon, its tun, the control socket and the metrics stay. On the
+move from up to down, and on a repeated down once the daemon has begun
+to stop, the node asks its reconciler, if any, to withdraw its routes,
+rules, addresses and kill switch. The command waits for no pass and
+does not report a later withdrawal failure. The exception is a daemon
+that stops after a failure of the mesh. A down that finds the
+reconciler's last withdrawal begun waits for it, and fails if that
+withdrawal failed or left the kill switch, or if the command's wait
+ends first.
 
 On Linux with cap.table, see "The overlay while a node is down" on
 the routing page for the down set the reconciler leaves unless
