@@ -98,6 +98,9 @@ func TestSeenEntryRefusesAllElse(t *testing.T) {
 
 const (
 	seenSteps = 8
+	// seenChanges and seenAsksInARow are the most changes of the network and asks one after the other in a step
+	seenChanges    = 2
+	seenAsksInARow = 3
 )
 
 var seenWaits = []time.Duration{0, time.Second, seenAskInterval - time.Nanosecond, seenAskInterval, seenAskInterval + time.Nanosecond, 3 * seenAskInterval / 2}
@@ -124,6 +127,8 @@ func (r *seenTimes) times() []time.Time {
 }
 
 // The fixture clock measures the interval between recorded events, with routine liveness checks suppressed.
+// a change of the network lets one question go inside the interval, however many changes came and however often somebody asks
+// so the questions are at most the first, one for each change and one for each interval that passed
 func TestQuestionsKeepTheirInterval(t *testing.T) { bubble.Run(testQuestionsKeepTheirInterval)(t) }
 
 func testQuestionsKeepTheirInterval(t *testing.T) {
@@ -154,28 +159,34 @@ func testQuestionsKeepTheirInterval(t *testing.T) {
 			<-runs
 			<-runs
 		}()
+		began, changes := time.Now(), 0
 		var last time.Time
+		moved := false
 		for range hegel.Draw(ht, pbt.Spanning(1, seenSteps)) {
 			idleFor(seenWaits[hegel.Draw(ht, pbt.Spanning(0, len(seenWaits)-1))], initiator, responder)
-			allowed := last.IsZero() || time.Since(last) >= seenAskInterval
-			before := len(answers.times())
-			if asked := initiator.AskSeen(context.Background()); asked.Started() != allowed || (!allowed && asked.NotAsked != SeenInterval) {
-				ht.Fatalf("AskSeen started a question %v, not asked %q, %v after the last question, want started %v", asked.Started(), asked.NotAsked, time.Since(last), allowed)
+			for range hegel.Draw(ht, pbt.Spanning(0, seenChanges)) {
+				h.initiator.NetworkChanged()
+				changes, moved = changes+1, true
 			}
-			synctest.Wait()
-			at := answers.times()
-			switch {
-			case allowed && (len(at) != before+1 || !at[before].Equal(time.Now())):
-				ht.Fatalf("a question that may go drew %d answers by now, want one now", len(at)-before)
-			case !allowed && len(at) != before:
-				ht.Fatalf("a question %v after the last went and drew %d answers", time.Since(last), len(at)-before)
-			}
-			if allowed {
-				last = time.Now()
-			}
-			for i := 1; i < len(at); i++ {
-				if gap := at[i].Sub(at[i-1]); gap < seenAskInterval {
-					ht.Fatalf("two questions went %v apart", gap)
+			for range hegel.Draw(ht, pbt.Spanning(1, seenAsksInARow)) {
+				allowed := last.IsZero() || moved || time.Since(last) >= seenAskInterval
+				before := len(answers.times())
+				if asked := initiator.AskSeen(context.Background()); asked.Started() != allowed || (!allowed && asked.NotAsked != SeenInterval) {
+					ht.Fatalf("AskSeen started a question %v, not asked %q, %v after the last question, the network changed since %v, want started %v", asked.Started(), asked.NotAsked, time.Since(last), moved, allowed)
+				}
+				synctest.Wait()
+				at := answers.times()
+				switch {
+				case allowed && (len(at) != before+1 || !at[before].Equal(time.Now())):
+					ht.Fatalf("a question that may go drew %d answers by now, want one now", len(at)-before)
+				case !allowed && len(at) != before:
+					ht.Fatalf("a question %v after the last went and drew %d answers", time.Since(last), len(at)-before)
+				}
+				if allowed {
+					last, moved = time.Now(), false
+				}
+				if most := 1 + changes + int(time.Since(began)/seenAskInterval); len(at) > most {
+					ht.Fatalf("%d questions went in %v with %d changes of the network, want %d at most", len(at), time.Since(began), changes, most)
 				}
 			}
 		}
