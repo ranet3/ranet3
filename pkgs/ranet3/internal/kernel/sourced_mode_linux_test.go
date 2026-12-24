@@ -84,6 +84,9 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer unix.Close(socket)
+					// linux answers the add of an IPv6 address while the address is still tentative, on a tun too, and refuses a bind
+					// to a tentative address
+					waitFor(t, func() bool { return bindable(t, host.Addr()) })
 					if err := unix.Bind(socket, &unix.SockaddrInet6{Addr: host.Addr().As16()}); err != nil {
 						t.Fatal(err)
 					}
