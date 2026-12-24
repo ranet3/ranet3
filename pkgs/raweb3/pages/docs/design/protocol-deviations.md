@@ -419,7 +419,9 @@ the peer's liveness checks succeed and the peer does not dial. What arrives from
 the peer proves the peer alive and proves nothing about the address this node
 sends to, so the dialing end asks there. A fresh request on the session's
 current IKE SA from an address the session does not send to opens a doubt, which
-an `ike.endpoint.doubted` event records. While the doubt is open:
+an `ike.endpoint.doubted` event records and
+[`ranet3 debug nat`](../development/debug.md#commands) shows until it ends.
+While the doubt is open:
 
 - A liveness check goes to the stored endpoint as soon as no other request is
   outstanding and checks are not [held back](../development/debug.md#commands),
