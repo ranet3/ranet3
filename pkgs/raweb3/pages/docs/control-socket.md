@@ -629,8 +629,9 @@ On a [normal stop request](service.md#the-nixos-unit), the daemon emits
 `daemon.stopping`, closes the event stream and waits for the reconciler to
 return. Only then does it cancel the mesh context. This stops the remaining
 dialers, including any started by an `up` already under way. A concurrent `down`
-can stop dialers sooner. This order is not guaranteed if the mesh client closes
-independently or the daemon is forced to exit.
+can stop dialers sooner. If the mesh client closes independently, this order is
+not guaranteed, but the daemon still emits `daemon.stopping` before it exits. A
+forced exit guarantees neither.
 
 After the mesh closes, the daemon waits for the egress translator if it is still
 running. The translator withdraws its chains or leaves its stopped rules, as
