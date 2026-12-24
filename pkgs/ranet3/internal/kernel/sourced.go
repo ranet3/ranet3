@@ -155,8 +155,7 @@ func PreflightSourcedStartup(t Table, announced []netip.Prefix, tun string) erro
 }
 
 func sourcedCapacityError(destinations, pairs int) error {
-	return fmt.Errorf("kernel: cap.table.sourced needs %d destinations and %d destination-source pairs, up to %d IPv6 rules including pair guards (limits: 16 destinations, 16 pairs, 97 rules)",
-		destinations, pairs, 1+2*destinations+4*pairs)
+	return fmt.Errorf("kernel: cap.table.sourced needs %d destinations and %d destination-source pairs (limits: 16 destinations, 16 pairs)", destinations, pairs)
 }
 
 // SourcedLimits holds file-visible prefixes, not kernel occupancy. Own,

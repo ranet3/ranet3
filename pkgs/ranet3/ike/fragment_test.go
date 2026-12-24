@@ -1393,7 +1393,7 @@ func TestProbesCountNoSendTowardTheStepToTheFloor(t *testing.T) {
 	}
 }
 
-// a question goes out whole before anything asks the path, so under every IKE cipher it fits the IPv4 floor, the smaller of the two
+// a question is sealed whole before its first send asks the path, so under every IKE cipher it has to fit the IPv4 floor, the smaller of the two
 func TestQuestionFitsTheFloorUnderEveryCipher(t *testing.T) {
 	for _, cipher := range (Suites{}).ikeCiphers() {
 		params, err := aeadParams(cipher.ID, cipher.KeyLengthBits)

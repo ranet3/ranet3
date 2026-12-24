@@ -36,12 +36,12 @@ func TestSourcedCapacityRefusesBeforeOpeningKernel(t *testing.T) {
 		own          []schema.Announce
 		want         string
 	}{
-		{"seventeen destinations with no sources", 17, nil, "needs 17 destinations and 0 destination-source pairs, up to 35 IPv6 rules"},
+		{"seventeen destinations with no sources", 17, nil, "needs 17 destinations and 0 destination-source pairs (limits: 16 destinations, 16 pairs)"},
 		{"six destinations with three sources", 6, []schema.Announce{
 			{Prefix: schema.MustPrefix("2001:db8:aa::/64")},
 			{Prefix: schema.MustPrefix("2001:db8:bb::/64")},
 			{Prefix: schema.MustPrefix("2001:db8:cc::/64")},
-		}, "needs 6 destinations and 18 destination-source pairs, up to 85 IPv6 rules"},
+		}, "needs 6 destinations and 18 destination-source pairs (limits: 16 destinations, 16 pairs)"},
 		{"sixteen destinations and one source", 16, []schema.Announce{{Prefix: schema.MustPrefix("2001:db8:aa::/64")}}, "opened"},
 		{"sixteen isolated destinations", 16, nil, "opened"},
 	} {
@@ -77,7 +77,7 @@ func TestSourcedCapacityCountsAcceptedNetworksAndKeepsRefusedReload(t *testing.T
 	reconciler, _, fake := harness(t, Table{}, Runtime{Network: state})
 	oversize := base
 	oversize.Sourced = &Sourced{To: namedDestinations(5)}
-	if err := reconciler.setTable(oversize, nil, nil); err == nil || !strings.Contains(err.Error(), "needs 5 destinations and 20 destination-source pairs, up to 91 IPv6 rules") {
+	if err := reconciler.setTable(oversize, nil, nil); err == nil || !strings.Contains(err.Error(), "needs 5 destinations and 20 destination-source pairs (limits: 16 destinations, 16 pairs)") {
 		t.Fatalf("oversize reload: %v", err)
 	}
 	if reconciler.next.Load() != nil || reconciler.Table().Sourced != nil {
