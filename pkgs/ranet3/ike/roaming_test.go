@@ -313,7 +313,7 @@ func (r *roaming) stored(place string) {
 	}
 }
 
-// recorded fails the test unless the endpoint events since the last look are want, each its kind, place and action or packet
+// recorded fails the test unless the endpoint events since the last look are want, each its kind, place and action or packet, or the place a doubt came from
 func (r *roaming) recorded(want ...string) {
 	r.t.Helper()
 	lines := r.events.recorded()
@@ -324,14 +324,17 @@ func (r *roaming) recorded(want ...string) {
 	}
 }
 
-// endpointEvents is the endpoint events of a recorder's lines, each its kind, what name makes of its address, and its action or packet
+// endpointEvents is the endpoint events of a recorder's lines, each its kind, what name makes of its address, and its action or packet, or what name makes of the address a doubt came from
 func endpointEvents(lines []string, name func(addr string) string) []string {
 	var events []string
 	for _, line := range lines {
 		fields := strings.Fields(line)
 		if kind, ok := strings.CutPrefix(fields[0], "ike.endpoint."); ok {
 			_, addr, _ := strings.Cut(fields[2], "=")
-			_, how, _ := strings.Cut(fields[3], "=")
+			key, how, _ := strings.Cut(fields[3], "=")
+			if key == "from" {
+				how = name(how)
+			}
 			events = append(events, strings.Join([]string{kind, name(addr), how}, " "))
 		}
 	}

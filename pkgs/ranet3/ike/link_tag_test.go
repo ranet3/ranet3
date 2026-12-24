@@ -363,7 +363,7 @@ func (l *link) strayed(t *testing.T, hub *transport.OverlayHub, exchange Exchang
 	}
 }
 
-// a session on the link stays at the two addresses of its attempt, at either end: a request of its peer's that comes from elsewhere is answered there, and nothing else goes there
+// a session on the link stays at the two addresses of its attempt, at either end: a request of its peer's that comes from elsewhere is answered there, nothing else goes there, and it opens no doubt
 func TestSessionOnTheLinkFollowsItsPeerNowhere(t *testing.T) {
 	for _, dialer := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the dialing end stays %v", dialer), bubble.Run(func(t *testing.T) {
@@ -377,6 +377,8 @@ func TestSessionOnTheLinkFollowsItsPeerNowhere(t *testing.T) {
 			if far.err != nil {
 				t.Fatal(far.err)
 			}
+			doubts := &kindRecorder{kind: "ike.endpoint.doubted"}
+			near.events, far.session.events = doubts.record, doubts.record
 			runSession(t, near)
 			runSession(t, far.session)
 			synctest.Wait()
@@ -400,6 +402,7 @@ func TestSessionOnTheLinkFollowsItsPeerNowhere(t *testing.T) {
 			if got := stays.Mux().Endpoint(); !transport.SamePeer(got, stored) {
 				t.Errorf("the session moved to %s, want %s", got, stored)
 			}
+			wantDoubts(t, doubts, 0)
 		}))
 	}
 }

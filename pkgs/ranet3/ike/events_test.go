@@ -25,6 +25,7 @@ var defaultSuite = map[string]string{"child": "aes256gcm", "ike": "aes256gcm/sha
 
 // recorder keeps what a Recorder was handed, one line per event, with ike.answer apart in answers
 // recorded leaves ike.answer out, since a rekey or a close can draw answers before and after its own events
+// a line has no error, and an endpoint event alone keeps where a message came from
 type recorder struct {
 	mu      sync.Mutex
 	lines   []string
@@ -34,7 +35,7 @@ type recorder struct {
 func (r *recorder) record(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
 	line := []string{kind, local.String() + ">" + remote.String()}
 	for _, attr := range attrs {
-		if attr.Key != "err" && attr.Key != "from" {
+		if attr.Key != "err" && (attr.Key != "from" || strings.HasPrefix(kind, "ike.endpoint.")) {
 			line = append(line, attr.String())
 		}
 	}
