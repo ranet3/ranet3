@@ -31,6 +31,9 @@ import (
 func Forwarding() (v4, v6 *bool) { return hostForwarding() }
 
 func (c *Client) Status() control.Status {
+	// a reload stores its configuration before its state reads applied, so with the state read first no status shows a
+	// reload applied beside the configuration before it
+	reload := c.lateReload.Load()
 	view := c.serving.Load()
 	cfg, x := view.cfg, view.index
 	stats, alive, sessions, neighborsDown := c.routingStatus()
@@ -95,7 +98,7 @@ func (c *Client) Status() control.Status {
 		Transit:         control.TransitCounters(c.Mesh.TransitCounters()),
 		Disabled:        c.disabledSubsystems(),
 		Down:            c.downStatus(),
-		Reload:          c.lateReload.Load(),
+		Reload:          reload,
 	}
 }
 
