@@ -270,10 +270,11 @@ the daemon still lists the reconciler as disabled. Once the start commits,
 
 On a down node, `up` checks the down flag and restores it if missing. Only then
 does the daemon provisionally clear the down state. Earlier refusals leave the
-node down without asking the reconciler to stop. If admission fails or the
-daemon cannot remove the flag, `up` fails. The daemon marks the node down again
-with the original timestamp and asks the reconciler, if configured, to stop.
-This holds even if the start succeeded before flag removal failed. See
+node down without asking the reconciler to stop. If admission fails, the daemon
+begins to stop before it has removed the flag, or it cannot remove the flag,
+`up` fails. The daemon marks the node down again with the original timestamp and
+asks the reconciler, if configured, to stop. This holds even if the start itself
+succeeded. See
 [Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh).
 
 After either command fails, an unfinished pass can still write to the kernel.

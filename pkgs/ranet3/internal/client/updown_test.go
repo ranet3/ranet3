@@ -976,6 +976,30 @@ func TestUpOvertakenByTheStopOfAFailedMeshWaitsForTheLastWithdrawal(t *testing.T
 	}
 }
 
+// an up whose start waits for no pass is refused where the daemon begins to stop during that start: the node is down again
+// and its flag stays for the next start
+func TestUpOvertakenByAStopWithoutAPassKeepsTheFlag(t *testing.T) {
+	c, _, _ := downable(t, t.TempDir())
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var calls []bool
+	c.SetReconciler(Reconciler{DropHold: func() {}, Enable: func(_ context.Context, on bool) error {
+		calls = append(calls, on)
+		if on {
+			c.MarkStopping()
+		}
+		return nil
+	}})
+	calls = nil
+	if result, err := c.Up(context.Background()); err == nil || !strings.Contains(err.Error(), "this node is stopping, so it cannot go up") {
+		t.Errorf("the up the stop overtook answered %+v and %v, want the refusal of a node that is stopping", result, err)
+	}
+	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() || !slices.Equal(calls, []bool{true, false}) {
+		t.Errorf("the up the stop overtook left the node down %t, its flag %v and the reconciler told %v, want it down with its flag and the start taken back", c.IsDown(), err, calls)
+	}
+}
+
 // a verb that waits for the last withdrawal of a failed mesh gives up as its caller leaves, and the node's locks are free
 // again: a down, a disable of the reconciler, a repeat of it and an up on its way back
 func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {

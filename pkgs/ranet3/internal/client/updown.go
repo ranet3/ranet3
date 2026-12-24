@@ -142,6 +142,10 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	if applyErr == nil {
+		// a start that waits for no pass succeeds even where the daemon began to stop during it
+		applyErr = c.refuseWhileStopping("go up")
+	}
+	if applyErr == nil {
 		// a flag somebody removed during the pass is gone, which is all up asks of it
 		if err := os.Remove(flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			applyErr = fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
