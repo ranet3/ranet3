@@ -74,19 +74,19 @@ func (c *Client) lockAhead() {
 	c.waitMu.Unlock()
 }
 
-// awaitPass prefers an answer ready on entry. If cancellation wins later,
-// left means the caller took no answer, even if one is now ready.
+// awaitPass takes an answer that is there as the wait ends. left means that
+// none was.
 func awaitPass(wait context.Context, answer <-chan error) (left bool, err error) {
 	select {
 	case err := <-answer:
 		return false, err
-	default:
-	}
-	select {
-	case err := <-answer:
-		return false, err
 	case <-wait.Done():
-		return true, nil
+		select {
+		case err := <-answer:
+			return false, err
+		default:
+			return true, nil
+		}
 	}
 }
 
