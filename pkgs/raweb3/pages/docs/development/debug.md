@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-24
+updated: 2026-12-25
 order: 30
 ---
 
@@ -468,10 +468,11 @@ The duration flags take the
   the reason otherwise. `unannounced` means the two ends did not negotiate the
   ability in `IKE_AUTH`. `outstanding` means a request was outstanding, `held`
   means liveness checks were held back, and `interval` means the last question
-  first went out less than one interval ago. `late` means the call was canceled
-  or reached its deadline before the session started a question. The session can
-  detect either condition after handoff. `ended` means the session ended. A
-  matched response without an
+  first went out less than one interval ago and this node has
+  [noticed](../platforms.md#moving-hosts) no change of the host's default route
+  or addresses since. `late` means the call was canceled or reached its deadline
+  before the session started a question. The session can detect either condition
+  after handoff. `ended` means the session ended. A matched response without an
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
@@ -1130,10 +1131,10 @@ replaces any previous `nat` result with `unknown`. In `Run`, the session records
 `seen` unchanged and records no `ike.seen`. The daemon logs an invalid
 observation as
 `ike the peer's answer to where this end's packets come from does not read` at
-warning level. It logs a stale observation from a question first sent before the
-host's last network change as
-`ike dropped an answer to a question sent before the host's network changed` at
-debug level.
+warning level. It logs a stale observation from a question whose first send
+began before the host's last network change as
+`ike dropped an answer to a question whose send began before the host's network changed`
+at debug level.
 
 An `ike.message.fragmented` is recorded each time a session cuts an IKE message
 into fragments, a request cut again for a smaller threshold included, as

@@ -88,6 +88,34 @@ func TestSeenWithoutLocal(t *testing.T) {
 
 const seenClockStep = time.Nanosecond
 
+// a change of the network between the two readings of a send is after its time where its count misses it
+// otherwise the answer to a question that left after the change would be dropped, and the next question would go with no change since this one
+func TestSendReadsTheClockBeforeTheNetwork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := &transport.Hub{}
+		var changed time.Time
+		changing := func() uint64 {
+			count := hub.Network()
+			time.Sleep(seenClockStep)
+			hub.NetworkChanged()
+			changed = time.Now()
+			time.Sleep(seenClockStep)
+			return count
+		}
+		p := &pendingRequest{}
+		send := func([]byte) error { return nil }
+		if err := p.beginSend(changing, send)(nil); err != nil {
+			t.Fatal(err)
+		}
+		if p.hubGen == hub.Network() {
+			t.Fatal("the send's count holds the change, so this proves nothing")
+		}
+		if !p.firstOut.Before(changed) {
+			t.Errorf("a send at %v has the count from before the change at %v", p.firstOut, changed)
+		}
+	})
+}
+
 func TestSeenInvalidatedSend(t *testing.T) {
 	for _, resend := range []bool{false, true} {
 		name := map[bool]string{false: "change during send", true: "retransmission after a change"}[resend]
@@ -102,9 +130,9 @@ func TestSeenInvalidatedSend(t *testing.T) {
 				rec := kindRecorder{kind: "ike.seen"}
 				s.events = rec.record
 				charges := 0
-				charge := func(at time.Time) {
+				charge := func(at time.Time, hubGen uint64) {
 					charges++
-					s.markAsked(at)
+					s.markAsked(at, hubGen)
 				}
 				p := &pendingRequest{localRequest: localRequest{seen: true, wentOut: charge}}
 				send := func([]byte) error {
@@ -115,14 +143,14 @@ func TestSeenInvalidatedSend(t *testing.T) {
 					return nil
 				}
 				first := time.Now()
-				if err := p.beginSend(s, send)(nil); err != nil {
+				if err := p.beginSend(hub.Network, send)(nil); err != nil {
 					t.Fatal(err)
 				}
 				if resend {
 					time.Sleep(seenClockStep)
 					hub.NetworkChanged()
 					time.Sleep(seenClockStep)
-					if err := p.beginSend(s, send)(nil); err != nil {
+					if err := p.beginSend(hub.Network, send)(nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -139,12 +167,9 @@ func TestSeenInvalidatedSend(t *testing.T) {
 				if charges != 1 || p.firstOut != first || s.seenAsked != first {
 					t.Errorf("first send at %v, charged %d times at %v, want once at %v", p.firstOut, charges, s.seenAsked, first)
 				}
-				if !s.askedWithin() {
-					t.Error("stale answer cleared the interval")
-				}
-				time.Sleep(time.Until(first.Add(seenAskInterval)))
+				// the change ends the interval of a question first sent before it, with or without a retransmission after it
 				if s.askedWithin() {
-					t.Error("interval still charged a full interval after the first send")
+					t.Error("a question first sent before the change holds back the next one")
 				}
 			})
 		})
@@ -263,7 +288,7 @@ func TestSeenFirstSuccessfulSend(t *testing.T) {
 				if retry {
 					refused := errors.New("send refused")
 					fail := func([]byte) error { return refused }
-					if err := p.beginSend(s, fail)(nil); err != refused {
+					if err := p.beginSend(hub.Network, fail)(nil); err != refused {
 						t.Fatalf("failed send returned %v, want %v", err, refused)
 					}
 					if !p.firstOut.IsZero() || !s.seenAsked.IsZero() {
@@ -276,7 +301,7 @@ func TestSeenFirstSuccessfulSend(t *testing.T) {
 					}
 					return nil
 				}
-				attempt := p.beginSend(s, send)
+				attempt := p.beginSend(hub.Network, send)
 				if retry {
 					hub.NetworkChanged()
 					time.Sleep(seenClockStep)
@@ -287,6 +312,14 @@ func TestSeenFirstSuccessfulSend(t *testing.T) {
 				}
 				if p.firstOut != first || s.seenAsked != first || !s.askedWithin() {
 					t.Fatalf("first send at %v, charged at %v, want both at %v within the interval", p.firstOut, s.seenAsked, first)
+				}
+				time.Sleep(seenAskInterval - seenClockStep)
+				if !s.askedWithin() {
+					t.Error("the interval ended early")
+				}
+				time.Sleep(seenClockStep)
+				if s.askedWithin() {
+					t.Error("interval still charged a full interval after the first send")
 				}
 
 				reported := netip.AddrPortFrom(netip.IPv6Loopback(), 2)

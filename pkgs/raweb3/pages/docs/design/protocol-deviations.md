@@ -360,7 +360,8 @@ session emits `ike.answer` for every matched response. If the question failed or
 the observation is missing, invalid or stale, the session keeps the previous
 `seen` data and emits no `ike.seen`. A network change sets `NAT` to `unknown`
 even for a session whose handshake was still under way. The change does not
-trigger another question. Run `ranet3 debug nat` to ask again.
+trigger another question, but it ends the interval since the last one, so
+`ranet3 debug nat` can ask again without waiting for it.
 
 ## Endpoint updates
 

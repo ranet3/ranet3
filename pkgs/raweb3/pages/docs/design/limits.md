@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-24
+updated: 2026-12-25
 order: 10
 ---
 
@@ -1268,7 +1268,7 @@ can configure are in
 | Fragments of 1 message in reassembly                              | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
 | Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11356 octets with an `ip4` endpoint, 13624 without, which a request reassembles within at the floor beside the 27 octets of its Vendor ID                 | The start or reload is refused                                                                                                |
 | Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
-| Questions of the address a peer sees                              | 1 a session every 30 seconds, and none while a request of the session's is outstanding or its liveness checks are held back                               | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
+| Questions of the address a peer sees                              | 1 a session every 30 seconds and 1 more after a network change, none while a request of the session's is outstanding or its liveness checks are held back | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
 | Answers to the peer's repeats of 1 request                        | 20 from the origin, the session's stored peer endpoint defined below, and 20 from all other addresses together                                            | A further repeat from there draws nothing                                                                                     |
 | Other addresses repeating 1 request                               | 4, each with a credit of the bytes it sent repeating it                                                                                                   | A newcomer takes the place of the one heard from least recently                                                               |
 | Received IKE datagram                                             | 65,532 octets, after the non-ESP marker                                                                                                                   | The receive buffer cannot retain more                                                                                         |
@@ -1288,7 +1288,18 @@ and a reload count against those budgets.
 
 The 30 seconds between a session's questions run from the first send of its last
 question that left the host, so a question whose first attempt the host refused
-counts from its retry.
+counts from its retry. They end early once this node notices that the host's
+default route or one of its addresses changed, since the answer to that question
+says nothing of the network after the change. A change noticed while a question
+is being sent counts as one after it, so its answer is dropped and the session
+may ask again at once. One move of the host can count as several changes. The
+session may then ask once more, however many changes came since its last
+question, and the next 30 seconds run from the first send of that question that
+left the host. No change starts a question by itself. Someone on the host's link
+who can change its default route or addresses, with false router advertisements
+for example, can so end the 30 seconds early and let a session that is asked
+send 1 more question for each change this node counts, but they cannot start a
+question.
 
 A send the host refuses spends 1 of a request's sends in the rows above, and the
 next follows on the same schedule, so an exchange with a peer the host cannot
