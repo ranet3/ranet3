@@ -80,10 +80,30 @@ func (s *Session) natLocked() NAT {
 // A pinned session stays at the address its attempt or its exchange is with.
 func (s *Session) follows() bool { return !s.pinned && (!s.dialed || s.NAT() == NATNone) }
 
+// Doubt is a session's open question whether the address it sends to still reaches its peer, as a view reads it
+type Doubt struct {
+	// At is the address the session sends to while the doubt is open
+	// a move publishes the mux's new endpoint before it ends the doubt, so a view that reads both pairs the doubt with this one
+	At netip.AddrPort
+	// From is where the peer's last request from another address came from
+	From netip.AddrPort
+	// Since is when the first one came
+	Since time.Time
+}
+
+// OpenDoubt reads the doubt the session has open, the zero Doubt for none
+func (s *Session) OpenDoubt() Doubt {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	return s.doubted
+}
+
 // doubt is an open question whether the address this end sends to still reaches its peer, which opens at an end that does not follow
 type doubt struct {
 	// from is where the peer's last request from another address came from
 	from transport.Endpoint
+	// since is when the first one came
+	since time.Time
 	// asked is when this end's first request since the doubt opened started
 	asked time.Time
 }
@@ -99,11 +119,30 @@ func (s *Session) doubtEndpoint(source transport.Endpoint) {
 	if s.pinned || s.follows() || transport.SamePeer(source, s.mux.Endpoint()) {
 		return
 	}
-	if s.doubt == nil {
-		s.doubt = &doubt{}
-		s.emit("ike.endpoint.doubted", slog.String("endpoint", s.mux.Endpoint().String()), slog.String("from", source.String()))
+	opens := s.doubt == nil
+	if opens {
+		s.doubt = &doubt{since: time.Now()}
 	}
 	s.doubt.from = source
+	kept := s.mux.Endpoint()
+	// told before the event goes out, so a reader who acts on the event finds the doubt
+	s.tellDoubt(Doubt{At: kept.AddrPort(), From: source.AddrPort(), Since: s.doubt.since})
+	if opens {
+		s.emit("ike.endpoint.doubted", slog.String("endpoint", kept.String()), slog.String("from", source.String()))
+	}
+}
+
+// endDoubt ends the doubt that is open, if one is
+func (s *Session) endDoubt() {
+	s.doubt = nil
+	s.tellDoubt(Doubt{})
+}
+
+// tellDoubt hands the views the doubt that is open, which Run's goroutine alone keeps
+func (s *Session) tellDoubt(open Doubt) {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	s.doubted = open
 }
 
 // spent reports whether a request's budget has passed since the first request in the doubt, first being the first retransmission timeout
