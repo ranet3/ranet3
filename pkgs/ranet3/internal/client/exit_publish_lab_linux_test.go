@@ -357,7 +357,7 @@ func TestTUNExitSenderThroughEachChange(t *testing.T) {
 	was := "a"
 	step := func(name, want string, act func()) {
 		t.Helper()
-		phase := exitPhase{name: name, was: was, want: want, asked: traffic.drained()}
+		phase := exitPhase{name: name, was: was, want: want, asked: traffic.drained(t)}
 		act()
 		waitFor(t, convergeBudget, name+" to be published", lab.published)
 		phase.published = time.Since(start)
@@ -369,6 +369,8 @@ func TestTUNExitSenderThroughEachChange(t *testing.T) {
 			t.Errorf("%s: the tun runs an MTU of %d once the change is published, want %d", name, got, size)
 		}
 		time.Sleep(steady)
+		// a sender that stalled throughout has sent again behind this
+		traffic.drained(t)
 	}
 	paths := map[string][]schema.Addr{
 		"a":     {schema.AddrFrom(pathSIDA)},

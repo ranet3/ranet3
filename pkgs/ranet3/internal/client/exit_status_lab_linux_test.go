@@ -117,6 +117,8 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 		time.Sleep(100 * time.Millisecond)
 		from := time.Since(lab.traffic.start)
 		time.Sleep(200 * time.Millisecond)
+		// a sender that stalled throughout has sent again behind this
+		lab.traffic.drained(t)
 		places := map[string]string{control.ExitTrafficExit: step.by, control.ExitTrafficUplink: "the leaf", control.ExitTrafficRefused: "nowhere"}
 		wants := map[int]string{4: places[step.traffic], 6: places[step.traffic]}
 		for family, name := range map[int]string{4: "ipv4", 6: "ipv6"} {
@@ -128,7 +130,7 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 			}
 		}
 		var left map[int]map[string]int
-		// arrived says that each family that has to leave by an uplink has done so, for which a sender that stalls takes longer
+		// arrived says that each family that has to leave by an uplink has done so
 		arrived := func() bool {
 			left = map[int]map[string]int{4: {}, 6: {}}
 			for _, s := range lab.traffic.all() {
@@ -140,7 +142,8 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 				return wants[family] != "" && wants[family] != "nowhere" && len(left[family]) == 0
 			})
 		}
-		for deadline := time.Now().Add(convergeBudget); !arrived() && time.Now().Before(deadline); {
+		// what the uplinks carry is out by then, and what stays refused for longer is a fault
+		for deadline := time.Now().Add(time.Second); !arrived() && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !shown() {
