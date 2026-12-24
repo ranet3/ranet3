@@ -242,10 +242,11 @@ the `Reload` row of `ranet3 status` and the JSON. See also [events](#events).
 
 The check for an outstanding reload refuses the request, including another
 `ranet3 reload`, in both `pending` and `restoring`. The error names the file,
-the UTC request time and the blocked action and directs you to `ranet3 status`.
-For `pending` it says the daemon still has to record the reconciler's decision
-on the proposed table. For `restoring` it says the reload was refused and the
-daemon still has to record the decision on the previous table.
+the UTC request time and the blocked action and directs you to
+`ranet3 status --long`. For `pending` it says the daemon still has to record the
+reconciler's decision on the proposed table. For `restoring` it says the reload
+was refused and the daemon still has to record the decision on the previous
+table.
 
 For `up` and `enable`, only a start of the reconciler with `cap.table.sourced`
 in force waits for a pass. The reconciler refuses such a start until its first

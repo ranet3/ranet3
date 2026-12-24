@@ -360,7 +360,7 @@ func (c *Client) Reload(ctx context.Context) (result control.Result, err error) 
 	if err := c.reloadFrom(*path, origin, asked); errors.Is(err, errReloadPending) {
 		return control.Result{
 			Missed: []control.Missed{{Entry: *path, Reason: "the reload outlasted its wait for the reconciler"}},
-			Detail: "The reload of " + *path + " was pending when its wait ended. Check ranet3 status for the recorded outcome.",
+			Detail: "The reload of " + *path + " was pending when its wait ended. Check ranet3 status --long for the recorded outcome.",
 		}, nil
 	} else if err != nil {
 		return control.Result{}, err

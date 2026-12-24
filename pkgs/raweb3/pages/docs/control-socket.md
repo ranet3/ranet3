@@ -560,7 +560,7 @@ intact. A reload that reads the file and finishes within its waits leaves no
 A pending reply omits `acted` and lists one entry in `missed`. Its `entry` is
 the file's path and its `reason` is
 `the reload outlasted its wait for the reconciler`. The `detail` reads
-`The reload of <path> was pending when its wait ended. Check ranet3 status for the recorded outcome.`
+`The reload of <path> was pending when its wait ended. Check ranet3 status --long for the recorded outcome.`
 The daemon can apply or refuse the reload before the reply arrives. If the
 command receives this reply, it prints the result and exits 1. There is no
 second reply.
