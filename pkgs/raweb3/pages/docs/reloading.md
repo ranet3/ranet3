@@ -499,7 +499,8 @@ the reload is refused with `stage=retable`. The filter stays on both overlays
 instead in 3 cases, since the kernel may then hold routes of either table:
 
 - the answer says the old table `could not be restored`
-- the node stops before the reconciler has judged the table of a pending reload
+- the node stops before the reconciler has judged the table of step 2, also
+  within the reload's own wait
 - a later step fails and the way back does not end with the previous table in
   place: the reconciler refuses it, says it `could not be restored`, or has not
   answered when the daemon ends its wait, which the `Reload` row shows as
@@ -608,7 +609,11 @@ These waits are not the whole reload. It also reads the files and the trust
 store and writes the device. One that publishes then closes the
 [sessions the trust document no longer admits](#sessions-the-trust-document-no-longer-admits),
 waits for each dialer it stopped and stops a responder it no longer runs, all
-while it holds the node.
+while it holds the node. A changed exit goes into the tun behind all of these
+waits, so the reload can
+[interrupt the host's traffic](routing.md#how-a-change-goes-in) until they are
+over, although the reconciler's pass already is. Until then `ranet3 status` and
+`ranet3 exit list` name the exit from before the reload as the one asked for.
 
 The daemon bounds a socket request at 30 seconds, as
 [the control socket's limits](control-socket.md#limits) give. The last row
@@ -707,14 +712,15 @@ table a reload hands it before the tun follows. Until a pass has applied that
 table and read back the kill switch it asks for, the tun takes no new exit path
 and its MTU does not grow, for a later change of `link.mtu` alone as well. A
 reload that changes the exit
-[interrupts the host's traffic](routing.md#how-a-change-goes-in) until then.
-Then the requested exit goes in first and the larger MTU after it, and the
-daemon records an [`exit.published`](development/debug.md#events). On a node
-that is down, or whose reconciler is disabled, both go in once the reconciler
-has taken the table and holds nothing it wrote. If the device refuses the larger
-MTU, the requested exit stays in force on the smaller one. The daemon asks the
-device again after each later pass, stopped passes included, so at least once
-every `cap.table.reconcile`, and refuses no later reload for it.
+[interrupts the host's traffic](routing.md#how-a-change-goes-in) until then, and
+longer where it has [other waits](#how-long-it-takes). Then the requested exit
+goes in first and the larger MTU after it, and the daemon records an
+[`exit.published`](development/debug.md#events). On a node that is down, or
+whose reconciler is disabled, both go in once the reconciler has taken the table
+and holds nothing it wrote. If the device refuses the larger MTU, the requested
+exit stays in force on the smaller one. The daemon asks the device again after
+each later pass, stopped passes included, so at least once every
+`cap.table.reconcile`, and refuses no later reload for it.
 
 ## `link.listen`
 
