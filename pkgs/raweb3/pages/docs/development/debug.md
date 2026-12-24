@@ -475,8 +475,15 @@ The duration flags take the
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
-  until the session accepts another or ends. The command is an action, so it
-  takes a POST, and it is recorded as a `control.verb` like `debug probe`,
+  until the session accepts another or ends. Where a session has a
+  [doubt](../design/protocol-deviations.md#endpoint-updates) open once the wait
+  is over, a second table gives its path, the endpoint it sends to, the address
+  its peer's last request from elsewhere came from and how long ago the request
+  that opened the doubt came. In JSON the session then carries a `doubt` with
+  `from` and `age` beside its `remote`. The field is in `ranet3 sessions --json`
+  too, which sends no question. A question goes to the stored endpoint, so an
+  answer to one that started in the doubt ends it. The command is an action, so
+  it takes a POST, and it is recorded as a `control.verb` like `debug probe`,
   naming the sessions that started a question. It completes as `debug probe`
   does, and the daemon refuses it in the same cases.
 - `debug updown` is whether the node is on the mesh and since when, the flag
@@ -698,6 +705,7 @@ connections to the reads.
 | `ike.sa.closed`                           | a session decided to delete its IKE SA, and why                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `ike.sa.retired`                          | a replaced or redundant IKE SA the session held ended, and why                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ike.suite.unlisted`                      | an SA runs a transform the lists left out, and its rekey or replacement                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ike.endpoint.doubted`                    | a session that keeps its peer's endpoint took a fresh request from another address and asks at the endpoint it keeps                                                                                                                                                                                                                                                                                                                                              |
 | `ike.endpoint.moved`                      | a session moved to the addresses of its peer's latest fresh request or answer                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ike.send.failed`, `.recovered`           | a session's sends to its peer began to fail, and one went out again                                                                                                                                                                                                                                                                                                                                                                                               |
 | `ike.answer`                              | a session in `Run` matched the peer's response to a request of its own, also where the peer refused the request or the response's payloads did not decode                                                                                                                                                                                                                                                                                                         |
@@ -838,6 +846,7 @@ Each kind carries these attributes:
 | `ike.sa.closed`                               | `sa`, which is `child` or `ike`, `reason`, `err`                                                                                                                                                                                                                                                           |
 | `ike.sa.retired`                              | `sa`, which is always `ike`, `spi`, `replaced`, `reason`, and `failure` where `reason` is `failed`                                                                                                                                                                                                         |
 | `ike.suite.unlisted`                          | `sa`, which is `child` or `ike`, `suite`, `action`                                                                                                                                                                                                                                                         |
+| `ike.endpoint.doubted`                        | `endpoint`, the one the session keeps, and `from`, where the request came from                                                                                                                                                                                                                             |
 | `ike.endpoint.moved`                          | `endpoint`, `packet`, which is `request` or `response`                                                                                                                                                                                                                                                     |
 | `ike.send.failed`                             | `err`                                                                                                                                                                                                                                                                                                      |
 | `ike.send.recovered`                          | `failed`                                                                                                                                                                                                                                                                                                   |
@@ -1459,6 +1468,13 @@ recording an `ike.endpoint.moved`, only at the first fresh message not of those
 2 kinds that comes 1 minute or more after the fallback, and one that fell back
 after any other refusal at its next such message that reaches the address, as
 [moving hosts](../platforms.md#moving-hosts) describes.
+
+An `ike.endpoint.doubted` is recorded once for each doubt, at the request that
+opens it. Later requests from other addresses record none until the doubt has
+ended, as [endpoint updates](../design/protocol-deviations.md#endpoint-updates)
+describes. The `ike.answer` of the check that ended it carries the check's
+`first_out`. Where the check failed with the doubt open, the `err` of
+`ike.session.ended` names both addresses.
 
 A `transport.endpoint` event carries the peer's `endpoint` and the `errno` the
 kernel refused the send with. An `unpinned` event is recorded once for an
