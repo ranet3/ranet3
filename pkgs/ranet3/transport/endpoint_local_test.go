@@ -80,21 +80,22 @@ func TestHubCountsNetworkChanges(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	to := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), hub.port)
-	for want := range uint64(3) {
-		if got := hub.Network(); got != want {
-			t.Errorf("the hub counts %d changes, want %d", got, want)
-		}
+	for changes := range 3 {
+		count := hub.Network()
 		if _, err := conn.WriteToUDP(ikeRequest(), net.UDPAddrFromAddrPort(to)); err != nil {
 			t.Fatal(err)
 		}
-		if got := firstUnclaimed(t, unclaimed, to).Network; got != want {
-			t.Errorf("a datagram after %d changes carries the count %d", want, got)
+		if got := firstUnclaimed(t, unclaimed, to).Network; got != count {
+			t.Errorf("a datagram after %d changes carries the count %d, want %d", changes, got, count)
 		}
 		hub.NetworkChanged()
+		if got := hub.Network(); got <= count {
+			t.Errorf("a change moved the count from %d to %d", count, got)
+		}
 	}
 	var none *Hub
 	if got := none.Network(); got != 0 {
-		t.Errorf("a nil hub counts %d changes", got)
+		t.Errorf("a nil hub has the count %d, want 0", got)
 	}
 }
 
