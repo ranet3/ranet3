@@ -10,6 +10,9 @@ package kernel
 const EntryRuns = true
 
 const (
+	// minKernelMajor and minKernelMinor are the oldest Linux release an exit
+	// starts on
+	minKernelMajor, minKernelMinor = 6, 6
 	// antispoofPriority runs before defragmentation at -400, so a lone
 	// non-initial fragment with a forged source cannot wait for reassembly
 	// without passing the source filter

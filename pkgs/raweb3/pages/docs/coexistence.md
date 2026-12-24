@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-24
 order: 110
 ---
 
@@ -1020,12 +1020,12 @@ kernel does once that program closes the socket or stops, as the table flags of
 [nft(8)](https://www.netfilter.org/projects/nftables/manpage.html) give: without
 `persist` it deletes the table with the socket, and with `persist` it keeps the
 table as in the case before, until `nft delete table inet ranet3`. No writer
-deletes the table or makes it again over the flag. The translator's nat chain
-needs Linux 5.2 or later, as [Linux](platforms.md#linux) gives. An `inet` nat
-chain hooks NAT in both families, so on an exit that translates one family a
-flow of the other that no chain translates gets the kernel's null binding, which
-changes no address, and its port only where 2 flows would share a tuple, as on
-any host with a NAT chain in that family.
+deletes the table or makes it again over the flag. The translator needs Linux
+6.6 or later, as [Linux](platforms.md#linux) gives. Its `inet` nat chain hooks
+NAT in both families, so on an exit that translates one family a flow of the
+other that no chain translates gets the kernel's null binding, which changes no
+address, and its port only where 2 flows would share a tuple, as on any host
+with a NAT chain in that family.
 
 #### What goes of another writer's
 

@@ -1120,6 +1120,7 @@ func labTranslator(t *testing.T, ns *netnstest.Thread, client *Client, bus *even
 		present := kernelexit.DevicePresence(client.Mesh.Name)
 		translator, err = kernelexit.New(*cfg.Egress(), kernelexit.Runtime{
 			Interface:     client.Mesh.Name,
+			Release:       Sysctl("kernel/osrelease"),
 			MeshAddresses: MeshAddresses(cfg),
 			// the sysctls and the route lookups are read in ns, which the translator's own goroutine is not in
 			Forwarding: func() (v4, v6 *bool) { in(func() { v4, v6 = Forwarding() }); return v4, v6 },
@@ -1129,7 +1130,8 @@ func labTranslator(t *testing.T, ns *netnstest.Thread, client *Client, bus *even
 			},
 			Sysctl:  func(path string) (value string) { in(func() { value = Sysctl(path) }); return value },
 			Members: client.EgressMembers,
-			Write:   client.Mesh.WriteHost,
+			Overlay: client.EgressOverlay, OverlayMoved: client.EgressOverlayMoved(),
+			Write: client.Mesh.WriteHost,
 			// the labs stop the translator before they close the mesh, whose tun then outlives it, so a lab's
 			// shutdown leaves the stopped rules in its namespace, which goes with the test
 			Done: egresstest.Closed,

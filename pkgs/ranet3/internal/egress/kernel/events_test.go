@@ -118,11 +118,12 @@ func TestTranslatorRecordsThePacketsTheLimitRefused(t *testing.T) {
 	}
 }
 
-// a pass that cannot read the rules back keeps the last pass's refusals, drops
-// and flows in Status rather than reading as a reset, and the pass after it
-// records no refusal a pass before it recorded. A pass that rewrote the chains
-// and cannot read them back counts from zero, as the chains it wrote do, and
-// the pass after it records the refusals since the rewrite alone.
+// a pass that cannot read the rules back, one that wrote the source guard alone
+// among them, keeps the last pass's refusals, drops and flows in Status rather
+// than reading as a reset, and the pass after it records no refusal a pass
+// before it recorded. A pass that rewrote the chains and cannot read them back
+// counts from zero, as the chains it wrote do, and the pass after it records
+// the refusals since the rewrite alone.
 func TestFailedReadbackKeepsTheLastPassCounts(t *testing.T) {
 	bus := events.New()
 	be := &fakeBackend{flows: 3}
@@ -134,21 +135,6 @@ func TestFailedReadbackKeepsTheLastPassCounts(t *testing.T) {
 		return [7]uint64{s.Refused4, s.Refused6, s.Dropped4, s.Dropped6, s.Rules.Flows, s.Rules.Bytes, s.Rules.Untranslated}
 	}
 	want := counts(tr.Status())
-	be.mu.Lock()
-	be.failRules = true
-	be.mu.Unlock()
-	if err := tr.reconcile(); err == nil {
-		t.Fatal("a pass that could not list the rules reported no error")
-	}
-	if got := counts(tr.Status()); got != want {
-		t.Errorf("after a pass that could not list the rules Status counts %v, want the last pass's %v", got, want)
-	}
-	be.mu.Lock()
-	be.failRules = false
-	be.mu.Unlock()
-	if err := tr.reconcile(); err != nil {
-		t.Fatal(err)
-	}
 	refusals := func() []string {
 		var got []string
 		for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "egress.refused" }, 0) {
@@ -156,8 +142,33 @@ func TestFailedReadbackKeepsTheLastPassCounts(t *testing.T) {
 		}
 		return got
 	}
-	if got, want := refusals(), []string{"ipv4 3", "ipv6 3"}; !slices.Equal(got, want) {
-		t.Errorf("the translator recorded the refusals %q, want the first pass's %q alone", got, want)
+	for _, pass := range []struct {
+		name string
+		fail func()
+	}{
+		{"could not list the rules", func() { be.failRules = true }},
+		{"wrote the source guard alone and could not list the rules after it", func() {
+			be.faults, be.keeps, be.failReadback = map[uint8]string{egress.FamilyIPv4: fakeGuard}, true, true
+		}},
+	} {
+		be.mu.Lock()
+		pass.fail()
+		be.mu.Unlock()
+		if err := tr.reconcile(); err == nil {
+			t.Fatalf("a pass that %s reported no error", pass.name)
+		}
+		if got := counts(tr.Status()); got != want {
+			t.Errorf("after a pass that %s Status counts %v, want the last pass's %v", pass.name, got, want)
+		}
+		be.mu.Lock()
+		be.failRules, be.keeps, be.failReadback = false, false, false
+		be.mu.Unlock()
+		if err := tr.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := refusals(), []string{"ipv4 3", "ipv6 3"}; !slices.Equal(got, want) {
+			t.Errorf("past a pass that %s the translator recorded the refusals %q, want the first pass's %q alone", pass.name, got, want)
+		}
 	}
 
 	be.mu.Lock()

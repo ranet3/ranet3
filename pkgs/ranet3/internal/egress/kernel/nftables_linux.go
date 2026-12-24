@@ -41,6 +41,8 @@ type natTables struct {
 	// learned is whether learnLabel has learned the kernel's answer, read and
 	// written by Apply alone
 	learned bool
+	// left holds kept's answer from the start of an Apply on
+	left bool
 }
 
 // New validates the capability and opens the backend's socket and monitor, so a
@@ -73,11 +75,31 @@ func New(cfg egress.Egress, rt Runtime) (*Translator, error) {
 	if rt.Present == nil {
 		return nil, errors.New("egress: a reader of the mesh device's presence is required")
 	}
+	if err := refuseKernel(rt.Release); err != nil {
+		return nil, err
+	}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		return nil, err
 	}
 	return newTranslator(cfg, rt, be), nil
+}
+
+// refuseKernel refuses a kernel release before the oldest an exit starts on, one
+// that starts with no version, and an empty one, which could not be read. Its two
+// leading numbers count alone, so a vendor's suffix changes nothing.
+func refuseKernel(release string) error {
+	if release == "" {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host's kernel release could not be read", minKernelMajor, minKernelMinor)
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(release, "%d.%d", &major, &minor); err != nil {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host's kernel release %q starts with no version", minKernelMajor, minKernelMinor, release)
+	}
+	if major < minKernelMajor || major == minKernelMajor && minor < minKernelMinor {
+		return fmt.Errorf("egress: cap.egress needs Linux %d.%d or later, and this host runs Linux %s", minKernelMajor, minKernelMinor, release)
+	}
+	return nil
 }
 
 func newBackend(cfg egress.Egress, rt Runtime) (backend, error) {
@@ -437,6 +459,7 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // objects their lines use, read back as written, and after one whose answers
 // the socket lost once all the translator holds in the table does (wake).
 func (n *natTables) Apply(rules []Rule, remake bool) error {
+	n.left = false
 	startingGuard := !n.guard.started
 	if err := n.guard.Apply(rules); err != nil {
 		return err
@@ -455,6 +478,7 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 			return err
 		}
 		if _, faulted, _ := flatten(read); !faulted {
+			n.left = true
 			return nil
 		}
 	}
@@ -482,6 +506,8 @@ func (n *natTables) Apply(rules []Rule, remake bool) error {
 	}
 	return err
 }
+
+func (n *natTables) kept() bool { return n.left }
 
 // wake clears the dormant flag of the table in a transaction of its own where
 // the translator's chains, and the sets and objects their lines use, read back

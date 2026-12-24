@@ -113,6 +113,9 @@ type Runtime struct {
 	// egress.Egress.Translated gives, while one arriving on it and leaving by it
 	// again is mesh transit and is left alone.
 	Interface string
+	// Release is the running kernel's, as uname(2) gives it, empty where it
+	// could not be read
+	Release string
 	// Steered is whether a local segment delivers to egress, writing its inner
 	// packets to the mesh device. Both families are then translated, since
 	// End.DT46 delivers either, whatever the advertised prefixes cover.
@@ -137,6 +140,13 @@ type Runtime struct {
 	// node's own, read on each pass. A family's forward lookups read from a
 	// member's address, and a family with no member skips them. Nil reads none.
 	Members func() []netip.Prefix
+	// Overlay is the prefixes the mesh numbers its nodes from, read on each
+	// pass, and OverlayMoved wakes a pass once they changed. By another link than
+	// Interface this node's tracked answer from one of MeshAddresses whose class
+	// translates passes only to a host outside them, and to none where a family
+	// has no prefix or Overlay is nil.
+	Overlay      func() []netip.Prefix
+	OverlayMoved <-chan struct{}
 	// Write is the mesh's tun writer, which Egress hands its frames to, so each
 	// flow keeps its lane and its order and the host routes and translates what
 	// the tun delivers, with the hold on their storage Egress was handed
@@ -253,6 +263,11 @@ type Rule struct {
 	// ahead of it, look a source up in, those whose class is none, which its
 	// family's set of them holds
 	Sources PrefixSet
+	// Overlay is the overlay's prefixes on a running translator's Local rule
+	// that translates. The source guard passes this host's reply from From in a
+	// connection to From that a source outside them began, and none where
+	// Overlay is empty.
+	Overlay PrefixSet
 	// Timeouts makes the rule one that attaches this exit's timeouts to a new
 	// flow of its protocol and translates nothing, with Source and None left
 	// unset. Such rules come ahead of each rule that translates, an In rule's
@@ -472,9 +487,10 @@ func counterUnit(chain string, counted bool) string {
 
 // String is the rule as an operator reads it in `nft list ruleset`. Every
 // field that changes what the rule does is in it, so two lines of a chain never
-// share a comment, but Sources, which would not fit nft's comment: a pass, as
-// the Labelled rule ahead of it, is its family's one, and its set's elements
-// are read back apart.
+// share a comment, but Sources and Overlay, which would not fit nft's comment: a
+// pass, as the Labelled rule ahead of it, is its family's one, and its set's
+// elements are read back apart, as are the source guard's lines, one for each
+// prefix of Overlay.
 func (r Rule) String() string {
 	action := "masquerade"
 	switch kind := r.kind(); {
@@ -602,6 +618,9 @@ type backend interface {
 	// them, because nftables commits a batch atomically and a chain rewritten
 	// rule by rule has a window in which a packet leaves untranslated.
 	Apply(rules []Rule, remake bool) error
+	// kept is whether the last Apply wrote the source guard alone, since the
+	// translator's own chains read back as written, so their counters go on
+	kept() bool
 	// Conflicts names the source translation already on the host that this
 	// node's traffic could meet, for an operator rather than as a number.
 	Conflicts() ([]string, error)
@@ -691,12 +710,15 @@ type Translator struct {
 	trigger string
 	// wrote is each family the last pass read back as written, none where it
 	// read them back otherwise or not at all, or where a stop followed it. A
-	// translator's rules are fixed for its life, so a pass that reads back
-	// otherwise a family the last pass read back as written reads another
-	// writer's change, whatever woke it, whatever else holds that family not
-	// ready and whatever holds the other family.
+	// translator's rules move with the overlay alone (asked), so a pass that
+	// reads back otherwise a family the last pass read back as written reads
+	// another writer's change, whatever woke it, whatever else holds that family
+	// not ready and whatever holds the other family.
 	// It belongs to the run goroutine.
 	wrote map[uint8]bool
+	// asked is the rules the last pass asked for, which wrote is about. The
+	// overlay alone moves them.
+	asked []Rule
 	// down is the run goroutine's record of the stop it recorded, which the
 	// next pass clears
 	down bool
@@ -866,6 +888,8 @@ func (t *Translator) Run(ctx context.Context) error {
 			if t.Enabled.Load() {
 				t.trigger = "enable"
 			}
+		case <-t.rt.OverlayMoved:
+			t.trigger = "reload"
 		case <-t.be.Changed():
 			// the pass reads the change back, and reports it only where that readback finds it
 			t.trigger = "changed"
@@ -926,8 +950,23 @@ func (t *Translator) Close() error { return t.be.Close() }
 func (t *Translator) reconcile() error {
 	started := time.Now()
 	desired := t.desired()
+	var read map[uint8]chainReadback
+	var err error
+	if t.asked != nil && !slices.Equal(desired, t.asked) {
+		// against the rules the last pass asked for, since against these the
+		// overlay's move would read as another writer's change. A pass that fails
+		// to read them cannot tell the two apart, and ends as one that fails to
+		// read its own.
+		if read, err = t.be.Rules(t.asked); err == nil && t.unwritten(read) {
+			t.SetUnready("another writer changed its table")
+		}
+		t.wrote = nil
+	}
+	t.asked = desired
 	applied := false
-	read, err := t.be.Rules(desired)
+	if err == nil {
+		read, err = t.be.Rules(desired)
+	}
 	unread := err != nil
 	listed := !unread
 	held, faulted, remake := flatten(read)
@@ -1014,7 +1053,7 @@ func (t *Translator) reconcile() error {
 	// One that rewrote the chains starts from zero as their counters do, whether
 	// or not it read them back.
 	counted := counts(desired, held)
-	if unread {
+	if unread || !listed && t.be.kept() {
 		counted = t.lastPass()
 	}
 	stats := passStats{
@@ -1031,7 +1070,7 @@ func (t *Translator) reconcile() error {
 		stats.Err = err.Error()
 	}
 	last := t.lastPass()
-	if applied {
+	if applied && !t.be.kept() {
 		last = passStats{}
 	}
 	t.reportRefused(last, stats)
@@ -1144,6 +1183,11 @@ func flatten(read map[uint8]chainReadback) (held []Installed, faulted, remake bo
 // the translation's.
 func (t *Translator) desired() []Rule {
 	var out []Rule
+	var overlay []netip.Prefix
+	if t.rt.Overlay != nil {
+		// sorted, so the same prefixes in another order move no rule
+		overlay = slices.SortedFunc(slices.Values(t.rt.Overlay()), netip.Prefix.Compare)
+	}
 	for _, family := range t.cfg.Translated(t.rt.Steered) {
 		// the ICMP drops hold under every class, so they lead the pass
 		if family == egress.FamilyIPv4 {
@@ -1164,7 +1208,12 @@ func (t *Translator) desired() []Rule {
 		}
 		out = append(out, t.inbound(family)...)
 		for _, address := range egress.MeshSources(family, t.rt.MeshAddresses) {
-			out = append(out, t.classRules(family, Local, netip.PrefixFrom(address, address.BitLen()), t.cfg.ClassOf(address).To)...)
+			for _, rule := range t.classRules(family, Local, netip.PrefixFrom(address, address.BitLen()), t.cfg.ClassOf(address).To) {
+				if rule.kind() == translating && !rule.None {
+					rule.Overlay = prefixSet(slices.DeleteFunc(slices.Clone(overlay), func(prefix netip.Prefix) bool { return egress.AddressFamily(prefix.Addr()) != family }))
+				}
+				out = append(out, rule)
+			}
 		}
 	}
 	return out
@@ -1448,6 +1497,8 @@ func unplaced(read map[uint8]chainReadback) []string {
 //     of the mesh from an untranslated source, stands directly ahead of that
 //     pass, since an earlier run may have labelled flows of a source this one
 //     leaves untranslated.
+//   - A Local rule holds no overlay, so the source guard passes no reply under
+//     a mesh address once the tun's routes may be gone.
 //
 // So a packet the host forwards meets no more rules than desired's give it,
 // since a family desired translates has its chain at the forward hook hold
@@ -1477,6 +1528,8 @@ func (t *Translator) stopped() []Rule {
 				continue
 			case kind == passing:
 				out = append(out, Rule{Family: family, Direction: Out, Interface: t.rt.Interface, Stopped: Labelled, Sources: rule.Sources})
+			case rule.Direction == Local:
+				rule.Overlay = ""
 			}
 			out = append(out, rule)
 		}

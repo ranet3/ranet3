@@ -19,13 +19,14 @@ inner packets arrive on the same tun, and on macOS the userspace exit takes them
 as it takes a packet through an advertised prefix.
 
 `cap.egress` works on Linux and macOS. A Linux build carries the kernel exit
-most of this page describes, which translates in the host's kernel. A macOS
-build carries the userspace exit, which ends each TCP connection in a stack of
-its own and relays UDP and echo through the host's sockets, as
-[the exit on macOS](#the-exit-on-macos) gives. An Android or iOS build carries
-no exit, and the daemon refuses `cap.egress` at startup in words that name the
-platform, as [Platforms](platforms.md#at-a-glance) quotes them. Every build but
-Linux's refuses a `cap.route` entry that
+most of this page describes, which translates in the host's kernel and needs
+[Linux 6.6 or later](platforms.md#linux). A macOS build carries the userspace
+exit, which ends each TCP connection in a stack of its own and relays UDP and
+echo through the host's sockets, as [the exit on macOS](#the-exit-on-macos)
+gives. An Android or iOS build carries no exit, and the daemon refuses
+`cap.egress` at startup in words that name the platform, as
+[Platforms](platforms.md#at-a-glance) quotes them. Every build but Linux's
+refuses a `cap.route` entry that
 [counts as a default](routing.md#routes-that-count-as-a-default) at startup and
 on a reload, since its kernel would forward that traffic with no entry chain to
 pass the replies into the mesh. A node that accepted the configuration and
@@ -167,6 +168,22 @@ UDP-Lite with its checksum stale, as
 [protocol deviations](design/protocol-deviations.md#exit-translation) lists. Its
 own traffic from any other address is the host's and meets no rule of the
 exit's.
+
+The node's answers in a connection another host from outside the mesh began to
+such an address pass from that address while the exit runs, since the kernel
+picks a translation at a connection's first packet. A connection the node begins
+there still needs the class's translation. Outside the mesh is outside
+[`overlay`](configuration-reference.md#top-level). Without an `overlay` prefix
+of the family no answer passes, and none passes to a host whose own address lies
+inside one, as a neighbor's on the uplink's network can. Where the kernel starts
+tracking a connection only after it began, it takes the first packet it then
+sees for the connection's first, so where that packet is the other host's, the
+node's own packets in it pass as answers.
+
+A packet the node forwards from another link under such an address, such as the
+answer of a host behind another table's destination NAT, still needs the class's
+translation. So does one of its own that leaves through a VRF or as the outer
+packet of a tunnel device of the kernel.
 
 `return = true` translates the other direction as well, which a subnet router
 needs where the mesh holds no route back to the network behind it. An exit node
@@ -1036,28 +1053,46 @@ What it leaves open:
 The translator also keeps `inet ranet3guard` on a separate socket for its
 lifetime. Its empty `keep` nat chain at postrouting priority 100 keeps the NAT
 hooks active for established translations after another writer flushes
-`inet ranet3`. Its `guard` filter chain at postrouting priority 101 passes
-sources in a `none` class, then drops untracked or invalid mesh traffic and
-traffic matched by a translating Out or Local rule whose connection lacks source
-NAT. Each family's `untranslated4` or `untranslated6` set in this table holds
-its `none` sources. The guard remains installed when the translator stops, and
-must read back, on the guard's own socket, before the family is ready. Before
-the first write the node asks the kernel whether it takes the owner-table flag,
-in a transaction on `inet ranet3guardprobe` that the kernel refuses either way,
-so that table never exists. The node asks until it has read an answer once.
+`inet ranet3`. Its `guard` filter chain at postrouting priority 101, the source
+guard, passes sources in a `none` class, then drops untracked or invalid mesh
+traffic and traffic matched by a translating Out or Local rule whose connection
+lacks source NAT. Each family's `untranslated4` or `untranslated6` set in this
+table holds its `none` sources.
+
+Where `overlay` holds a prefix of the family, a running exit's line for each of
+the node's own mesh addresses whose class translates sends what it matches to
+the regular chain `answers4` or `answers6` in place of its drop. That chain
+first drops what is in a connection a source inside the `overlay` began, by a
+line for each prefix, and then holds 2 lines for each such address. One accepts
+the node's own reply from the address in a connection whose first packet went to
+it, and its error about such a connection, such as the port unreachable of a
+closed port. The other drops the rest, among it an error about a flow the node
+forwards whose first packet went to another address. Where another table's
+destination NAT turned a flow from the address to a host behind the node, its
+first packet went to the address, so the node's own error about it passes, while
+an answer of that host does not. A packet from any other source meets the same
+lines with an `overlay` as without, and one from a mesh address of the node's
+own that no flow is tracked for meets no verdict of these lines either way.
+
+The accepting line takes only a packet without an input link at postrouting.
+What the node sends has none there. What it forwards has the link it came by,
+and what the device of a VRF or of a tunnel sends on has that device, so the
+drop takes both. A frame that a bridge of the host passes on has none either.
+Where `br_netfilter` hands such frames to the chains, one from such an address
+in such a connection passes as the node's own.
+
+The guard remains installed when the translator stops, then without `answers4`
+and `answers6` and with the drop back in each line that sends to them, so a
+stopped exit answers in no tracked connection from such an address by another
+link. It must read back, on the guard's own socket, before the family is ready.
+Before the first write the node asks the kernel whether it takes the owner-table
+flag, in a transaction on `inet ranet3guardprobe` that the kernel refuses either
+way, so that table never exists. The node asks until it has read an answer once.
 Until then nothing is written and the exit is not ready, and a table another
-program holds under that name keeps the kernel from answering. On kernels that
-accept the flag, another socket's `flush ruleset` leaves this table in place. On
-kernels that refuse the flag, the table is unowned and a flush can remove the
-protection. The node removes the unowned guard it made on clean close and
-replaces one left by an earlier crash at start. A crash on such a kernel can
-leave its rules installed, and so can a close where the kernel's answer to the
-guard's write was lost. The table stays until an exit starts there again or
-`nft delete table inet ranet3guard`. A network namespace has room for 1 exit: on
-kernels that accept the flag a second one stays not ready while the first runs,
-and on kernels that refuse it the two overwrite each other's guard. The one that
-made it last removes it as it closes, and the other makes it again at its next
-pass.
+program holds under that name keeps the kernel from answering. Another socket's
+`flush ruleset` leaves this table in place, and the kernel deletes it as the
+node closes its socket. A network namespace has room for 1 exit: a second one
+stays not ready while the first runs.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
 [the antispoof filter](antispoof.md#where-it-runs) and
@@ -1459,8 +1494,9 @@ translator, which reads them and writes its stopped rules back where they no
 longer read back as written. Status tells the table as that read found it, and
 until the read and the write it wakes, a packet meets what the other writer
 left. A lost notification is read at the next sweep at the latest. A reload
-while down leaves the stopped rules as they are, since it refuses each change
-the translator reads. They stay until `ranet3 up`, whose next pass writes the
+while down leaves the stopped rules as they are. Of the configuration the
+translator's rules come from it applies a changed `overlay` alone, and no
+stopped rule holds that. They stay until `ranet3 up`, whose next pass writes the
 translator's own rules in their place in one transaction, the translation's
 chain as it was, and the advertisement follows.
 
@@ -1531,16 +1567,27 @@ exit had yet to record the connection as its own.
 ### What the host itself sends to a leaf
 
 On Linux a packet the host itself sends to a leaf's mesh address meets none of
-the exit's drops, which sit at the forward hook. Once the reconciler has
-withdrawn the tun's addresses and routes under `cap.table`, the host's other
-routes send such a packet by another link, the leaf's mesh address its
-destination, whatever made it and whatever connection entry it belongs to. The
-cause is the mesh's routes, not the exit's rules, so it leaves alike in 3
+the exit's drops at the forward hook. While the daemon runs,
+[the source guard](#the-nftables-chains) still judges one in a tracked
+connection from a mesh address of the node's own whose class translates, and any
+other meets no drop of the exit's. Once the reconciler has withdrawn the tun's
+addresses and routes under `cap.table`, the host's other routes send such a
+packet by another link, the leaf's mesh address its destination, whatever made
+it and whatever connection entry it belongs to. The cause is the mesh's routes,
+not the exit's rules, so one that the guard does not drop leaves alike in 3
 states: under the running chains from that withdrawal until the stop's commit,
-while down, and in the rules a shutdown leaves. Each kind below says what a run
-has shown or what is read in the kernel's source, what IPv4's reverse path
-filter does to it where the filter is on, as the paragraphs after the list give,
-and whether the tree's test holds it:
+while down, and in the rules a shutdown leaves. One that the guard drops leaves
+in the third alone, since the guard ends with the daemon.
+
+A host outside `overlay` that reaches the node through the mesh, such as one of
+[a site](sites.md), is outside the mesh to the source guard. So the node's
+answer to it from a mesh address leaves by another link in the clear where the
+tun loses the route to that host while the exit runs, and in a down or at a
+shutdown from the withdrawal of the tun's routes until the stop's commit.
+
+Each kind below says what a run has shown or what is read in the kernel's
+source, what IPv4's reverse path filter does to it where the filter is on, as
+the paragraphs after the list give, and whether the tree's test holds it:
 
 - The time exceeded for a frame at a TTL or hop limit of 1, which the host's
   forwarding sends ahead of the forward hook, in
@@ -1633,25 +1680,6 @@ the packet it draws leaving by the uplink in each family that makes one, with
 `net.ipv4.icmp_ratemask` and `net.ipv6.icmp.ratemask` empty, since the kernel
 limits the rate of each type of error a family's mask names, and with IPv4's
 filter strict or off as each kind above gives.
-
-On Linux 5.2 to 6.1 an IPv6 redirect can carry a leaf's mesh address out to a
-remote end that is the host's neighbor on the uplink. Where such an end's reply,
-translated back to the leaf's mesh address, would leave by the uplink it came in
-by, through a gateway its route names by a link-local address, as a default
-route from a router advertisement does,
-[IPv6's forwarding sends that end a redirect](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/ip6_output.c?id=v6.1#n569)
-ahead of the forward hook, addressed to it, naming the leaf's mesh address and
-carrying the reply. It
-[sends none where the host's route to that end has a gateway](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv6/ndisc.c?id=v6.1#n1707).
-Those kernels
-[take a redirect for no error](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_icmpv6.c?id=v6.1#n163)
-and
-[make it no entry](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_icmpv6.c?id=v6.1#n104),
-so nf_nat leaves it as it is and it leaves by the uplink. Linux 6.2 and later
-[relate it to the flow's entry](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=7d7cfb48d81353e826493d24c7cec7360950968f),
-and
-[nf_nat drops a redirect related to a translated flow](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_nat_proto.c?id=940de590b839f71d6dc846160534bf202401b8b7#n838).
-This is as read in the kernel's source at those tags, and no run has shown it.
 
 ## Watching it
 

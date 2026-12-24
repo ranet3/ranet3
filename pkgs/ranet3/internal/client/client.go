@@ -146,6 +146,9 @@ type Client struct {
 	// of the host's network, which moves the carve-outs. A reload wakes the
 	// filter through its Apply.
 	borderNetwork chan struct{}
+	// overlayMoved carries one coalesced wake to the exit per reload that
+	// changed the overlay
+	overlayMoved chan struct{}
 	// borderRefusal refuses an exemption's interface name that the antispoof
 	// filter's backend cannot write
 	borderRefusal func(*egress.Border) error
@@ -466,6 +469,7 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 		network: network,
 
 		borderNetwork: make(chan struct{}, 1),
+		overlayMoved:  make(chan struct{}, 1),
 		borderRefusal: kernelexit.RefuseBorder,
 		ruleDump:      kernel.DumpRules,
 		routeGet:      kernel.RouteGet,

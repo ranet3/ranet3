@@ -42,6 +42,11 @@ type chainPacket struct {
 	// reads it
 	ctState uint32
 	reply   bool
+	// original is its connection's original source and destination, as ct
+	// original ip saddr and daddr and IPv6's read them, and ctStatus the
+	// connection's IPS_ bits, as ct status reads them
+	original [2]netip.Addr
+	ctStatus uint32
 	// sets is the named sets the chain's lookups read, by name, as
 	// encodedSets reads them out of the batch that wrote them
 	sets map[string][]nftables.Interval
@@ -289,6 +294,12 @@ func runRule(t testing.TB, body []byte, packet chainPacket) (run ruleRun, decide
 				switch key := be32(t, fields[unix.NFTA_CT_KEY]); key {
 				case unix.NFT_CT_STATE:
 					register = binary.NativeEndian.AppendUint32(nil, packet.ctState)
+				case unix.NFT_CT_STATUS:
+					// a packet with no connection has no status, which ends the rule
+					if packet.ctState == nftables.CTStateInvalid || packet.ctState == nftables.CTStateUntracked {
+						return undecided()
+					}
+					register = binary.NativeEndian.AppendUint32(nil, packet.ctStatus)
 				case unix.NFT_CT_DIRECTION:
 					// a packet with no connection has no direction, which ends the
 					// rule, and one with a connection loads IP_CT_DIR_ORIGINAL or
@@ -301,8 +312,21 @@ func runRule(t testing.TB, body []byte, packet chainPacket) (run ruleRun, decide
 					if packet.reply {
 						register[0] = 1
 					}
+				case unix.NFT_CT_SRC_IP, unix.NFT_CT_DST_IP, unix.NFT_CT_SRC_IP6, unix.NFT_CT_DST_IP6:
+					if direction := fields[unix.NFTA_CT_DIRECTION]; len(direction) != 1 || direction[0] != nftables.CTOriginal {
+						t.Fatalf("ct loads an address of direction %v, where the interpreter models the original one", direction)
+					}
+					address := packet.original[0]
+					if key == unix.NFT_CT_DST_IP || key == unix.NFT_CT_DST_IP6 {
+						address = packet.original[1]
+					}
+					// a packet with no connection, or one of the other family, ends the rule
+					if packet.ctState == nftables.CTStateInvalid || packet.ctState == nftables.CTStateUntracked || address.Is4() != (key == unix.NFT_CT_SRC_IP || key == unix.NFT_CT_DST_IP) {
+						return undecided()
+					}
+					register = address.AsSlice()
 				default:
-					t.Fatalf("ct loads key %d, where the interpreter models ct state and direction", key)
+					t.Fatalf("ct loads key %d, where the interpreter models ct state, status, direction and the original addresses", key)
 				}
 			case "payload":
 				requireRegister(t, name, fields, unix.NFTA_PAYLOAD_DREG)
@@ -463,7 +487,7 @@ func icmpxCode(t testing.TB, nfproto, code uint8) uint8 {
 // test.
 var modeled = map[string][]uint16{
 	"meta":      {unix.NFTA_META_KEY, unix.NFTA_META_DREG},
-	"ct":        {unix.NFTA_CT_KEY, unix.NFTA_CT_DREG},
+	"ct":        {unix.NFTA_CT_KEY, unix.NFTA_CT_DREG, unix.NFTA_CT_DIRECTION},
 	"payload":   {unix.NFTA_PAYLOAD_DREG, unix.NFTA_PAYLOAD_BASE, unix.NFTA_PAYLOAD_OFFSET, unix.NFTA_PAYLOAD_LEN},
 	"bitwise":   {unix.NFTA_BITWISE_SREG, unix.NFTA_BITWISE_DREG, unix.NFTA_BITWISE_LEN, unix.NFTA_BITWISE_MASK, unix.NFTA_BITWISE_XOR},
 	"cmp":       {unix.NFTA_CMP_SREG, unix.NFTA_CMP_OP, unix.NFTA_CMP_DATA},

@@ -408,6 +408,7 @@ func newKernelExit(t testing.TB, host egresstest.Host, cfg egress.Egress, hooks 
 		present := kernelexit.DevicePresence(host.TUN)
 		exit, err = kernelexit.New(cfg, kernelexit.Runtime{
 			Interface:     host.TUN,
+			Release:       client.Sysctl("kernel/osrelease"),
 			Write:         host.Write,
 			Done:          done,
 			MeshAddresses: host.Mesh,
