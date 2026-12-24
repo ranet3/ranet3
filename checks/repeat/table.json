@@ -1,0 +1,31 @@
+{
+  "package": "internal/client",
+  "tests": ["TestDiscoveryFollowsLinkMadeAnew", "TestDiscoveryKeepsLinkThatFlaps"],
+  "root": true,
+  "arms": {
+    "plain": {
+      "commit": "HEAD^",
+      "tree": "b7efb425e255ac8336df088abf657dd251eb9f6c",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestDiscoveryFollowsLinkMadeAnew \\(": 1,
+        "^--- PASS: TestDiscoveryKeepsLinkThatFlaps \\(": 1
+      }
+    },
+    "race": {
+      "commit": "HEAD^",
+      "tree": "b7efb425e255ac8336df088abf657dd251eb9f6c",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestDiscoveryFollowsLinkMadeAnew \\(": 1,
+        "^--- PASS: TestDiscoveryKeepsLinkThatFlaps \\(": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "plain-8", "arm": "plain", "processes": 200, "at_once": 8 },
+    { "name": "plain-32", "arm": "plain", "processes": 200, "at_once": 32 },
+    { "name": "race-8", "arm": "race", "processes": 200, "at_once": 8 },
+    { "name": "race-32", "arm": "race", "processes": 200, "at_once": 32 }
+  ]
+}
