@@ -114,7 +114,7 @@ func (c *Client) refuseWhilePending(verb string) error {
 	if c.pending.refusal != nil {
 		reason = "was refused and still waits for the reconciler's decision on the cap.table before the reload to be recorded"
 	}
-	return fmt.Errorf("control: the reload of %s asked at %s %s, so this node cannot %s until ranet3 status shows how that reload ended",
+	return fmt.Errorf("control: the reload of %s asked at %s %s, so this node cannot %s until ranet3 status --long shows how that reload ended",
 		c.pending.run.path, stamp(c.pending.run.asked), reason, verb)
 }
 

@@ -143,7 +143,7 @@ func pendingReloadOf(t *testing.T, prepare func(*Client, *reconcilerStandIn, *co
 	// the answer the reload outlasts its wait for is held back, so a reload that waits for it never returns
 	within(t, "the reload to answer pending once its wait has ended", func() { result, err = c.Reload(context.Background()) })
 	const reason = "the reload outlasted its wait for the reconciler"
-	detail := "The reload of " + path + " was pending when its wait ended. Check ranet3 status for the recorded outcome."
+	detail := "The reload of " + path + " was pending when its wait ended. Check ranet3 status --long for the recorded outcome."
 	if err != nil || len(result.Acted) != 0 || len(result.Missed) != 1 || result.Missed[0].Entry != path ||
 		result.Missed[0].Reason != reason || result.Detail != detail {
 		t.Fatalf("the reload answered %+v and %v, want %q missed for %q with detail %q", result, err, path, reason, detail)
@@ -398,7 +398,7 @@ func TestPendingReloadRefusedPastItsTableHandsTheTableBack(t *testing.T) {
 				default:
 				}
 				want := "control: the reload of " + held.path + " asked at " + stamp(before.Since) + " " + reason +
-					", so this node cannot reload again until ranet3 status shows how that reload ended"
+					", so this node cannot reload again until ranet3 status --long shows how that reload ended"
 				if refused == nil || refused.Error() != want {
 					t.Errorf("reload after receipt while %s returned %v, want %q", before.State, refused, want)
 				}
@@ -482,7 +482,7 @@ func (held *heldReload) checkBlockedVerbs(t *testing.T, reason string) {
 	refusedFor := func(what string, err error, verb string) {
 		t.Helper()
 		want := "control: the reload of " + held.path + " asked at " + stamp(before.Since) + " " + reason +
-			", so this node cannot " + verb + " until ranet3 status shows how that reload ended"
+			", so this node cannot " + verb + " until ranet3 status --long shows how that reload ended"
 		if err == nil || err.Error() != want {
 			t.Errorf("%s while %s returned %v, want %q", what, before.State, err, want)
 		}
