@@ -23,7 +23,7 @@ func discoveryPlatformReady() error {
 	if err != nil {
 		return fmt.Errorf("read IPv4 forwarding for discovery: %w", err)
 	}
-	if value != 0 {
+	if value == 0 {
 		return errDiscoveryForwarding
 	}
 	return nil
