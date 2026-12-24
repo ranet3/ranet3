@@ -1386,8 +1386,8 @@ func TestStopLeavesTheTableOfAPendingReloadOrRunsTheRestOfAConfirmedOne(t *testi
 	})
 }
 
-// The node's Leave hook, as ReconcilerOf wires it, reaches the reconciler. Without it a stop counts every pending table as
-// left, one the reconciler had confirmed among them.
+// ReconcilerOf sets the Leave hook, and the hook answers false for a reconciler that owes no answer. With no hook set a stop
+// counts every pending table as left, one the reconciler had confirmed among them.
 func TestReconcilerOfWiresTheLeaveOfATable(t *testing.T) {
 	leave := ReconcilerOf(&kernel.Reconciler{}).Leave
 	if leave == nil {
