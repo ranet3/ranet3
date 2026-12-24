@@ -326,10 +326,11 @@ laptop's do when it moves from Wi-Fi to a dock or a DHCP lease brings another
 address, since the RANet3 peer it dialed follows it. When the addresses of the
 end that was dialed change, the dialing end follows only while its own `NAT` is
 `none`. While that is `behind` or `unknown`, what the dialing end sends still
-goes to the old address. That traffic is lost, as a rule until the session ends,
-which can take an hour or more, as
-[endpoint updates](design/protocol-deviations.md#endpoint-updates) gives. To end
-the loss sooner, run
+goes to the old address, and is lost while the peer does not receive there. The
+dialing end checks that address. The session goes on if the peer's answer
+arrives and ends if none does.
+[Endpoint updates](design/protocol-deviations.md#endpoint-updates) gives the
+times. To end the loss sooner, run
 [`ranet3 redial <session>`](control-socket.md#acting-on-a-running-node) on the
 dialing end, with the path `ranet3 sessions` shows. That helps where the
 [endpoint](trust.md#endpoint) in the trust document gives the peer's new
@@ -364,6 +365,10 @@ session's traffic from the other address still reaches the peer, the session
 works, and it stays there until a followed request or answer reaches the
 address. Each answer to a request that reaches the address is sent from the
 address itself first, so answers leave from it as soon as it routes again.
+
+A session this node dialed that keeps the endpoint of a peer that moved asks at
+that endpoint and ends where nobody answers, as
+[endpoint updates](design/protocol-deviations.md#endpoint-updates) gives.
 
 A session that cannot send at all, because the host has no route to the peer,
 holds while its liveness check retransmits on the usual schedule, and ends once
