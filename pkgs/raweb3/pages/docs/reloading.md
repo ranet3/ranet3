@@ -209,9 +209,13 @@ The refusal preserves any extra context or error received with the notice,
 including a failure to restore the previous policy.
 
 If a step fails after confirmation but before publication, the daemon keeps the
-previous configuration selected and asks for its table back. The reconciler can
-refuse that request too. If the daemon ends this wait without taking the answer
-and records `restoring`, the reload is already refused. The refusal includes
+previous configuration selected. It asks for the previous table back unless the
+filter took its request behind the new table and the readback failed, or a
+filter request ahead of the previous table fails, as
+[prepublication failures](#prepublication-failures) gives. The reconciler can
+refuse the previous table too. If the daemon ends this wait without taking the
+answer and records `restoring`, the reload is already refused. The refusal
+includes
 `config: the daemon has not recorded a result for restoring the previous cap.table`.
 The daemon keeps the original refusal even if restoration succeeds and adds any
 error it gets putting the table, filter or tun MTU back.
@@ -478,8 +482,8 @@ apart from the file the node serves. A way back that fails at the table or at
 the filter, or whose table goes unanswered, counts the same where the overlay
 did not move, with no second overlay for the filter to hold, and so does a
 filter that refuses to go back behind a table the reconciler refused. So does a
-way back that ends at its first request because the filter refused it: the
-reconciler then keeps the reload's table, and the filter stays as the reload
+way back that ends because the filter refused a request ahead of the old table:
+the reconciler then keeps the reload's table, and the filter stays as the reload
 left it. A way back that fails at the tun MTU alone does not count, as
 [prepublication failures](#prepublication-failures) gives. The node keeps
 serving. The state ends once the reconciler has confirmed a later reload's
@@ -908,15 +912,17 @@ refused, one that waited behind this reload among them, while `down` and
 `disable` still act.
 
 The `daemon.reload` event carries the error in `err` and the step that failed in
-`stage`, `retable`, `reborder` or `tun mtu`. A request the filter refuses before
-it takes it does not close the client. Ahead of the table it ends the reload
-with nothing handed to the reconciler. Behind the table, the daemon asks for the
-previous table back and, once the reconciler has taken it, has the filter follow
-under the old file's border. Overlays an earlier reload left the filter on go
-only where the reconciler confirmed that table. Where the reconciler does not
-take the table, the filter stays as its last request left it, on both overlays
-under the old file's rules. A border the reload leaves unchanged asks the filter
-nothing, unless an earlier reload left the reconciler's table
+`stage`, `retable`, `reborder` or `tun mtu`. The event at the end of `restoring`
+has `retable back` there, as [debug events](development/debug.md#events) gives.
+A request the filter refuses before it takes it does not close the client. Ahead
+of the table it ends the reload with nothing handed to the reconciler. Behind
+the table, the daemon asks for the previous table back and, once the reconciler
+has taken it, has the filter follow under the old file's border. Overlays an
+earlier reload left the filter on go only where the reconciler confirmed that
+table. Where the reconciler does not take the table, the filter stays as its
+last request left it, on both overlays under the old file's rules. A border the
+reload leaves unchanged asks the filter nothing, unless an earlier reload left
+the reconciler's table
 [apart from the served file](#an-overlay-that-moves-under-captable).
 
 Where the device refuses the new tun MTU, the daemon tries to put the prior MTU
@@ -936,14 +942,14 @@ and the row goes from `pending` to `refused`. In each of the 3 the filter then
 runs the old file's rules, which the node still serves, with both overlays held
 where the overlay moved, as
 [an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
-gives. Where the filter refuses the first request of the way back before it
-takes it, the way back ends there, as a reload does ahead of its table. The
-daemon does not ask for the previous table, the reconciler keeps the reload's,
-the filter stays as the reload left it, and the error says the old policy could
-not be restored. A node the way back stopped starts again from the file on disk.
-A start sets the tun MTU as it opens the device. Where the device refuses it
-there too, the start fails, and the service manager keeps trying until the file
-or the host changes.
+gives. Where the way back asks the filter ahead of the old table and the filter
+refuses that request before it takes it, the way back ends there, as a reload
+does ahead of its table. The daemon does not ask for the previous table, the
+reconciler keeps the reload's, the filter stays as the reload left it, and the
+error says the old policy could not be restored. A node the way back stopped
+starts again from the file on disk. A start sets the tun MTU as it opens the
+device. Where the device refuses it there too, the start fails, and the service
+manager keeps trying until the file or the host changes.
 
 A reload refused inside its waits whose way back failed stays in `ranet3 status`
 as a `Reload` row reading `refused`, with the refusal in its note. The node then
@@ -959,8 +965,8 @@ the row stays until the next reload starts, and past that start too while an
 earlier reload's table is still apart from the served file's.
 
 If the daemon handed the reconciler a table, see
-[restoration](routing.md#sourced-routing-on-linux) for the return to the prior
-table on either failure and [A pending reload](#a-pending-reload) for what the
+[restoration](routing.md#sourced-routing-on-linux) for when the daemon asks for
+the prior table back and [A pending reload](#a-pending-reload) for what the
 refusal includes if that return is still outstanding.
 
 ### Checks on the file
