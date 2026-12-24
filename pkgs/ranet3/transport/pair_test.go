@@ -697,6 +697,47 @@ func TestNetworkChangeClosesEveryPairSocket(t *testing.T) {
 	}
 }
 
+// while a change of the host's network closes the sockets connected before it, the count is neither the one before the change nor the one after it
+// so the change voids what a session learned before it ahead of the first close, and what a send during the closes brings behind the last one
+// the hub records each close as it drops the sockets, so a count that moves between two closes shows at the first record or at the last
+func TestNetworkChangeCountsBeforeAndAfterItsCloses(t *testing.T) {
+	var hub *Hub
+	var during []uint64
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare(), Events: func(kind string, _ ...slog.Attr) {
+		if kind == "transport.pair.closed" {
+			during = append(during, hub.Network())
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	fakePairs(hub)
+	const pairs = 2
+	for range pairs {
+		at := listenPeer(t, "udp4", "127.0.0.1").LocalAddr().(*net.UDPAddr)
+		mux, err := hub.NewMux(at.IP, at.Port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		openNow(mux)
+	}
+	before := hub.Network()
+	hub.NetworkChanged()
+	after := hub.Network()
+	if len(during) != pairs {
+		t.Fatalf("the change recorded %d closes, want %d, so this proves nothing", len(during), pairs)
+	}
+	for i, count := range during {
+		if count == before {
+			t.Errorf("close %d came at the count %d from before the change", i+1, count)
+		}
+		if count == after {
+			t.Errorf("close %d came at the count %d from after the change", i+1, count)
+		}
+	}
+}
+
 // a socket that carried nothing for a whole sweep closes, and the pair opens one again once busy
 func TestIdlePairClosesItsSocket(t *testing.T) {
 	hub, _, mux := pairHub(t, "udp4", "127.0.0.1")
