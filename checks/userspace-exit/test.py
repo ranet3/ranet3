@@ -114,6 +114,8 @@ RECONNECTING = (
     "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
 )
 RECONNECTS = 20
+# the only tests that may log a reconnect or the summary of theirs
+RECONNECTED = tuple(f"{name}/{family}" for name in RECONNECTING for family in ("ipv4", "ipv6"))
 GO_MESSAGES = {
     "carrier_linux_test.go": r"rig: carrier echo after " + TIME,
     "limit.go": (r"the spare address opened its \d+ flows 128 at a time in " + TIME
@@ -203,7 +205,7 @@ def accept_result(mode, names, missing, status, out):
         if match:
             source, message = match[1], match[2]
             if source == "errors_linux_test.go":
-                assert mode == "main" and missing and EXTENSION in started and EXTENSION not in results, \
+                assert mode == "main" and missing and latest == EXTENSION and EXTENSION not in results, \
                     "unexpected extension diagnostic"
                 path = missing[0]
                 assert message == f"set {path}: open {path}: no such file or directory" and reason == 0, \
@@ -212,6 +214,7 @@ def accept_result(mode, names, missing, status, out):
             else:
                 assert started - results.keys() and source in GO_MESSAGES \
                     and re.fullmatch(GO_MESSAGES[source], message), f"unexpected test log at line {number}"
+                assert source != "timewait_linux_test.go" or latest in RECONNECTED, f"reconnects are logged under {latest}"
                 reconnect = re.fullmatch(r"reconnect (\d+) port .* with (\d+) SYNs", message)
                 if reconnect:
                     taken, tried = syns.setdefault(latest, {}), int(reconnect[1])
@@ -226,7 +229,7 @@ def accept_result(mode, names, missing, status, out):
         assert extension == want, f"{EXTENSION} is {extension}, want {want}"
     assert {name for name in names if results.get(name) == "PASS"} == set(names), f"{mode} did not pass all selected tests"
     assert summary == "PASS" and status == 0, f"{mode} invocation exited with {status}"
-    for name in (f"{name}/{family}" for name in RECONNECTING if name in names for family in ("ipv4", "ipv6")):
+    for name in (name for name in RECONNECTED if name.split("/", 1)[0] in names):
         taken = syns.get(name, {})
         wrong = sorted(taken.keys() ^ set(range(RECONNECTS)))
         assert not wrong, f"{name}: reconnects {wrong} are missing or unexpected"
@@ -291,32 +294,45 @@ def self_test_acceptance():
         except AssertionError:
             continue
         raise AssertionError("accepted an echo run with a skip, a fence or namespace comparison failure or an unselected test")
-    reconnects = (
-        "TIME_WAIT 39\u00b5s after the close, second connection {result} in 9.34ms with {syns} SYNs",
-        "endpoint TIME-WAIT 14.761ms after the close, leaf FIN seq 7 (seen true), new SYN seq 9 after it true, "
-        "endpoint at the SYN TIME-WAIT aborted true, reset toward the leaf {resets} with ack 8 (FIN plus one true), "
-        "second connection {result} in 9.34ms with {syns} SYNs",
-        "summary: {completed} of 20 second connections completed within 900ms, {first} on one SYN, "
-        "20 drew a reset acking the FIN plus one",
-    )
+    kept = "TIME_WAIT 39\u00b5s after the close, second connection {result} in 9.34ms with {syns} SYNs"
+    aborted = ("endpoint TIME-WAIT 14.761ms after the close, leaf FIN seq 7 (seen true), new SYN seq 9 after it true, "
+               "endpoint at the SYN TIME-WAIT aborted true, reset toward the leaf {resets} with ack 8 (FIN plus one true), "
+               "second connection {result} in 9.34ms with {syns} SYNs")
     usual = {"result": "<nil>", "syns": 1, "resets": 1, "completed": 20, "first": 20}
+    every = tuple(range(RECONNECTS))
+
+    def record(number, form=kept, **changed):
+        return f"    timewait_linux_test.go:211: reconnect {number} port {43000 + number}: {form.format(**usual | changed)}\n"
+
+    def summary(**changed):
+        return ("    timewait_linux_test.go:165: summary: {completed} of 20 second connections completed within 900ms, "
+                "{first} on one SYN, 20 drew a reset acking the FIN plus one\n").format(**usual | changed)
+
+    def reconnecting(name, **logged):
+        """a passed run of name, each family of which logs what logged has for it, or every reconnect on one SYN"""
+        output = f"=== RUN   {name}\n"
+        for family in ("ipv4", "ipv6"):
+            output += f"=== RUN   {name}/{family}\n" + logged.get(family, "".join(map(record, every)))
+        return output + "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
+
     for changed, accepted in (
         ({}, True), ({"syns": 2}, True), ({"first": 17}, True), ({"first": 10}, True), ({"first": 9}, False),
         ({"first": 0}, False), ({"syns": 0}, False), ({"syns": 3}, False), ({"syns": 12}, False), ({"resets": 2}, False),
         ({"result": "i/o timeout"}, False), ({"completed": 19}, False), ({"first": 21}, False),
     ):
-        output = "=== RUN   TestReconnect\n"
-        for number, line in enumerate(reconnects):
-            start = "" if line.startswith("summary") else f"reconnect {number} port 43000: "
-            output += f"    timewait_linux_test.go:204: {start}{line.format(**usual | changed)}\n"
-        output += "--- PASS: TestReconnect (0.01s)\nPASS\n"
-        try:
-            accept_result("main", ("TestReconnect",), [], 0, output)
-        except AssertionError:
-            assert not accepted, f"refused a reconnect with {changed}"
-            continue
-        assert accepted, f"accepted a reconnect with {changed}"
-    every = tuple(range(RECONNECTS))
+        logged = record(0, **changed) + record(1, aborted, **changed) + "".join(map(record, every[2:])) + summary(**changed)
+        got = refusal("main", RECONNECTING[:1], [], 0, reconnecting(RECONNECTING[0], ipv4=logged))
+        want = None if accepted else "unexpected test log at line"
+        assert (got and got.rsplit(" ", 1)[0]) == want, f"a reconnect with {changed}: refused by {got!r}, want {want!r}"
+    # one reconnect or summary too many, logged under a test that makes none beside a complete run of one that does
+    for name in RECONNECTING:
+        for line in (record(7), summary()):
+            for latest, output in (
+                ("TestSooner", sooner.replace("\n", "\n" + line, 1) + reconnecting(name)),
+                (name, sooner + reconnecting(name).replace("\n", "\n" + line, 1)),
+            ):
+                got, want = refusal("main", ("TestSooner", name), [], 0, output), f"reconnects are logged under {latest}"
+                assert got == want, f"{line!r} under {latest}: refused by {got!r}, want {want!r}"
     # the numbers of a family's records in their order, how many of them from the first on took one SYN where the rest took
     # two, and why the run is refused
     for numbers, once, reason in (
@@ -329,20 +345,17 @@ def self_test_acceptance():
         (every + (7,), 21, "reconnect 7 is recorded twice"),
     ):
         for name, family in ((name, family) for name in RECONNECTING for family in ("ipv4", "ipv6")):
-            output = f"=== RUN   {name}\n"
-            for tried in ("ipv4", "ipv6"):
-                output += f"=== RUN   {name}/{tried}\n"
-                for at, number in enumerate(numbers if tried == family else every):
-                    line = reconnects[0].format(**usual | {"syns": 2 if tried == family and at >= once else 1})
-                    output += f"    timewait_linux_test.go:211: reconnect {number} port {43000 + number}: {line}\n"
-            output += "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
-            got, want = refusal("main", (name,), [], 0, output), reason and f"{name}/{family}: {reason}"
+            logged = "".join(record(number, syns=1 if at < once else 2) for at, number in enumerate(numbers))
+            got = refusal("main", (name,), [], 0, reconnecting(name, **{family: logged}))
+            want = reason and f"{name}/{family}: {reason}"
             assert got == want, \
                 f"{name}/{family} with reconnects {numbers}, {once} on one SYN: refused by {got!r}, want {want!r}"
     parent = EXTENSION.split("/", 1)[0]
     lacks = [f"    errors_linux_test.go:292: set {path}: open {path}: no such file or directory\n" for path in EXTENSION_SYSCTLS]
-    # the sysctls the guest lacks, what the extension subtest logs, its result or None where it did not run, and why the run
-    # is refused
+    # what a sibling logs that starts once the extension subtest has
+    sibling = f"=== RUN   {parent}/plain\n{lacks[0]}--- PASS: {parent}/plain (0.01s)\n"
+    # the sysctls the guest lacks, what is logged behind the start of the extension subtest, its result or None where it did
+    # not run, and why the run is refused
     for missing, logged, kind, reason in (
         ((), "", "PASS", None),
         ((), "", None, f"{EXTENSION} is absent, want PASS"),
@@ -351,6 +364,7 @@ def self_test_acceptance():
         (EXTENSION_SYSCTLS[1:], lacks[1], "SKIP", None),
         (EXTENSION_SYSCTLS, "", "SKIP", "unexpected SKIP at line 4"),
         (EXTENSION_SYSCTLS, lacks[1], "SKIP", "unexpected extension diagnostic"),
+        (EXTENSION_SYSCTLS, sibling, "SKIP", "unexpected extension diagnostic"),
         (EXTENSION_SYSCTLS, "", None, f"{EXTENSION} is absent, want SKIP"),
         (EXTENSION_SYSCTLS, "", "PASS", f"{EXTENSION} is PASS, want SKIP"),
     ):
