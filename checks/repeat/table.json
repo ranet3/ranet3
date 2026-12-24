@@ -1,0 +1,41 @@
+{
+  "package": "cmd/ranet3",
+  "tests": ["TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks"],
+  "root": true,
+  "arms": {
+    "plain": {
+      "commit": "HEAD^",
+      "tree": "eeb096b76fff5a2b808f5fba9d59723f7e179d86",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "the run in a network namespace of its own passed:$": 2,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 2
+      }
+    },
+    "race": {
+      "commit": "HEAD^",
+      "tree": "eeb096b76fff5a2b808f5fba9d59723f7e179d86",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "the run in a network namespace of its own passed:$": 2,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 2
+      }
+    }
+  },
+  "jobs": [
+    { "name": "plain-4", "arm": "plain", "processes": 200, "at_once": 4 },
+    { "name": "plain-8", "arm": "plain", "processes": 200, "at_once": 8 },
+    { "name": "race-4", "arm": "race", "processes": 200, "at_once": 4 },
+    { "name": "race-8", "arm": "race", "processes": 200, "at_once": 8 }
+  ]
+}
