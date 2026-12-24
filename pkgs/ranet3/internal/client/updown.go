@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 )
 
@@ -141,9 +142,14 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	c.runningMu.Lock()
 	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
-	if applyErr == nil {
+	switch stopping := c.refuseWhileStopping("go up"); {
+	case stopping == nil || errors.Is(applyErr, kernel.ErrStopping):
+	case applyErr == nil:
 		// a start that waits for no pass succeeds even where the daemon began to stop during it
-		applyErr = c.refuseWhileStopping("go up")
+		applyErr = stopping
+	default:
+		// on one line, since the command shows the first line of an error alone
+		applyErr = fmt.Errorf("%w, and the start failed: %w", stopping, applyErr)
 	}
 	if applyErr == nil {
 		// a flag somebody removed during the pass is gone, which is all up asks of it
