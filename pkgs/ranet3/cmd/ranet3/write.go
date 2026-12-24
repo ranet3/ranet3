@@ -90,11 +90,12 @@ page for pass waits.`, false),
 Disabled subsystems stay disabled. If up starts the reconciler, its
 next pass handles the addresses, rules, routes and kill switch. Under
 cap.table.sourced, up waits for that pass. If the pass fails or
-the start is withdrawn, up fails. The daemon marks the node down
-again and asks the reconciler to stop, which waits as a down does
-where the daemon stops after a failure of the mesh. An unfinished
-pass can still write to the kernel. Route withdrawal and cleanup may
-still be due.
+the start is withdrawn, up fails. If the daemon begins to stop during
+the start, up fails even where it waits for no pass. In each case the
+daemon marks the node down again and asks the reconciler to stop,
+which waits as a down does where the daemon stops after a failure of
+the mesh. An unfinished pass can still write to the kernel. Route
+withdrawal and cleanup may still be due.
 
 If up cannot remove the down flag after a committed start, the node
 stays down. On success the node resumes Babel, answering and dialing
@@ -165,9 +166,11 @@ func (r *reader) redialCommand() *cobra.Command {
 		Use:   "redial [peer]",
 		Short: "Reconnect to a peer now",
 		Long: `This drops the sessions held for the peer and sets its dialers going at
-once, instead of after the reconnect delay. Pass --all to do this for every
-peer, which helps after a network change the node did not see, such as a
-captive portal that left every address and route in place.`,
+once, instead of after the reconnect delay. This helps when a peer this
+node dialed has moved to an address the session does not follow. Pass
+--all to do this for every peer, which helps after a network change the
+node did not see, such as a captive portal that left every address and
+route in place.`,
 		Args:              peerOrAll(&all),
 		ValidArgsFunction: r.completePeers,
 		RunE: func(cmd *cobra.Command, args []string) error {

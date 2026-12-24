@@ -518,14 +518,16 @@ Each verb acts as follows:
 - `disable responder` refuses the next handshake and leaves the sessions this
   node already holds alone.
 - `redial` is for a peer that dials this node and cannot be dialed back. Such a
-  peer does not retry on its own. `redial` drops what this node holds for that
-  peer and sets its dialers going at once, instead of after the reconnect delay.
-  It waits 2 seconds at most for each session's Delete to be answered. Where an
-  earlier request to the peer is still unanswered then, the session closes
-  without its Delete, as [IKE limits](design/limits.md#ike) gives. A peer that
-  only dials in then keeps its session, and does not dial again, until its own
-  liveness check fails, 72 to 82 seconds after it last heard this node for a
-  RANet3 peer with the default timers.
+  peer does not retry on its own. `redial` is also for a peer this node dialed
+  that has moved to an address the session does not follow, as
+  [moving hosts](platforms.md#moving-hosts) describes. `redial` drops what this
+  node holds for that peer and sets its dialers going at once, instead of after
+  the reconnect delay. It waits 2 seconds at most for each session's Delete to
+  be answered. Where an earlier request to the peer is still unanswered then,
+  the session closes without its Delete, as [IKE limits](design/limits.md#ike)
+  gives. A peer that only dials in then keeps its session, and does not dial
+  again, until its own liveness check fails, 72 to 82 seconds after it last
+  heard this node for a RANet3 peer with the default timers.
 - `redial --all` does the same for every session and every dialer. It is for a
   network change the node's watch cannot see, such as a captive portal that
   changes no address or route.
