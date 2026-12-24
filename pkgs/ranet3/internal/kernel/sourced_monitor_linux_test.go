@@ -731,8 +731,9 @@ func TestNetlinkSourcedSampleWaitsOutAPassThatReadTheFilter(t *testing.T) {
 			}
 		}
 		s := awaitSourced(t, r, releasedAt, waitBudget, "no sample after the released pass stored its time", func(s sourcedSample) bool { return !s.passAt.Before(stored.At) })
-		if !s.passAt.Equal(stored.At) || !s.healthy() || !s.enforcing {
-			t.Errorf("after the released pass stored its time at %s the sample reads %s, want that pass's time, the filter held and enforced", stored.At.Format("15:04:05.000"), s)
+		// a pass the monitor woke behind the released one can have ended before the sample
+		if !s.healthy() || !s.enforcing {
+			t.Errorf("after the released pass stored its time at %s the sample reads %s, want the filter held and enforced", stored.At.Format("15:04:05.000"), s)
 		}
 	})
 }
