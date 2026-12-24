@@ -1034,6 +1034,38 @@ func TestUpWhoseStartFailsBesideAStopNamesBoth(t *testing.T) {
 	}
 }
 
+// an up that fails names what its own stop left ahead of why it failed, so the first line, which is all the command shows,
+// holds it also where the start failed for several reasons, each on a line of its own
+func TestUpNamesWhatItsStopLeftOnTheFirstLine(t *testing.T) {
+	c, _, _ := downable(t, t.TempDir())
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	address, route := errors.New("kernel: the address did not go in"), errors.New("kernel: the route did not go in")
+	left := errors.New("kernel: the kill switch still stands")
+	c.SetReconciler(Reconciler{DropHold: func() {}, Enable: func(_ context.Context, on bool) error {
+		if !on {
+			return left
+		}
+		c.MarkStopping()
+		return errors.Join(address, route)
+	}})
+	result, err := c.Up(context.Background())
+	for _, part := range []error{left, address, route} {
+		if !errors.Is(err, part) {
+			t.Errorf("the up answered %+v and %v, which does not hold %v", result, err, part)
+		}
+	}
+	first, _, _ := strings.Cut(fmt.Sprint(err), "\n")
+	if want := "control: this node could not go up, and its reconciler did not finish stopping: " + left.Error() +
+		", after the up failed: control: this node is stopping, so it cannot go up, and the start failed: " + address.Error(); first != want {
+		t.Errorf("the first line of the up's answer is %q, want %q", first, want)
+	}
+	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() {
+		t.Errorf("the up left the node down %t and its flag %v, want it down with its flag", c.IsDown(), err)
+	}
+}
+
 // a verb that waits for the last withdrawal of a failed mesh gives up as its caller leaves, and the node's locks are free
 // again: a down, a disable of the reconciler, a repeat of it and an up on its way back
 func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {

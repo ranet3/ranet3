@@ -166,7 +166,11 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 		stopErr := c.applyInstalledLocked(ctx)
 		c.runningMu.Unlock()
 		c.leave()
-		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
+		if stopErr != nil {
+			// ahead of applyErr, which can hold several lines, since the command shows the first line of an error alone
+			return control.Result{}, fmt.Errorf("control: this node could not go up, and its reconciler did not finish stopping: %w, after the up failed: %w", stopErr, applyErr)
+		}
+		return control.Result{}, fmt.Errorf("control: could not go up: %w", applyErr)
 	}
 	c.syncMesh()
 	c.noteMove(false, control.CauseRequest, time.Time{}, 0)
