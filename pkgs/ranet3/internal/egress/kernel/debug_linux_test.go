@@ -7,6 +7,7 @@ package kernel_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -138,10 +139,10 @@ func awaitPasses(t *testing.T, exit egress.Exit) {
 // readDebug calls debug from debugReaders threads, each joined to host's
 // namespace and reading in a loop until the returned function is called,
 // which answers each read error by the reads that answered it, no error under
-// ""
-func readDebug(t *testing.T, host *netnstest.Thread, debug func(*netnstest.Thread) egress.ExitDebug) (stop func() map[string]int) {
+// "", and the reads that found no rule held
+func readDebug(t *testing.T, host *netnstest.Thread, debug func(*netnstest.Thread) egress.ExitDebug) (stop func() (map[string]int, int)) {
 	var mu sync.Mutex
-	errs := map[string]int{}
+	errs, bare := map[string]int{}, 0
 	done := make(chan struct{})
 	var readers sync.WaitGroup
 	for range debugReaders {
@@ -156,16 +157,21 @@ func readDebug(t *testing.T, host *netnstest.Thread, debug func(*netnstest.Threa
 				read := debug(reader)
 				mu.Lock()
 				errs[read.ReadErr]++
+				if !slices.ContainsFunc(read.Rules, held) {
+					bare++
+				}
 				mu.Unlock()
 			}
 		})
 	}
-	return func() map[string]int {
+	return func() (map[string]int, int) {
 		close(done)
 		readers.Wait()
-		return errs
+		return errs, bare
 	}
 }
+
+func held(rule egress.RuleReading) bool { return rule.Held }
 
 // A datagram this host sends from its mesh address out of its uplink crosses
 // the rule translating that address, and a debug read finds the rule's
@@ -204,34 +210,49 @@ func TestDebugReadsBesidePassesAndAnotherReader(t *testing.T) {
 	runDebugExit(t, exit)
 	stop := readDebug(t, host, debug)
 	awaitPasses(t, exit)
-	if errs := stop(); errs[""] == 0 || len(errs) != 1 {
+	if errs, _ := stop(); errs[""] == 0 || len(errs) != 1 {
 		t.Errorf("the reads answered %v by their read error, want every one read", errs)
 	}
 }
 
 // Reads go on while the exit stops and after Run has returned, which closed
-// the backend's sockets: each reads the rules or finds a table the stop
-// removed between the read's look at the tables and its read of one, and a
-// read after the stop finds no rule held. The mesh device goes ahead of the
-// stop, as a tun goes with the mesh, so the stop withdraws.
+// the backend's sockets. Where the mesh device goes ahead of the stop, as a tun
+// goes with the mesh, the stop withdraws: each read reads the rules or finds a
+// table the stop removed between the read's look at the tables and its read of
+// one, and a read after the stop finds no rule held. Where the device stays, the
+// stop leaves its stopped rules and removes the source guard's table alone, and
+// every read, those across that removal too, finds rules held.
 func TestDebugReadsAcrossTheExitsStop(t *testing.T) {
-	exit, debug, host, _ := debugExit(t, schema.MinPassInterval)
-	stopExit := runDebugExit(t, exit)
-	stopReads := readDebug(t, host, debug)
-	awaitPasses(t, exit)
-	if err := host.Do(func() error { return netnstest.DelLink("ranet0") }); err != nil {
-		t.Fatalf("delete the mesh device: %v", err)
-	}
-	stopExit()
-	errs := stopReads()
-	after := debug(netnstest.JoinThread(t, host.Path))
-	if after.ReadErr != "" || slices.ContainsFunc(after.Rules, func(rule egress.RuleReading) bool { return rule.Held }) {
-		t.Fatalf("a debug read after Run returned answers %q and the rules %+v, want none held", after.ReadErr, after.Rules)
-	}
-	for err, reads := range errs {
-		removed := strings.HasPrefix(err, "egress: read table ") && strings.HasSuffix(err, ": "+syscall.ENOENT.Error())
-		if err != "" && !removed {
-			t.Errorf("%d reads across the stop answered %q, want the rules or a table the stop removed", reads, err)
-		}
+	for _, withdraws := range []bool{true, false} {
+		t.Run(fmt.Sprintf("withdraws %t", withdraws), func(t *testing.T) {
+			exit, debug, host, _ := debugExit(t, schema.MinPassInterval)
+			stopExit := runDebugExit(t, exit)
+			stopReads := readDebug(t, host, debug)
+			awaitPasses(t, exit)
+			if withdraws {
+				if err := host.Do(func() error { return netnstest.DelLink("ranet0") }); err != nil {
+					t.Fatalf("delete the mesh device: %v", err)
+				}
+			}
+			stopExit()
+			errs, bare := stopReads()
+			after := debug(netnstest.JoinThread(t, host.Path))
+			if after.ReadErr != "" || slices.ContainsFunc(after.Rules, held) == withdraws {
+				t.Fatalf("a debug read after Run returned answers %q and the rules %+v, want no error and rules held %t", after.ReadErr, after.Rules, !withdraws)
+			}
+			if !withdraws && bare != 0 {
+				t.Errorf("%d reads found no rule held, where the stop leaves its stopped rules", bare)
+			}
+			want := "the rules"
+			if withdraws {
+				want += " or that the translator's table went"
+			}
+			for err, reads := range errs {
+				removed := withdraws && strings.HasPrefix(err, "egress: read table ") && strings.HasSuffix(err, ": "+syscall.ENOENT.Error())
+				if err != "" && !removed {
+					t.Errorf("%d reads across the stop answered %q, want %s", reads, err, want)
+				}
+			}
+		})
 	}
 }
