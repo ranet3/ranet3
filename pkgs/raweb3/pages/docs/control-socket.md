@@ -717,8 +717,11 @@ recorded time if missing. If either step fails, the command fails and the node
 stays down. A restart without the flag can bring it up.
 
 With the flag in place, `up` starts the reconciler if configured and enabled,
-then enables any configured exit. If the start fails or is withdrawn, `up` does
-not remove the flag and the node stays down. If someone else removed the flag
+then enables any configured exit. If the start fails or is withdrawn, or the
+daemon begins to stop during it, `up` does not remove the flag and the node
+stays down. A restart by the service manager is such a stop too. The error then
+names the stop, the next start comes up down and `up` has to be repeated. The
+daemon can end before it has sent that reply. If someone else removed the flag
 during that attempt, repeat `down` before restarting the daemon to restore the
 flag with the recorded time. If the write fails, the node stays down, but a
 restart can bring it up. After the [start](reloading.md#a-pending-reload)

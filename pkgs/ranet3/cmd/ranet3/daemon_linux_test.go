@@ -2751,6 +2751,70 @@ func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testi
 	}
 }
 
+// An up without a key that a failure of the mesh overtakes during its start of the reconciler is refused, though that start
+// waits for no pass. The down's flag stays, so the next start comes up down and runs no kill switch.
+func TestUpOvertakenByAFailedMeshWithNoKey(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		warnLog(t)
+		f := writeDaemon(t, leafCaps)
+		was := before(t)
+		var parts daemonParts
+		code := admitted(t, f, parts.stages(), &parts.bus, kernel.FallbackHolding)
+		if status, answer := ask(t, f.opts.controlPath, http.MethodPost, control.PathDown, &control.Request{}); status != http.StatusOK {
+			t.Fatalf("down answered %d %q", status, answer)
+		}
+		waitTill(t, "the down's withdrawal", func() bool { return len(switchChains(t)) == 0 })
+		reached, release := make(chan struct{}), make(chan struct{})
+		reconciler := client.ReconcilerOf(parts.routes.Load())
+		enable := reconciler.Enable
+		reconciler.Enable = func(ctx context.Context, on bool) error {
+			if on {
+				close(reached)
+				<-release
+			}
+			return enable(ctx, on)
+		}
+		node := parts.node.Load()
+		node.SetReconciler(reconciler)
+		replied := make(chan error, 1)
+		go func() {
+			_, err := node.Up(context.Background())
+			replied <- err
+		}()
+		waitClosed(t, "the up's start of the reconciler", reached)
+		if err := netnstest.DelLink(daemonTUN); err != nil {
+			t.Fatal(err)
+		}
+		waitTill(t, "the stop for the failure behind the up", func() bool {
+			return slices.ContainsFunc(goroutines(), func(g string) bool {
+				status, _, _ := strings.Cut(g, "\n")
+				return strings.Contains(status, "[sync.Mutex.Lock") && strings.Contains(g, stackName((*client.Client).BeginStop))
+			})
+		})
+		close(release)
+		if err := <-replied; err == nil || !strings.Contains(err.Error(), "this node is stopping, so it cannot go up") {
+			t.Errorf("the up the failure overtook answered %v, want the refusal of a node that is stopping", err)
+		}
+		if got := exited(t, code); got != 1 {
+			t.Errorf("the daemon whose mesh failed exited %d, want 1", got)
+		}
+		if _, err := os.Stat(filepath.Join(f.opts.stateDir, "down")); err != nil {
+			t.Errorf("the up the failure overtook did not keep the down's flag: %v", err)
+		}
+		var again atomic.Pointer[events.Bus]
+		code = runAsync(f, watched(&again))
+		waitTill(t, "the next start", func() bool { return recorded(&again, "daemon.started") != 0 })
+		if downs, chains := recorded(&again, "node.down"), switchChains(t); downs != 1 || len(chains) != 0 {
+			t.Errorf("the next start recorded %d downs and runs the kill switch's chains %q, want the flag's down and none", downs, chains)
+		}
+		signalSelf(t, syscall.SIGTERM)
+		if got := exited(t, code); got != 0 {
+			t.Errorf("the next start exited %d after SIGTERM", got)
+		}
+		leftNothing(t, f, was)
+	})
+}
+
 // waitClosed waits for reached to close, failing t after daemonSettle
 func waitClosed(t *testing.T, what string, reached <-chan struct{}) {
 	t.Helper()
