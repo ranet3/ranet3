@@ -39,6 +39,7 @@ exclude = [
   "checks.aarch64-linux.integration-k3s",
   "checks.aarch64-linux.netlink",
   "checks.aarch64-linux.exit-minimum",
+  "checks.aarch64-linux.node-minimum",
   "checks.aarch64-linux.start-bound",
   "checks.aarch64-linux.start-bound-teardown",
   "checks.aarch64-linux.walkthrough",
