@@ -1,0 +1,91 @@
+{
+  "root": false,
+  "arms": {
+    "ike-plain": {
+      "commit": "HEAD^",
+      "tree": "ac10e12bbe4e81df807d8b959e3d69ed059a751c",
+      "race": false,
+      "package": "ike",
+      "tests": ["TestQuestionAfterANetworkChange", "TestSeenAnswerAcrossNetworkChange", "TestSeenInvalidatedSend", "TestSeenFirstSuccessfulSend", "TestSendReadsTheClockBeforeTheNetwork", "TestQuestionsKeepTheirInterval"],
+      "lines": {
+        "^--- PASS: TestQuestionAfterANetworkChange \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_answered_before_it \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_outstanding \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/liveness_check_outstanding \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/liveness_checks_held_back \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/several_changes_ahead_of_several_callers \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/changes_among_several_callers \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_first_sent_after_it \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/IKE_SA_rekeyed_between_two_questions \\(": 1,
+        "^--- PASS: TestSeenAnswerAcrossNetworkChange \\(": 1,
+        "^--- PASS: TestSeenInvalidatedSend \\(": 1,
+        "^    --- PASS: TestSeenInvalidatedSend/change_during_send \\(": 1,
+        "^    --- PASS: TestSeenInvalidatedSend/retransmission_after_a_change \\(": 1,
+        "^--- PASS: TestSeenFirstSuccessfulSend \\(": 1,
+        "^    --- PASS: TestSeenFirstSuccessfulSend/first_attempt \\(": 1,
+        "^    --- PASS: TestSeenFirstSuccessfulSend/retry_after_a_change \\(": 1,
+        "^--- PASS: TestSendReadsTheClockBeforeTheNetwork \\(": 1,
+        "^--- PASS: TestQuestionsKeepTheirInterval \\(": 1,
+        "the interval drew 200 cases$": 1
+      }
+    },
+    "ike-race": {
+      "commit": "HEAD^",
+      "tree": "ac10e12bbe4e81df807d8b959e3d69ed059a751c",
+      "race": true,
+      "package": "ike",
+      "tests": ["TestQuestionAfterANetworkChange", "TestSeenAnswerAcrossNetworkChange", "TestSeenInvalidatedSend", "TestSeenFirstSuccessfulSend", "TestSendReadsTheClockBeforeTheNetwork", "TestQuestionsKeepTheirInterval"],
+      "lines": {
+        "^--- PASS: TestQuestionAfterANetworkChange \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_answered_before_it \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_outstanding \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/liveness_check_outstanding \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/liveness_checks_held_back \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/several_changes_ahead_of_several_callers \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/changes_among_several_callers \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/last_question_first_sent_after_it \\(": 1,
+        "^    --- PASS: TestQuestionAfterANetworkChange/IKE_SA_rekeyed_between_two_questions \\(": 1,
+        "^--- PASS: TestSeenAnswerAcrossNetworkChange \\(": 1,
+        "^--- PASS: TestSeenInvalidatedSend \\(": 1,
+        "^    --- PASS: TestSeenInvalidatedSend/change_during_send \\(": 1,
+        "^    --- PASS: TestSeenInvalidatedSend/retransmission_after_a_change \\(": 1,
+        "^--- PASS: TestSeenFirstSuccessfulSend \\(": 1,
+        "^    --- PASS: TestSeenFirstSuccessfulSend/first_attempt \\(": 1,
+        "^    --- PASS: TestSeenFirstSuccessfulSend/retry_after_a_change \\(": 1,
+        "^--- PASS: TestSendReadsTheClockBeforeTheNetwork \\(": 1,
+        "^--- PASS: TestQuestionsKeepTheirInterval \\(": 1,
+        "the interval drew 200 cases$": 1
+      }
+    },
+    "transport-plain": {
+      "commit": "HEAD^",
+      "tree": "ac10e12bbe4e81df807d8b959e3d69ed059a751c",
+      "race": false,
+      "package": "transport",
+      "tests": ["TestNetworkChangeIsCountedOncePairSocketsAreGone"],
+      "lines": {
+        "^--- PASS: TestNetworkChangeIsCountedOncePairSocketsAreGone \\(": 1
+      }
+    },
+    "transport-race": {
+      "commit": "HEAD^",
+      "tree": "ac10e12bbe4e81df807d8b959e3d69ed059a751c",
+      "race": true,
+      "package": "transport",
+      "tests": ["TestNetworkChangeIsCountedOncePairSocketsAreGone"],
+      "lines": {
+        "^--- PASS: TestNetworkChangeIsCountedOncePairSocketsAreGone \\(": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "ike-plain-8", "arm": "ike-plain", "processes": 200, "at_once": 8 },
+    { "name": "ike-plain-32", "arm": "ike-plain", "processes": 200, "at_once": 32 },
+    { "name": "ike-race-8", "arm": "ike-race", "processes": 200, "at_once": 8 },
+    { "name": "ike-race-32", "arm": "ike-race", "processes": 200, "at_once": 32 },
+    { "name": "transport-plain-8", "arm": "transport-plain", "processes": 200, "at_once": 8 },
+    { "name": "transport-plain-32", "arm": "transport-plain", "processes": 200, "at_once": 32 },
+    { "name": "transport-race-8", "arm": "transport-race", "processes": 200, "at_once": 8 },
+    { "name": "transport-race-32", "arm": "transport-race", "processes": 200, "at_once": 32 }
+  ]
+}
