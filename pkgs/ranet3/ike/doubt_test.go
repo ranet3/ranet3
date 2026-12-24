@@ -477,6 +477,39 @@ func TestAnswerToACheckSentBeforeTheMoveEndsNoDoubt(t *testing.T) {
 	})(t)
 }
 
+// a view reads where the peer's last request from elsewhere came from and when the first one did, and nothing once an answer ended the doubt
+func TestOpenDoubtIsToldUntilAnAnswerEndsIt(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		p, _, _ := stayingPeer(t)
+		told := func(when string, want Doubt) {
+			t.Helper()
+			if got := p.session.OpenDoubt(); got != want {
+				t.Errorf("%s the session tells the doubt %+v, want %+v", when, got, want)
+			}
+		}
+		var atEvent Doubt
+		p.session.events = func(_, _ identity.Identity, kind string, _ ...slog.Attr) {
+			if kind == "ike.endpoint.doubted" {
+				atEvent = p.session.OpenDoubt()
+			}
+		}
+		told("before a move", Doubt{})
+		first, second := listenPeer(t), listenPeer(t)
+		opened := Doubt{From: addrOf(first.LocalAddr().(*net.UDPAddr)), Since: time.Now()}
+		movedRequest(p, first, 0)
+		if atEvent != opened {
+			t.Errorf("as the doubt's event goes out the session tells the doubt %+v, want %+v", atEvent, opened)
+		}
+		told("after a move", opened)
+		check := checkAtOnce(p)
+		time.Sleep(requestTimeout / 2)
+		movedRequest(p, second, 1)
+		told("after another move", Doubt{From: addrOf(second.LocalAddr().(*net.UDPAddr)), Since: opened.Since})
+		p.answerCheck(check)
+		told("after the answer", Doubt{})
+	})(t)
+}
+
 // a session that takes part in many moves asks as slowly as one with an idle peer does
 func TestManyMovesMakeOneCheckAtATime(t *testing.T) {
 	const moves, checks = 12, 12

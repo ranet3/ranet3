@@ -1488,11 +1488,12 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	// the peer answered what this end sent to the address it keeps, wherever the answer came from
 	if matching != nil && matching.doubt != nil && matching.doubt == s.doubt {
-		s.doubt, s.doubtEnded = nil, arrived
+		s.doubtEnded = arrived
+		s.endDoubt()
 	}
 	if !kept && s.follows() && s.mux.AdoptEndpoint(source) {
 		// an answer can set the NAT to none in a doubt, and the move of the end that follows from then on leaves the address in doubt behind
-		s.doubt = nil
+		s.endDoubt()
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
 	}
 	// an end that follows sends to source by now
