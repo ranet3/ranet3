@@ -4090,7 +4090,8 @@ func (r *Reconciler) withdraw(cause error) error {
 		} else {
 			if err := r.deleteSwitch(); err != nil && !errors.Is(err, errNoNFTables) {
 				r.forgetRefusals()
-				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
+				// ahead of the others, since the command shows the first line of an error alone
+				errs = slices.Insert(errs, 0, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
 			} else {
 				r.fallbackClear, r.fallbackDropped, r.fallbackBytes = true, 0, 0
 				// what another run left fails no withdrawal
