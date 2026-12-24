@@ -157,9 +157,9 @@ need a state directory. The node makes the following checks under the lock.
   for time left, even if the reconciler is disabled.
 - For `enable` it checks that the subsystem is configured, then refuses if the
   node is down, even for an enabled subsystem. On a node that is up, only a
-  request to start a disabled reconciler checks for an outstanding reload and
-  then for time left. Other subsystems skip both checks. An already enabled
-  subsystem reports success.
+  request to start a disabled reconciler checks for shutdown, then for an
+  outstanding reload and then for time left. Other subsystems skip these checks.
+  An already enabled subsystem reports success.
 
 If no time remains at the check, the node says earlier commands held it too long
 and starts nothing, even without a sourced key. A reload refused at any of these
