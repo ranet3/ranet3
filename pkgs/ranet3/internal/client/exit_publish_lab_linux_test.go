@@ -182,6 +182,9 @@ type exitTraffic struct {
 	bursts atomic.Int64
 	// finish ends the sender and the captures, once
 	finish func()
+	// leaf is the client whose tun takes what is sent. drains counts the drains of that tun it began, and its reloadMu guards the count
+	leaf   *Client
+	drains int
 
 	mu   sync.Mutex
 	seen []exitSeen
@@ -204,7 +207,14 @@ func (e *exitTraffic) all() []exitSeen {
 // traffic runs send in the leaf's namespace until the test ends or finish is called, and reads the capture of each uplink meanwhile
 func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic.Bool) error) *exitTraffic {
 	t.Helper()
-	e := &exitTraffic{start: time.Now()}
+	leaf := lab.nodes[pathLeaf].client
+	e := &exitTraffic{start: time.Now(), leaf: leaf}
+	leaf.reloadMu.Lock()
+	leaf.drainTUN = func() (<-chan struct{}, func() error) {
+		e.drains++
+		return leaf.Mesh.Drain()
+	}
+	leaf.reloadMu.Unlock()
 	var stopSending, stopReading atomic.Bool
 	var sending, reading sync.WaitGroup
 	for name, place := range map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf} {
@@ -370,7 +380,7 @@ func TestTUNExitSenderThroughEachChange(t *testing.T) {
 		}
 		time.Sleep(steady)
 		// a sender that stalled throughout has sent again behind this
-		traffic.drained(t)
+		traffic.sent(t)
 	}
 	paths := map[string][]schema.Addr{
 		"a":     {schema.AddrFrom(pathSIDA)},

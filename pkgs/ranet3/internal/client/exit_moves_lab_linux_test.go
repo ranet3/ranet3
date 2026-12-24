@@ -150,13 +150,43 @@ func sendKinds(kinds []exitKind, e *exitTraffic, stop *atomic.Bool) error {
 	return nil
 }
 
-// drained is the time as it is called, and returns once what the sender had sent by then is through the tun
-func (e *exitTraffic) drained(t *testing.T) time.Duration {
+// sent is the time as it is called, and returns once the sender has ended the burst it was at and sent another
+func (e *exitTraffic) sent(t *testing.T) time.Duration {
 	t.Helper()
 	at, from := time.Since(e.start), e.bursts.Load()
-	waitFor(t, convergeBudget, "the sender to go on, which has stalled", func() bool { return e.bursts.Load() >= from+2 })
-	time.Sleep(5 * time.Millisecond)
+	for deadline := time.Now().Add(convergeBudget); e.bursts.Load() < from+2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the sender to go on, which has stalled")
+		}
+	}
 	return at
+}
+
+// drained is sent, and returns once the leaf's tun is through with all of that as well. A drain takes the place of the one under way,
+// so it lets one of the client's own end first, and asks again behind one that the client began since
+func (e *exitTraffic) drained(t *testing.T) time.Duration {
+	t.Helper()
+	at, leaf := e.sent(t), e.leaf
+	var over <-chan struct{}
+	fault := func() error { return nil }
+	asked := 0
+	for deadline := time.Now().Add(convergeBudget); ; time.Sleep(time.Millisecond) {
+		select {
+		case <-over:
+			return at
+		default:
+		}
+		leaf.reloadMu.Lock()
+		own := leaf.drain != nil
+		if !own && (over == nil || asked != e.drains) {
+			asked = e.drains
+			over, fault = leaf.Mesh.Drain()
+		}
+		leaf.reloadMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the tun to be through with what was sent, with the client's own drain under way %t: %v", own, fault())
+		}
+	}
 }
 
 // exitMove is one change of the leaf's exit under the sender, its times counted from the sender's start
@@ -770,7 +800,7 @@ func TestTUNExitLeftWithItsTrafficOnTheWay(t *testing.T) {
 			waitFor(t, convergeBudget, "a to be published", lab.published)
 			traffic.arrive(t, a, now())
 			// a datagram sent later than that is on its way as the change is asked for, however long the sender stalls behind it
-			c := change{asked: traffic.drained(t)}
+			c := change{asked: traffic.sent(t)}
 			lab.reloadTo(t, off)
 			for _, ask := range behind {
 				verb(ask)
@@ -845,7 +875,7 @@ func TestTUNExitLeftWithItsTrafficHeldUp(t *testing.T) {
 		traffic.arrive(t, a, now())
 		tc("change", "root", "plug", "block")
 		// the held queue then holds one burst at least
-		traffic.drained(t)
+		traffic.sent(t)
 		lab.reloadTo(t, off)
 		if way.refused {
 			for _, ask := range []func(context.Context) (control.Result, error){c.Down, c.Up} {
@@ -867,7 +897,7 @@ func TestTUNExitLeftWithItsTrafficHeldUp(t *testing.T) {
 			t.Fatalf("the kernel holds nothing: %s", held)
 		}
 		// what was sent by then waits in the held queue
-		m.released = traffic.drained(t)
+		m.released = traffic.sent(t)
 		tc(way.ends[0], way.ends[1:]...)
 		waitFor(t, convergeBudget, "the tun to follow the mesh", lab.published)
 		traffic.arrive(t, off, now())
