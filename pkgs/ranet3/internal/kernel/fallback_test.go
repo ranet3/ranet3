@@ -487,9 +487,19 @@ func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
 			var armed atomic.Bool
 			var once sync.Once
 			reached, release := make(chan struct{}), make(chan struct{})
+			// stops reports whether the loop has ended. A pass under way as the failure comes lists the routes under an ended
+			// context as well, so the context does not tell that listing from the stop's.
+			stops := func() bool {
+				select {
+				case <-reconciler.finished:
+					return true
+				default:
+					return false
+				}
+			}
 			stall := func(closing bool) func() {
 				return func() {
-					if armed.Load() && closing == c.closing && (ctx.Err() != nil) == c.stopping {
+					if armed.Load() && closing == c.closing && stops() == c.stopping {
 						once.Do(func() { close(reached); <-release })
 					}
 				}
