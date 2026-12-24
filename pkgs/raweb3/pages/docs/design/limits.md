@@ -1250,6 +1250,7 @@ can configure are in
 | Sends while the peer's other traffic continues                    | 20, about 9 minutes in all                                                                                                                                | The exchange fails, and its IKE SA is deemed failed though the peer's ESP still arrives                                       |
 | A check, question or `INVALID_SPI` hearing the peer after 5 sends | 6, the sixth at the fifth's deadline, waiting 2 seconds after it                                                                                          | It fails after 64 seconds, 2 to 34 after the proof that earned the sixth send, and its IKE SA is deemed failed                |
 | Silence before a liveness check                                   | No exchange, and the check not [held back](../development/debug.md#commands): 10 seconds after authenticated IKE, 10 to 20 after ESP                      | The session sends a check, declaring a silent peer dead after 72 to 82 seconds of silence                                     |
+| Check of a stored endpoint in doubt                               | At once, but no sooner than 10 seconds after the answer that ended the last doubt, and none started from 62 seconds after the first request of the doubt  | The session ends, and the node that dialed it dials again                                                                     |
 | Live session                                                      | 20 seconds since the peer's last authenticated IKE, 20 to 30 seconds since its last ESP                                                                   | The session no longer counts as live                                                                                          |
 | Reconnect delay                                                   | 10 seconds                                                                                                                                                | A dialer whose session ended waits this long before it dials again                                                            |
 | Dial failures logged before a wait                                | 1 every 10 minutes, or 1 a minute while the reason changes                                                                                                | A further one is logged at debug as `peer dial failed again`. After a session that holds the path, the next failure is logged |
@@ -1511,6 +1512,20 @@ rekey replaced is the exception when its Delete goes unanswered within its
 lifetime: the Delete is not sent again, and the IKE SA stays as the table's row
 for it gives, for the peer [Rekeying](protocol-deviations.md#rekeying) names.
 
+A dialing end that keeps its peer's endpoint learns that the peer moved only
+from a request of the peer's, as
+[endpoint updates](protocol-deviations.md#endpoint-updates) gives. A RANet3 peer
+that hears nothing sends one within 20 seconds. A peer of another implementation
+can send ESP alone and never ask. While that ESP proves the peer alive, no check
+of this node's falls due either, and what this node sends to the peer is lost
+until a rekey. At [the defaults](../configuration-reference.md#capcryptorekey)
+this node's Child SA rekey falls due 54 to 55 minutes after the Child SA was
+made. It goes unanswered and fails after about 9 minutes, which ends the session
+about 64 minutes after the Child SA was made. A rekey of the peer's that comes
+first opens the doubt. This node runs no clock that asks sooner, and
+[`redial`](../control-socket.md#acting-on-a-running-node) ends the session at
+once.
+
 The answer a replaced IKE SA keeps for the peer's resends of its rekey is the
 one that IKE SA keeps for any repeat, so it holds no bytes beside that SA's own,
 only for longer: 542 seconds is the sends of 1 request whose peer keeps its
@@ -1560,12 +1575,12 @@ at once only where it goes cut again. After the fifth send of a cut, an
 unanswered request that can take the longer schedule continues toward the
 20-send limit only if authenticated traffic keeps the peer alive at the
 retransmission deadline. A fresh authenticated IKE message counts at receipt,
-whether or not the session follows its address, but for the 2 kinds on a
-replaced IKE SA that [endpoint updates](protocol-deviations.md#endpoint-updates)
-excludes, and ESP counts when the session takes it in on its next pass, at most
-one liveness interval later while a request is outstanding and sooner if another
-event wakes the loop. ESP counts only while the Child SA's replay window is on,
-since with `cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
+but for the 2 kinds on a replaced IKE SA that
+[endpoint updates](protocol-deviations.md#endpoint-updates) excludes, and ESP
+counts when the session takes it in on its next pass, at most one liveness
+interval later while a request is outstanding and sooner if another event wakes
+the loop. ESP counts only while the Child SA's replay window is on, since with
+`cap.crypto.replay` at 0 a copy of a packet would pass as fresh, as
 [RFC 7296 section 2.4](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)
 asks of proof. Only IKE then proves the peer, for the table's ESP figures as
 well. At the deadline, the latest such receipt or intake must be less than the
@@ -1579,18 +1594,20 @@ only outstanding request this end allows. Rekeys, Deletes and liveness checks
 wait until it ends. A liveness check, a question of the address a peer sees, an
 `INVALID_SPI` notify and a Delete of an IKE SA never take the longer schedule,
 and neither does an exchange still outstanding when its IKE SA reaches its
-lifetime. A liveness check, a question or an `INVALID_SPI` notify on the
-session's current IKE SA sends once more at its deadline where the peer proved
-alive on that IKE SA after its fifth send, by a fresh authenticated IKE message
-on it at its receipt or by ESP of its Child SAs at the time the session noted
-the packet, not when the loop took it in, under a replay window. A message on a
-replaced IKE SA the session still holds does not count. The request then waits 2
-seconds, as a first send does, for the answer a peer that took an earlier send
-keeps. So it fails 64 seconds after its first send where no answer comes within
-those 2 seconds, a late or lost one included. That is 2 to 34 seconds after the
-proof that earned the send, and proof that arrives in that last wait earns no
-further send, so the session can end at any moment after it. It takes that send
-once, and not while the session holds its liveness checks back as
+lifetime or while the session has a
+[doubt](protocol-deviations.md#endpoint-updates) open. A liveness check, a
+question or an `INVALID_SPI` notify on the session's current IKE SA sends once
+more at its deadline where the peer proved alive on that IKE SA after its fifth
+send, by a fresh authenticated IKE message on it at its receipt or by ESP of its
+Child SAs at the time the session noted the packet, not when the loop took it
+in, under a replay window. A message on a replaced IKE SA the session still
+holds does not count. The request then waits 2 seconds, as a first send does,
+for the answer a peer that took an earlier send keeps. So it fails 64 seconds
+after its first send where no answer comes within those 2 seconds, a late or
+lost one included. That is 2 to 34 seconds after the proof that earned the send,
+and proof that arrives in that last wait earns no further send, so the session
+can end at any moment after it. It takes that send once, and not while the
+session holds its liveness checks back as
 [`debug probe`](../development/debug.md#commands) lists. A request on the
 session's current IKE SA waits behind the Delete of a replaced or redundant IKE
 SA for no more than the sends the table gives that Delete. Behind a liveness

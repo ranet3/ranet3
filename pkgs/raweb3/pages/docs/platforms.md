@@ -312,8 +312,8 @@ address it sends from.
 
 ## Moving hosts
 
-A node keeps its sessions when its own addresses change, as a laptop's do when
-it moves from Wi-Fi to a dock or a DHCP lease renews, and when its peer's do. A
+A session outlives a change of one end's addresses, as a laptop's when it moves
+from Wi-Fi to a dock or a DHCP lease renews, if the other end follows it. A
 followed request or answer is one whose source address and port the session
 accepts as the peer endpoint under the rules in
 [endpoint updates](design/protocol-deviations.md#endpoint-updates). In either
@@ -341,6 +341,10 @@ session's traffic from the other address still reaches the peer, the session
 works, and it stays there until a followed request or answer reaches the
 address. Each answer to a request that reaches the address is sent from the
 address itself first, so answers leave from it as soon as it routes again.
+
+A session this node dialed that keeps the endpoint of a peer that moved asks at
+that endpoint and ends where nobody answers, as
+[endpoint updates](design/protocol-deviations.md#endpoint-updates) gives.
 
 A session that cannot send at all, because the host has no route to the peer,
 holds while its liveness check retransmits on the usual schedule, and ends once
