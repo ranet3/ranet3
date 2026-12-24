@@ -8,8 +8,10 @@ package client
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -17,11 +19,15 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/logtest"
+	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
@@ -168,7 +174,7 @@ func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
 		doubted  = ", and the last pass could not tell whether it carries"
 		refused  = ", and its internet traffic is refused"
 		uplink   = ", and its internet traffic leaves by its own uplink"
-		stands   = ", and its kill switch can still refuse its internet traffic"
+		stands   = ", and a kill switch may still refuse its internet traffic"
 		released = ", and its kill switch does not hold"
 		// nowhere is the part of the traffic that another program's route or a rule that stayed can take, or the family that the tun
 		// refuses while the other leaves
@@ -423,8 +429,8 @@ func TestExitStatusOfAStoppedNodeWithoutTheBlock(t *testing.T) {
 	const (
 		busy   = "delete route 192.0.2.0/24: device or resource busy"
 		none   = "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now."
-		stands = "This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now. " +
-			"It is down and could not withdraw all of the exit: " + busy + "."
+		stands = "This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now. " +
+			"It is down and could not finish withdrawing the exit: " + busy + "."
 	)
 	for _, tc := range []struct {
 		name string
@@ -595,29 +601,161 @@ func TestExitReadsAsOneStateInsideAReload(t *testing.T) {
 	}
 }
 
+// startedUnder is a node as it starts on a file with table and without cap.exit
+func startedUnder(t *testing.T, table *kernel.Table) *Client {
+	t.Helper()
+	cfg, privateKey, reg := runtimeFixture(t)
+	cfg.Cap.Table = table
+	requested, err := prepareExit(cfg, nil, nil, initialExitChange(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if err := c.SetStateDir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// Without cap.table no pass tells of the kill switch an earlier instance left. Where the node could not delete it, the exit's views name it
+// with the last error in place of the uplink, and they read as on any other start once it is gone.
+func TestExitTellsOfASwitchLeftWithNoReconciler(t *testing.T) {
+	const busy = "device or resource busy"
+	const spent = "table inet ranet3 could not be read, so a kill switch may still stand: nftables: dump tables: no buffer space available"
+	const holds = "This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now. "
+	for _, tc := range []struct{ state, ends string }{
+		{"up", "The change is not in place yet, waiting for the kill switch: "},
+		{"down", "It is down, waiting for the kill switch: "},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			c := startedUnder(t, nil)
+			if tc.state == "down" {
+				if _, err := c.Down(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func() control.ExitStatus {
+				t.Helper()
+				exit, debug := c.Exits().Exit, c.DebugExit()
+				if !reflect.DeepEqual(exit, debug.Exit) || debug.Report != nil {
+					t.Errorf("the list tells of %+v and the debug view of %+v with the report %+v, want one exit and no report", exit, debug.Exit, debug.Report)
+				}
+				return exit
+			}
+			plain := read()
+			if plain.Traffic != control.ExitTrafficUplink || plain.Pending != nil || plain.Switch != "" {
+				t.Fatalf("with no switch left the exit reads %+v", plain)
+			}
+			for _, cause := range []string{busy, spent, spent} {
+				c.SwitchLeft(errors.New(cause))
+				want := plain
+				want.Traffic, want.Switch, want.Pending = "", "deletion failed", &control.ExitPending{Step: "kill switch", Error: cause}
+				exit := read()
+				if !reflect.DeepEqual(exit, want) {
+					t.Errorf("with a switch left the exit reads %+v, want %+v", exit, want)
+				}
+				if got := strings.Join(control.ExitText(exit), " "); got != holds+tc.ends+cause+"." {
+					t.Errorf("with a switch left the answer is %q, want %q", got, holds+tc.ends+cause+".")
+				}
+				if text := statusExit(exit); strings.Contains(text, "uplink") || !strings.Contains(text, cause) {
+					t.Errorf("with a switch left the status says %q", text)
+				}
+			}
+			c.SwitchLeft(nil)
+			if exit := read(); !reflect.DeepEqual(exit, plain) {
+				t.Errorf("once the switch is gone the exit reads %+v, want %+v", exit, plain)
+			}
+			var states []map[string]string
+			for _, event := range c.events.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.fallback" }, 0) {
+				states = append(states, event.Attrs)
+			}
+			if want := []map[string]string{{"state": "deletion failed", "was": "off", "err": busy}, {"state": "off", "was": "deletion failed"}}; !reflect.DeepEqual(states, want) {
+				t.Errorf("the switch's events are %v, want %v", states, want)
+			}
+		})
+	}
+}
+
+// A kernel that refuses the listing leaves open whether an earlier instance left a switch, and here none did. No view and no line says that
+// one is there, each says that one may still stand, and they read as on any other start once a later try has read the table.
+func TestExitTellsOfASwitchTableItCouldNotRead(t *testing.T) {
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		const (
+			unread = "table inet ranet3 could not be read, so a kill switch may still stand: nftables: dump tables: operation not permitted"
+			answer = "This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now. " +
+				"The change is not in place yet, waiting for the kill switch: " + unread + "."
+			warned = `level=WARN msg="kernel could not delete a kill switch an earlier instance may have left, ` +
+				`which may keep the host's traffic off the uplink until it is deleted" where="nftables table inet ranet3 chains fallback, output and routed" err="` + unread + `" fix=`
+			ended = `level=INFO msg="kernel no longer holds a kill switch an earlier instance may have left"`
+		)
+		var written syncBuffer
+		logtest.SetDefault(t, slog.New(slog.NewTextHandler(&written, nil)))
+		c := startedUnder(t, nil)
+		plain := c.Exits().Exit
+		giveBack, err := withoutCapabilities(1 << unix.CAP_NET_ADMIN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tells := func(when string) {
+			t.Helper()
+			want := plain
+			want.Traffic, want.Switch, want.Pending = "", "deletion failed", &control.ExitPending{Step: "kill switch", Error: unread}
+			exit := c.Exits().Exit
+			if !reflect.DeepEqual(exit, want) {
+				t.Errorf("%s the exit reads %+v, want %+v", when, exit, want)
+			}
+			raw, err := json.Marshal(exit)
+			if text := string(raw); err != nil || !strings.Contains(text, `"switch":"deletion failed"`) || strings.Contains(text, `"traffic"`) {
+				t.Errorf("%s the JSON is %s (%v), want the deletion that failed and no word on the traffic", when, text, err)
+			}
+			if got := strings.Join(control.ExitText(exit), " "); got != answer {
+				t.Errorf("%s the answer is %q, want %q", when, got, answer)
+			}
+			if got := statusExit(exit); !strings.Contains(got, "\nExit: takes no exit, and a kill switch may still refuse its internet traffic, writes no cap.exit now\n"+
+				"Exit: waiting for the kill switch: "+unread+"\n") {
+				t.Errorf("%s the status says %q", when, got)
+			}
+		}
+		left := kernel.DeleteFallback(nil)
+		if left == nil || left.Error() != unread {
+			t.Fatalf("the start's deletion answered %v, want %q", left, unread)
+		}
+		c.SwitchLeft(left)
+		tells("after the start")
+		tries := 0
+		kernel.RetryFallback(t.Context(), nil, left, func(err error) {
+			c.SwitchLeft(err)
+			if tries++; tries != 1 {
+				return
+			}
+			tells("after a try that could not read the table either")
+			if err := giveBack(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if exit := c.Exits().Exit; tries != 2 || !reflect.DeepEqual(exit, plain) {
+			t.Errorf("after %d tries, the last with the table read, the exit reads %+v, want %+v after 2", tries, exit, plain)
+		}
+		if n, ends, all := written.count(warned), written.count(ended), written.lines("kill switch"); n != 1 || ends != 1 || len(all) != 2 {
+			t.Errorf("the log gives %q, want the warning %q and the end %q once each", all, warned, ended)
+		}
+	})
+}
+
 // A start knows nothing of what an earlier process left, so an exit counts as left until a pass has found none. Without cap.table no pass
 // writes or withdraws one, and a node that is down has none to tell of.
 func TestStartCountsAnExitAsLeft(t *testing.T) {
 	for _, table := range []*kernel.Table{{}, nil} {
-		cfg, privateKey, reg := runtimeFixture(t)
-		cfg.Cap.Table = table
-		requested, err := prepareExit(cfg, nil, nil, initialExitChange(cfg))
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
+		c := startedUnder(t, table)
 		if got := c.exitView().exitLeft; got != (table != nil) {
 			t.Errorf("a start on a file without cap.exit counts an exit as left %t, with cap.table %t", got, table != nil)
 		}
 		if table != nil {
 			continue
-		}
-		if err := c.SetStateDir(t.TempDir()); err != nil {
-			t.Fatal(err)
 		}
 		if _, err := c.Down(context.Background()); err != nil {
 			t.Fatal(err)
@@ -678,7 +816,7 @@ func TestExitStatusNamesTheDrainAChangeWaitsFor(t *testing.T) {
 		opens string
 	}{
 		{"alone", aheadOff, nil, chosen},
-		{"beside other faults", aheadBeside, nil, "This node takes no exit, and its kill switch can still refuse its internet traffic. "},
+		{"beside other faults", aheadBeside, nil, "This node takes no exit, and a kill switch may still refuse its internet traffic. "},
 		{"with a count that cannot be read", aheadOff, errors.New("operation not supported"), chosen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

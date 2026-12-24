@@ -247,6 +247,8 @@ func exitFixtures() map[string]ExitStatus {
 		"down without the block": {Requested: off, Applied: none, Traffic: ExitTrafficUplink, Stopped: ExitStoppedDown},
 		"down without the block and with an exit left": {Requested: off, Applied: none, Stopped: ExitStoppedDown, Switch: "not attempted",
 			Pending: &ExitPending{Step: "withdrawal", Error: "delete route 0.0.0.0/1: " + busy + "\ndelete route 128.0.0.0/1: " + busy}},
+		"down without the block and with a kill switch left": {Requested: off, Applied: off, Stopped: ExitStoppedDown, Switch: "deletion failed",
+			Pending: &ExitPending{Step: "kill switch", Error: busy}},
 	}
 }
 
@@ -370,6 +372,10 @@ func TestExitDebugRendersAsTheGoldenFiles(t *testing.T) {
 	RenderExitDebug(&out, ExitDebug{Exit: exits["down withdrawing"], Change: 4, Applied: 4, Owed: true, MTU: 1320, Report: &ExitReport{Change: 4, Outdated: true, Judged: true, Asked: true, Switch: "passing", Leads: ExitLeads{IPv4: leadTUN, IPv6: leadTUN}}})
 	out.WriteString("==\n")
 	RenderExitDebug(&out, ExitDebug{Exit: exits["off"], MTU: 1400})
+	for _, left := range []string{"pending without the block on the kill switch", "down without the block and with a kill switch left"} {
+		out.WriteString("==\n")
+		RenderExitDebug(&out, ExitDebug{Exit: exits[left], MTU: 1400})
+	}
 	golden(t, "exit.txt", out.Bytes())
 }
 

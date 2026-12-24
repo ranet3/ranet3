@@ -5,6 +5,7 @@ package client
 
 import (
 	"cmp"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"slices"
@@ -68,12 +69,36 @@ type exitReading struct {
 	turned, finished <-chan struct{}
 	steering         *srv6.SteerTable
 	stopped          string
+	// switchLeft says that report is of no pass and holds SwitchLeft's error alone
+	switchLeft bool
+}
+
+// SwitchLeft takes each answer to the deletion of a kill switch that an earlier
+// instance may have left on a node with no reconciler. An error stands in for
+// the switch's state in every view of the exit until a nil one.
+func (c *Client) SwitchLeft(err error) {
+	const gone = "off"
+	state, was := gone, gone
+	var left *string
+	var attrs []slog.Attr
+	if err != nil {
+		state, left = string(kernel.ExitSwitchDeletionFailed), new(err.Error())
+		attrs = append(attrs, slog.String("err", *left))
+	}
+	if c.switchLeft.Swap(left) != nil {
+		was = string(kernel.ExitSwitchDeletionFailed)
+	}
+	if state != was {
+		c.events.Emit("kernel.fallback", "", append(attrs, slog.String("state", state), slog.String("was", was))...)
+	}
 }
 
 func (c *Client) seeExit() exitReading {
 	seen := exitReading{view: c.exitView()}
 	if reports := c.reconcilerNow().Reports; reports != nil {
 		seen.report, seen.applied, seen.turned, seen.finished = reports()
+	} else if left := c.switchLeft.Load(); left != nil {
+		seen.report.Switch, seen.report.SwitchError, seen.switchLeft = kernel.ExitSwitchDeletionFailed, *left, true
 	}
 	if seen.told = seen.report.Switch; seen.report.StillDeleted {
 		seen.report.Switch = kernel.ExitSwitchDeleted
@@ -191,7 +216,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		out.Traffic = control.ExitTrafficUplink
 		return out
 	}
-	if out.Stopped != "" && file == nil && !view.exitLeft {
+	if out.Stopped != "" && file == nil && !view.exitLeft && !seen.switchLeft {
 		// what the stop has yet to withdraw is of no exit, so nothing keeps the traffic from the uplink
 		out.Traffic, out.Switch = control.ExitTrafficUplink, ""
 		return out
@@ -212,6 +237,9 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		out.LeftOut = &control.ExitLeftOut{Family: string(kernel.FamilyIPv4), Traffic: ipv4, Reason: unled(report.Leads.IPv4, "IPv4 ")}
 	}
 	switch {
+	case seen.switchLeft:
+		// no reconciler runs, so nothing else is left to do, whether the node is up or down
+		out.Pending = &control.ExitPending{Step: "kill switch", Error: report.SwitchError}
 	case out.Stopped != "":
 		out.Pending = &control.ExitPending{Step: "withdrawal"}
 		if withdrawn {

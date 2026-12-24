@@ -212,7 +212,7 @@ func loopRows(host Host, loopback int) (map[netip.Prefix]bool, error) {
 func deleteLoops(host Host, sock rtSocket, loopback int, keys []netip.Prefix) error {
 	held, err := loopRows(host, loopback)
 	if err != nil {
-		return err
+		return unreadRoutes(err)
 	}
 	var errs []error
 	for _, key := range keys {
@@ -230,24 +230,27 @@ func deleteLoops(host Host, sock rtSocket, loopback int, keys []netip.Prefix) er
 	return errors.Join(errs...)
 }
 
-// DeleteFallback deletes the rejects an earlier instance left, and its holds
-// at the keys of overlay, for a start that runs no reconciler to delete them or
-// comes up down
-func DeleteFallback(overlay []schema.Prefix) {
-	if err := deleteRejects(runningKernel{}, slices.Concat(rejectKeys, overlayKeys(overlay))); err != nil {
-		warnFallbackLeft(rejectsForm, err)
-	}
+// unreadRoutes is err, which kept a delete from the routing table, so whether
+// it holds the rejects is not known
+func unreadRoutes(err error) error {
+	return fmt.Errorf("the routing table could not be read, so a kill switch may still stand: %w", err)
+}
+
+// deleteLeftFallback is DeleteFallback's delete, of the rejects and of the holds
+// at the keys of overlay
+func deleteLeftFallback(overlay []schema.Prefix) (fallbackForm, error) {
+	return rejectsForm, deleteRejects(runningKernel{}, slices.Concat(rejectKeys, overlayKeys(overlay)))
 }
 
 // deleteRejects deletes the routes of the rejects' shape on host's lo0 at keys
 func deleteRejects(host Host, keys []netip.Prefix) error {
 	loopback, err := host.InterfaceIndex(Loopback)
 	if err != nil {
-		return err
+		return unreadRoutes(err)
 	}
 	sock, err := routeSocket(host)
 	if err != nil {
-		return err
+		return unreadRoutes(err)
 	}
 	defer sock.Close()
 	return deleteLoops(host, sock, loopback, keys)

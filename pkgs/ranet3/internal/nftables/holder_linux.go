@@ -196,9 +196,18 @@ func (h *Hold) hold(ns namespace, pin *os.File) {
 	holders.held[ns] = &share{count: 1, pin: pin}
 }
 
+// Unread is a deletion that could not read the table or open a socket to it, so
+// whether the scope's objects stand is not known
+type Unread struct{ Err error }
+
+func (e *Unread) Error() string { return e.Err.Error() }
+
+func (e *Unread) Unwrap() error { return e.Err }
+
 // Withdraw removes the scope's objects in one transaction. The last holder
 // also deletes an own-only table, guarded by the generation of its listing.
 // A changed generation requires a new listing before another delete attempt.
+// A listing that fails is an Unread.
 func (h *Hold) Withdraw(conn *Conn, s Scope) (removed bool, err error) {
 	return h.withdraw(conn, s, conn.Generation)
 }
@@ -222,12 +231,12 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 		var generation uint32
 		if last {
 			if generation, err = getGeneration(); err != nil {
-				return false, err
+				return false, &Unread{Err: err}
 			}
 		}
 		tables, err := Tables(conn, Table)
 		if err != nil {
-			return false, err
+			return false, &Unread{Err: err}
 		}
 		flags, held := tables[unix.NFPROTO_INET]
 		if !held {
@@ -236,7 +245,7 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 		}
 		l, err := list(conn)
 		if err != nil {
-			return false, err
+			return false, &Unread{Err: err}
 		}
 		l.flags = flags
 		requests := h.withdrawal(l, s)

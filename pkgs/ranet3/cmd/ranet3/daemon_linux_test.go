@@ -2140,6 +2140,20 @@ func TestDaemonSourcedStartDialsOverAPassingKillSwitch(t *testing.T) {
 	})
 }
 
+// tableless is watched over the file without its cap.table
+func tableless(bus *atomic.Pointer[events.Bus]) stages {
+	s := watched(bus)
+	s.load = func(path string) (*config.Config, error) {
+		cfg, err := config.Load(path)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Cap.Table = nil
+		return cfg, nil
+	}
+	return s
+}
+
 // A start with no cap.table over the down set an earlier start's stop left warns once naming each of its rules with the command
 // that deletes it, and leaves it, since no reconciler runs to take it
 func TestDaemonWithNoReconcilerWarnsOfTheDownSetLeft(t *testing.T) {
@@ -2164,16 +2178,7 @@ func TestDaemonWithNoReconcilerWarnsOfTheDownSetLeft(t *testing.T) {
 		t.Fatalf("the stop left %+v beside the down set and lacks %+v of it", extra, missing)
 	}
 	var second atomic.Pointer[events.Bus]
-	s := watched(&second)
-	s.load = func(path string) (*config.Config, error) {
-		cfg, err := config.Load(path)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Cap.Table = nil
-		return cfg, nil
-	}
-	code = runAsync(f, s)
+	code = runAsync(f, tableless(&second))
 	waitTill(t, "the start with no reconciler", func() bool { return recorded(&second, "daemon.started") != 0 })
 	signalSelf(t, syscall.SIGTERM)
 	if got := exited(t, code); got != 0 {
@@ -2195,6 +2200,79 @@ func TestDaemonWithNoReconcilerWarnsOfTheDownSetLeft(t *testing.T) {
 		t.Errorf("the start with no reconciler left %+v beside the down set and lacks %+v of it", extra, missing)
 	}
 	leftNothing(t, f, was)
+}
+
+// Another writer's rule reads a set of the kill switch an earlier instance left, so the kernel refuses a start with no cap.table its
+// deletion, with one warning whether it comes up or down. The status then names the switch with that refusal alone and not the uplink,
+// and a stop does not wait for the next try. The next start deletes the switch once that rule goes, and its status names the uplink.
+func TestDaemonWithNoReconcilerTriesAgainToDeleteTheKillSwitchLeft(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		logged := warnLog(t)
+		f := writeDaemon(t, "")
+		was := before(t)
+		exit := func() control.ExitStatus {
+			t.Helper()
+			answered, body := ask(t, f.opts.controlPath, http.MethodGet, control.PathStatus, nil)
+			var status control.Status
+			if err := json.Unmarshal([]byte(body), &status); answered != http.StatusOK || err != nil {
+				t.Fatalf("status answered %d %q (%v)", answered, body, err)
+			}
+			return status.Exit
+		}
+		var heal func()
+		for starts, start := range []struct {
+			state  string
+			healed bool
+		}{{"up", false}, {"up", true}, {"down", false}, {"down", true}} {
+			if !start.healed {
+				heal = holdSizedSet(t)
+				if out, err := exec.Command("nft", "add chain inet "+nftables.Table+" fallback").CombinedOutput(); err != nil {
+					t.Fatalf("leave a chain of the kill switch: %v\n%s", err, out)
+				}
+			}
+			if start.state == "down" {
+				flag := []byte(time.Now().UTC().Format(time.RFC3339Nano) + "\n")
+				if err := os.WriteFile(filepath.Join(f.opts.stateDir, "down"), flag, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var bus atomic.Pointer[events.Bus]
+			code := runAsync(f, tableless(&bus))
+			waitTill(t, "the start with no reconciler", func() bool { return recorded(&bus, "daemon.started") != 0 })
+			got := exit()
+			if want := (control.ExitPending{Step: "kill switch", Error: syscall.EBUSY.Error()}); got.Traffic != "" ||
+				got.Switch != string(kernel.ExitSwitchDeletionFailed) || got.Pending == nil || *got.Pending != want {
+				t.Errorf("on a node that starts %s with the switch left the status says %+v waiting for %+v, want the switch with the kernel's refusal", start.state, got, got.Pending)
+			}
+			if chains := switchChains(t); len(chains) != 1 {
+				t.Errorf("the start left the kill switch's chains %q, want the one it could not delete", chains)
+			}
+			changes := 1
+			if start.healed {
+				changes = 2
+				heal()
+				// the node changes its status first and records the event after it
+				waitTill(t, "the switch's deletion", func() bool { return recorded(&bus, "kernel.fallback") >= changes })
+				if got := exit(); got.Traffic != control.ExitTrafficUplink || got.Switch != "" || got.Pending != nil {
+					t.Errorf("with the switch deleted the status says %+v waiting for %+v, want the uplink alone", got, got.Pending)
+				}
+				if chains := switchChains(t); len(chains) != 0 {
+					t.Errorf("a later try left the kill switch's chains %q", chains)
+				}
+			}
+			if got := recorded(&bus, "kernel.fallback"); got != changes {
+				t.Errorf("the node recorded %d changes of the switch, want %d", got, changes)
+			}
+			signalSelf(t, syscall.SIGTERM)
+			if got := exited(t, code); got != 0 {
+				t.Errorf("the start with no reconciler exited %d after SIGTERM", got)
+			}
+			if n := strings.Count(logged.String(), "kernel could not delete a kill switch"); n != starts+1 {
+				t.Fatalf("%d starts, the last one %s, warned of the switch %d times, want once each:\n%s", starts+1, start.state, n, logged.String())
+			}
+		}
+		leftNothing(t, f, was)
+	})
 }
 
 // failingExit withdraws as the exit does and then reports the withdrawal failed

@@ -94,7 +94,7 @@ Destination  From           Via             Metric  Router ID         Paths  Sta
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == disabled with a failed withdrawal
 This node takes no exit, and its internet traffic is refused. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
-Its reconciler is disabled and could not withdraw all of the exit: device or resource busy.
+Its reconciler is disabled and could not finish withdrawing the exit: device or resource busy.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default
 west  2001:db8:b:106::2 2001:db8:b:306::3  requested
@@ -111,8 +111,8 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == down with a failed withdrawal
-This node takes no exit, and its kill switch can still refuse its internet traffic. It was asked for east, the file's default.
-It is down and could not withdraw all of the exit: device or resource busy.
+This node takes no exit, and a kill switch may still refuse its internet traffic. It was asked for east, the file's default.
+It is down and could not finish withdrawing the exit: device or resource busy.
 Path  Segments                             State
 east  2001:db8:b:206::3                    requested, default
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
@@ -132,9 +132,14 @@ Destination  From           Via             Metric  Router ID         Paths  Sta
 This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now.
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== down without the block and with a kill switch left
+This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now.
+It is down, waiting for the kill switch: device or resource busy.
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == down without the block and with an exit left
-This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now.
-It is down and could not withdraw all of the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy.
+This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now.
+It is down and could not finish withdrawing the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy.
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == held
@@ -330,7 +335,7 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == pending clear on the kill switch
-This node takes no exit, and its kill switch can still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node takes no exit, and a kill switch may still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
 The change is not in place yet, waiting for the kill switch: device or resource busy.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default
@@ -461,7 +466,7 @@ The change is not in place yet, waiting for the routes: another route holds the 
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == pending without the block on the kill switch
-This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now.
+This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now.
 The change is not in place yet, waiting for the kill switch: device or resource busy.
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh

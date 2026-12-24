@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/events"
@@ -294,6 +295,49 @@ func TestStopWithoutNFTablesIsComplete(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A node with no reconciler tries again what its start could not delete, on a failed pass's waits up to the default interval, and hands on
+// each answer. The log has a new error once and the end once.
+func TestFallbackLeftIsTriedAgainUntilItIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		said, began := logged(t), time.Now()
+		answers := []error{syscall.EBUSY, syscall.EBUSY, syscall.ENOBUFS, syscall.ENOBUFS, syscall.ENOBUFS, syscall.ENOBUFS, nil}
+		var tried []time.Duration
+		var told []error
+		retryFallback(t.Context(), syscall.EBUSY, func(err error) { told = append(told, err) }, func() (fallbackForm, error) {
+			tried = append(tried, time.Since(began))
+			return fakeTableForm, answers[len(tried)-1]
+		})
+		if want := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 31 * time.Second, 61 * time.Second, 91 * time.Second}; !slices.Equal(tried, want) {
+			t.Errorf("the deletion was tried again after %v, want %v", tried, want)
+		}
+		if !slices.Equal(told, answers) {
+			t.Errorf("the node was told %v, want %v", told, answers)
+		}
+		text := said.String()
+		for line, want := range map[string]int{
+			"kernel could not delete a kill switch":                                  1,
+			"err=\"" + syscall.ENOBUFS.Error() + "\"":                                1,
+			"kernel no longer holds a kill switch an earlier instance may have left": 1,
+		} {
+			if got := strings.Count(text, line); got != want {
+				t.Errorf("the log has %q %d times, want %d:\n%s", line, got, want, text)
+			}
+		}
+	})
+}
+
+func TestFallbackLeftIsNotTriedPastTheStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		began, tries := time.Now(), 0
+		retryFallback(ctx, syscall.EBUSY, func(error) {}, func() (fallbackForm, error) { tries++; return fakeTableForm, syscall.EBUSY })
+		if took := time.Since(began); tries != 2 || took != 5*time.Second {
+			t.Errorf("a stop after 5s ended the retry after %v and %d tries, want at once and 2", took, tries)
+		}
+	})
 }
 
 // orphanedFix ends the fault the read of table inet ranet3 notes where it

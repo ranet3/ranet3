@@ -293,6 +293,8 @@ type daemon struct {
 	routes                  *kernel.Reconciler
 	initialSourced          bool
 	initialRefusal          bool
+	// switchLeft is the error of the kill switch's deletion on a start that comes up down, nil without one
+	switchLeft error
 }
 
 // assemble builds every part of the daemon that can refuse and hands the node
@@ -371,7 +373,8 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	}
 	// somebody asked a node that starts down to release the kill switch, and a refusal below would keep one an earlier run left
 	if d.node.IsDown() {
-		kernel.DeleteFallback(d.cfg.Overlay)
+		// run tries again what fails here, by the reconciler where there is one
+		d.switchLeft = kernel.DeleteFallback(d.cfg.Overlay)
 	}
 	// The antispoof filter's chains are on before the reconciler routes
 	// anything into the tun, and go only once the reconciler has withdrawn
@@ -552,8 +555,16 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 			mesh.Name, mesh.QueueCount(), routes.Where()))
 		startup = routes
 	} else {
-		// no reconciler runs to delete a kill switch an earlier instance left, which holds the host's traffic whatever this file asks, or its overlay holds where they outlive it
-		kernel.DeleteFallback(d.cfg.Overlay)
+		// no reconciler runs to delete a kill switch an earlier instance left, which holds the host's traffic whatever this file asks, or its overlay holds where they outlive it.
+		// The build of a start that comes up down has tried that once already
+		left := d.switchLeft
+		if !d.node.IsDown() {
+			left = kernel.DeleteFallback(d.cfg.Overlay)
+		}
+		if left != nil {
+			d.node.SwitchLeft(left)
+			withdrawals.Go(func() { kernel.RetryFallback(ctx, d.cfg.Overlay, left, d.node.SwitchLeft) })
+		}
 		kernel.WarnHeldOverlay(d.cfg.Overlay)
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, configure its addresses and kernel routes externally",
 			mesh.Name, mesh.QueueCount()))

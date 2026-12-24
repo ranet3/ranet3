@@ -858,7 +858,7 @@ func TestExitCommandOnAStoppedReconcilerSavesTheChoice(t *testing.T) {
 			answer := v.use("far")
 			v.settle(v.taken(t).ExitChange(), failed)
 			detail := v.answered(t, answer, control.ExitSaved, "saved")
-			if !strings.Contains(detail, " could not withdraw all of the exit: device or resource busy.") || strings.Contains(detail, "holds no") {
+			if !strings.Contains(detail, " could not finish withdrawing the exit: device or resource busy.") || strings.Contains(detail, "holds no") {
 				t.Errorf("the command says %q", detail)
 			}
 		})
@@ -1015,7 +1015,7 @@ func TestExitCommandTellsOfTheReadingItAnswersBy(t *testing.T) {
 	v.until(t, "the status to tell of the later report", func(exit control.ExitStatus) bool { return exit.Pending != nil && exit.Pending.Error == "no chain" })
 }
 
-// The switch that could not be deleted still refuses the traffic, so the answer does not call it direct egress.
+// A switch that could not be deleted may still refuse the traffic, so the answer does not call it direct egress.
 func TestExitClearNamesTheSwitchThatStands(t *testing.T) {
 	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
 	v.follow(t)
@@ -1031,7 +1031,7 @@ func TestExitClearNamesTheSwitchThatStands(t *testing.T) {
 	})
 	leave()
 	detail := v.answered(t, answer, control.ExitWaits, "saved")
-	if !strings.HasPrefix(detail, "This node takes no exit, and its kill switch can still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at ") ||
+	if !strings.HasPrefix(detail, "This node takes no exit, and a kill switch may still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at ") ||
 		!strings.HasSuffix(detail, " The change is not in place yet, waiting for the kill switch: device or resource busy.") {
 		t.Errorf("the command says %q", detail)
 	}
@@ -1049,7 +1049,7 @@ func TestExitStatusWaitsForTheSwitchOfARemovedBlock(t *testing.T) {
 	v.until(t, "the tun to follow", func(exit control.ExitStatus) bool {
 		return exit.Applied.Kind == control.ExitKindOff && !v.c.exitView().owed
 	})
-	if text, want := v.text(), "This node takes no exit, and its kill switch can still refuse its internet traffic. It writes no cap.exit now. "+
+	if text, want := v.text(), "This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now. "+
 		"The change is not in place yet, waiting for the kill switch: device or resource busy."; text != want {
 		t.Errorf("beside the switch the status says %q, want %q", text, want)
 	}
@@ -1266,28 +1266,41 @@ func TestExitCommandLostToAStopLeavesTheExitThatRunsInTheStatus(t *testing.T) {
 	}
 }
 
-// heldToFileModes runs ask on a thread without the two capabilities that let root pass over a file's mode
-func heldToFileModes(t *testing.T, ask func() (control.Result, error)) (control.Result, error) {
+// withoutCapabilities takes capabilities from the thread of the goroutine that calls it, until that goroutine calls giveBack. One that
+// ends before that takes the thread with it, so nothing else runs on a thread that stayed without them.
+func withoutCapabilities(capabilities uint32) (giveBack func() error, err error) {
 	runtime.LockOSThread()
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var held [2]unix.CapUserData
 	if err := unix.Capget(&header, &held[0]); err != nil {
 		runtime.UnlockOSThread()
-		return control.Result{}, err
+		return nil, err
 	}
 	lowered := held
-	lowered[0].Effective &^= 1<<unix.CAP_DAC_OVERRIDE | 1<<unix.CAP_DAC_READ_SEARCH
+	lowered[0].Effective &^= capabilities
 	if err := unix.Capset(&header, &lowered[0]); err != nil {
 		runtime.UnlockOSThread()
+		return nil, err
+	}
+	return func() error {
+		if err := unix.Capset(&header, &held[0]); err != nil {
+			return fmt.Errorf("the thread did not get its capabilities back: %w", err)
+		}
+		runtime.UnlockOSThread()
+		return nil
+	}, nil
+}
+
+// heldToFileModes runs ask on a thread without the two capabilities that let root pass over a file's mode
+func heldToFileModes(t *testing.T, ask func() (control.Result, error)) (control.Result, error) {
+	giveBack, err := withoutCapabilities(1<<unix.CAP_DAC_OVERRIDE | 1<<unix.CAP_DAC_READ_SEARCH)
+	if err != nil {
 		return control.Result{}, err
 	}
 	defer func() {
-		// A goroutine that ends locked takes its thread with it, so no other test runs on one that stayed without them.
-		if err := unix.Capset(&header, &held[0]); err != nil {
-			t.Errorf("the thread did not get its capabilities back: %v", err)
-			return
+		if err := giveBack(); err != nil {
+			t.Error(err)
 		}
-		runtime.UnlockOSThread()
 	}()
 	return ask()
 }

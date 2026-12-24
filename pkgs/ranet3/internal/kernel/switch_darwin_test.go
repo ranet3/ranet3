@@ -995,7 +995,9 @@ func TestDarwinStartWithNoReconcilerDeletesWhatACrashLeft(t *testing.T) {
 	loops := killLoops(t, loopback)
 	killLoopsHold(t, loops, rejectKeys, true, "reject")
 	killLoopsHold(t, loops, overlayKeys(killOverlay), true, "hold")
-	DeleteFallback(killOverlay)
+	if err := DeleteFallback(killOverlay); err != nil {
+		t.Errorf("the start with no reconciler could not delete them: %v", err)
+	}
 	loops = killLoops(t, loopback)
 	killLoopsHold(t, loops, rejectKeys, false, "reject")
 	killLoopsHold(t, loops, overlayKeys(killOverlay), false, "hold")

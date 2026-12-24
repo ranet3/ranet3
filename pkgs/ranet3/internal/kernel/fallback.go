@@ -5,6 +5,7 @@ package kernel
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -427,8 +428,50 @@ func (rec *switchRecord) record(sets fallbackSets, clean bool) {
 
 // warnFallbackLeft is the one line for a delete of the switch that failed
 func warnFallbackLeft(form fallbackForm, err error) {
-	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted",
+	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, which may keep the host's traffic off the uplink until it is deleted",
 		"where", form.where, "err", err, "fix", form.fix)
+}
+
+// DeleteFallback deletes the switch an earlier instance left, and on darwin its
+// holds at the keys of overlay, for a start that runs no reconciler to delete
+// them or comes up down. An error leaves one that may stand, and is warned of
+// here.
+func DeleteFallback(overlay []schema.Prefix) error {
+	form, err := deleteLeftFallback(overlay)
+	if err != nil {
+		warnFallbackLeft(form, err)
+	}
+	return err
+}
+
+// RetryFallback tries again what DeleteFallback failed at with left, for a node
+// that runs no reconciler to do so, until a try succeeds or ctx ends. Each try's
+// answer goes to tell. The waits are those of a failed pass under the default
+// interval, since such a node configures none.
+func RetryFallback(ctx context.Context, overlay []schema.Prefix, left error, tell func(error)) {
+	retryFallback(ctx, left, tell, func() (fallbackForm, error) { return deleteLeftFallback(overlay) })
+}
+
+func retryFallback(ctx context.Context, left error, tell func(error), try func() (fallbackForm, error)) {
+	retry := NewRetryTimer()
+	defer retry.Stop()
+	for left != nil {
+		retry.Failed(DefaultReconcileInterval)
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
+		}
+		form, err := try()
+		switch {
+		case err == nil:
+			slog.Info("kernel no longer holds a kill switch an earlier instance may have left", "where", form.where)
+		case err.Error() != left.Error():
+			warnFallbackLeft(form, err)
+		}
+		tell(err)
+		left = err
+	}
 }
 
 // FallbackResolvers is each DNS server systemd-resolved queries now through a

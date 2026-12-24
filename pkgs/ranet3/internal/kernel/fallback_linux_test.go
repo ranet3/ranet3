@@ -1132,7 +1132,9 @@ func TestNetlinkFallbackTableListsAsNftsOwnAndOutlivesItsWriter(t *testing.T) {
 	if err := plat.writeFallback(fallbackSample, false); err != nil {
 		t.Fatal(err)
 	}
-	DeleteFallback(nil)
+	if err := DeleteFallback(nil); err != nil {
+		t.Errorf("a start with no reconciler could not delete the switch: %v", err)
+	}
 	if read, err := plat.readFallback(fallbackSample); read.fault != "its chains are missing" || err != nil {
 		t.Errorf("after a start with no reconciler the switch reads back with %q (err %v)", read.fault, err)
 	}
@@ -1159,7 +1161,12 @@ func TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch(t *testing.T) {
 			t.Fatalf("the child still has CAP_NET_ADMIN: %v, %v", data[0].Effective&bit, err)
 		}
 		said := logged(t)
-		DeleteFallback(nil)
+		const unread = "table inet ranet3 could not be read, so a kill switch may still stand: "
+		for who, err := range map[string]error{"start": DeleteFallback(nil), "pass": new(netlinkPlatform).deleteFallback()} {
+			if !errors.Is(err, unix.EPERM) || !strings.HasPrefix(err.Error(), unread) {
+				t.Errorf("the capability-restricted %s's delete answered %v, want %q and the kernel's refusal", who, err, unread)
+			}
+		}
 		if line := said.String(); !strings.Contains(line, "kernel could not delete a kill switch an earlier instance may have left") ||
 			!strings.Contains(line, "operation not permitted") ||
 			!strings.Contains(line, tableForm.where) || !strings.Contains(line, tableForm.fix) {
@@ -1748,6 +1755,10 @@ func TestDeleteFailureOnAKernelWithNFTables(t *testing.T) {
 	refused := fmt.Errorf("nftables: dump tables: %w", unix.EINVAL)
 	if err := deleteFailure(refused); err != refused {
 		t.Errorf("a delete refused with EINVAL beside nf_tables reads as %v, want %v", err, refused)
+	}
+	unread := &nftables.Unread{Err: refused}
+	if err, want := deleteFailure(unread), "table inet ranet3 could not be read, so a kill switch may still stand: "+refused.Error(); err.Error() != want || !errors.Is(err, unix.EINVAL) {
+		t.Errorf("a delete that could not read the table reads as %v, want %s", err, want)
 	}
 	const unregistered = 0xff << 8
 	if !withoutNFTables(nftables.Dial, func(conn *nftables.Conn) (uint32, error) {

@@ -118,6 +118,8 @@ type Client struct {
 	// reconciler is the route reconciler SetReconciler took, nil until then
 	// and nil forever on a node whose routes are configured externally
 	reconciler atomic.Pointer[Reconciler]
+	// switchLeft is why the kill switch of an earlier instance may still stand on a node with no reconciler, nil where none does (SwitchLeft)
+	switchLeft atomic.Pointer[string]
 	// exit carries cap.egress, handed over by the command that built it and
 	// nil on a node with no cap.egress. Its announcement is read on every
 	// republication rather than captured, because an exit withholds a family
