@@ -45,7 +45,7 @@ const (
 	// deleteWaitCap bounds that wait past deleteGrace, the wait between a request's second send and its third, 4 seconds, and deleteAnswerMargin
 	// with deleteGrace it also reaches the end of a replaced IKE SA's Delete, 6 seconds after its first send, for a close that begins after that send
 	deleteWaitCap = 4*time.Second + deleteAnswerMargin
-	// borderReloadTimeout bounds a reload waiting for the filter's pass and host readback
+	// borderReloadTimeout bounds each request a reload makes of the filter, its pass and host readback, and a reload can make several
 	borderReloadTimeout = 5 * time.Second
 	// proactiveRekeyJitter bounds the random delay of the first ask for a rekey past esp.ProactiveRekeySequence
 	// with inboundRekeyWait before it, it is at most a tenth of the time the sequence margin lasts at the highest packet rate one SA carries, and alone at least three round trips of an exchange across the mesh
