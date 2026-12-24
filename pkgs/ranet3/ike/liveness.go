@@ -90,6 +90,8 @@ type pendingRequest struct {
 	// copies counts the copies sent at once to addresses the peer named meanwhile, which sent leaves out, and lastCopied is when the last went
 	copies     int
 	lastCopied time.Time
+	// doubt is the one open as the request started, which its answer ends
+	doubt *doubt
 }
 
 type rekeySchedule struct {
@@ -712,12 +714,16 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if livenessHeld() {
 			return time.Now().Add(s.dpdEvery)
 		}
+		// what the peer sends from elsewhere says nothing of the address this end sends to
+		if s.doubt != nil {
+			return s.doubtEnded.Add(s.dpdEvery)
+		}
 		return lastAuthenticated.Add(s.dpdEvery)
 	}
-	// an exchange its IKE SA carries past its lifetime has a silent peer's budget whatever traffic the peer keeps up
+	// an exchange its IKE SA carries past its lifetime has a silent peer's budget whatever traffic the peer keeps up, and so has one outstanding in a doubt
 	peerAlive := func(request *pendingRequest) bool {
 		foldTraffic()
-		return time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
+		return s.doubt == nil && time.Since(lastAuthenticated) < s.dpdEvery && !s.ikeExpired(request.context)
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -856,6 +862,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			deleted = true
 			pending, ender = started, started
 		}
+		// ahead of the requests that wait for the window, each of which would have a budget of its own
+		if pending == nil && !deleted && s.doubtSpent() {
+			s.mux.Close()
+			if s.endedBy != nil {
+				return s.endedBy
+			}
+			return s.unresponsive(0)
+		}
 		// a check goes ahead of a queued request, except right after one that moved nothing, so a peer that answers every check too late holds back no rekey
 		if !s.checkYields {
 			if err := checkCandidate(now); err != nil {
@@ -898,6 +912,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 							return s.endedBy
 						}
 						return err
+					}
+					// the top of the loop ends the session
+					if s.doubtSpent() {
+						continue
 					}
 				}
 			default:
@@ -1103,7 +1121,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				if s.endedBy != nil {
 					return s.endedBy
 				}
-				return fmt.Errorf("ike: peer unresponsive after %d attempts", pending.sent)
+				return s.unresponsive(pending.sent)
 			}
 			// RFC 7296 section 2.1: "A retransmission from the initiator MUST be bitwise identical to the original request."
 			// RFC 7383 section 2.5.2: "it MUST start from larger values and refragment the original message"
@@ -1333,8 +1351,19 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	// the time that counts is the one at which the request takes its Message ID, since readying it asks the path, which can block
+	if s.doubtSpent() {
+		return nil, s.unresponsive(0)
+	}
 	// the request owns its Message ID even when this send fails, which spends an attempt as an unanswered one does
 	pending := &pendingRequest{localRequest: *req, transmission: *sent, context: context, msgID: msgID}
+	// the answer to a check of another address says nothing of the one in doubt
+	if s.doubt != nil && req.check == nil {
+		pending.doubt = s.doubt
+		if s.doubt.asked.IsZero() {
+			s.doubt.asked = time.Now()
+		}
+	}
 	context.nextLocalMID++
 	if req.claimed != nil {
 		req.claimed()
@@ -1583,8 +1612,15 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	default:
 		s.followAnswer(source, check)
 	}
+	// the peer answered what this end sent to the address it keeps, wherever the answer came from
+	if matching != nil && matching.doubt != nil && matching.doubt == s.doubt {
+		s.doubt, s.doubtEnded = nil, arrived
+	}
 	if check != nil {
 		s.endCheck(check, outcome, inner)
+	}
+	if matching == nil && ctx == s.currentContext() {
+		s.doubtEndpoint(source)
 	}
 	if matching != nil {
 		// the peer that answered on ctx holds it
