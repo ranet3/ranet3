@@ -85,6 +85,23 @@ func newRoamingMesh(t *testing.T) *roamingMesh {
 	return m
 }
 
+// start runs both nodes until they have settled on a session alpha dialed
+// bravo answers from the start and dials only once that session stands, since alpha would stand down behind one of bravo's that came first
+func (m *roamingMesh) start() {
+	m.t.Helper()
+	quiet := *m.bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(m.bravo.client, &quiet)
+	run(m.t, m.alpha.loopbackNode, m.bravo.loopbackNode)
+	waitFor(m.t, convergeBudget, "both ends holding the session alpha dialed", func() bool {
+		_, ok := m.held()
+		return ok
+	})
+	setServingConfig(m.bravo.client, m.bravo.cfg)
+	m.bravo.client.syncPeers()
+	time.Sleep(settled)
+}
+
 // address is a new address nobody has
 func (m *roamingMesh) address() *transport.MemoryConn {
 	m.t.Helper()
@@ -217,8 +234,7 @@ func TestEndsThatMovedMeetInOneSession(t *testing.T) {
 		meet := bubble.Run(func(t *testing.T) {
 			m := newRoamingMesh(t)
 			nobody := m.address()
-			run(t, m.alpha.loopbackNode, m.bravo.loopbackNode)
-			time.Sleep(settled)
+			m.start()
 			first, ok := m.held()
 			if !ok {
 				t.Fatal("the ends hold no session in common before a move")
@@ -275,8 +291,7 @@ func TestSessionsShowAnOpenDoubt(t *testing.T) {
 	}
 	bubble.Run(func(t *testing.T) {
 		m := newRoamingMesh(t)
-		run(t, m.alpha.loopbackNode, m.bravo.loopbackNode)
-		time.Sleep(settled)
+		m.start()
 		shown := func(node *roamingNode) *control.EndpointDoubt {
 			t.Helper()
 			sessions := node.client.Sessions()
