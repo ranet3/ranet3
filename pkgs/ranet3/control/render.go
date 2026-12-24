@@ -236,7 +236,7 @@ func RenderStatusLong(w io.Writer, s Status) {
 	if observed.State == "failing" {
 		rules = "unknown"
 	}
-	fmt.Fprintf(w, "Sourced: %s, N %d named, S %d supported, P %d pairs, R %s, initial bounds 16 destinations, 16 pairs, at most 97 IPv6 rules including guards, limited %t\n",
+	fmt.Fprintf(w, "Sourced: %s, N %d named, S %d supported, P %d pairs, R %s, initial bounds 16 destinations, 16 pairs, limited %t\n",
 		observed.State, observed.Named, observed.Supported, observed.Pairs, rules, observed.Limited)
 	if observed.Error != "" {
 		fmt.Fprintln(w, "Sourced: "+observed.Error)

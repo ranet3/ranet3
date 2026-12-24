@@ -774,15 +774,16 @@ rule at a priority below 32765, or at 32765 added before the stop wrote the down
 set, still answers what 32764 leaves before the refusal does, and one added at
 32765 after it answers no destination the refusal covers. The command
 `ranet3 disable reconciler` asks to withdraw the down set too, even one already
-in place. Each later stop asks the same until the reconciler starts again. The
-command does not wait for withdrawal. Where [withdrawal fails](#kernel-routes),
-rules can still stand. A reboot clears the down set, so from the boot until the
-next start an overlay destination leaves by the host's routes, main's default
-among them. A prefix a carve-out equals has no pair, and a carve-out's link lost
-after the network watch's last read before a stop of the daemon leaves its
-prefix to the host's routes, main's default among them, until the next start,
-while a prefix that a link coming up after the stop covers by a shorter network
-stays refused until then, as
+in place. Each later stop asks the same until the reconciler starts again. See
+[`disable reconciler`](../control-socket.md#acting-on-a-running-node) for what
+the command waits for. Where [withdrawal fails](#kernel-routes), rules can still
+stand. A reboot clears the down set, so from the boot until the next start an
+overlay destination leaves by the host's routes, main's default among them. A
+prefix a carve-out equals has no pair, and a carve-out's link lost after the
+network watch's last read before a stop of the daemon leaves its prefix to the
+host's routes, main's default among them, until the next start, while a prefix
+that a link coming up after the stop covers by a shorter network stays refused
+until then, as
 [the overlay while a node is down](../routing.md#the-overlay-while-a-node-is-down)
 gives. After a stop of the daemon no pass runs, so a rule of the down set
 another writer deletes, as systemd-networkd does where
@@ -1904,10 +1905,10 @@ without enlarging the reservation. Above 16 pairs the reconciler skips missing
 5403 peer rules. [Routing](../routing.md#sourced-routing-on-linux) gives the
 conditions for keeping one already in place.
 
-For N destinations and P pairs the admission estimate is `1 + 2 * N + 4 * P`
-IPv6 rules including guards, 97 at the limits. The estimate leaves out extra
-5401 rules for forwarded traffic where distinct routes of main qualify for the
-same pair. The installed count can exceed 97.
+For N destinations and P pairs the reconciler writes up to `1 + 2 * N + 4 * P`
+IPv6 rules including guards, 97 at the limits. Extra 5401 rules for forwarded
+traffic come on top where distinct routes of main qualify for the same pair, so
+the installed count can exceed 97.
 
 A [reload](../reloading.md) can hand over even an unchanged `cap.table`. Excess
 slots, destinations or pairs can cause immediate refusal.
