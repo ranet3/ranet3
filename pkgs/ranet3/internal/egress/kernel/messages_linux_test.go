@@ -167,9 +167,9 @@ func TestLabelTakenReadsTheProbesAnswer(t *testing.T) {
 
 // An Apply's error reads as the host's refusal of the write where the host
 // acknowledged the write's transaction with an error, wrapped or not. The
-// refusal of the label's probe or the owner flag's ahead of the write reads as
-// none. An error of the socket in place of the acknowledgments reads as none
-// too. A failure before the send reads as none as well.
+// refusal of the label's probe ahead of the write reads as none. An error of
+// the socket in place of the acknowledgments reads as none too. A failure
+// before the send reads as none as well.
 func TestRefusedIsTheHostsRefusalOfTheWriteAlone(t *testing.T) {
 	n := &natTables{}
 	write := &nftables.Refused{Request: 3, Err: unix.EBUSY}
@@ -180,7 +180,6 @@ func TestRefusedIsTheHostsRefusalOfTheWriteAlone(t *testing.T) {
 		{write, true},
 		{fmt.Errorf("wrapped: %w", write), true},
 		{fmt.Errorf("%w: %w", errUnlearned, &nftables.Refused{Request: 0, Err: unix.EPERM}), false},
-		{fmt.Errorf("%w: %w", errOwnerUnlearned, &nftables.Refused{Request: 0, Err: unix.EPERM}), false},
 		{unix.ENOBUFS, false},
 		{fmt.Errorf("egress: read table inet %s: %w", nftables.Table, unix.EINTR), false},
 		{nil, false},
