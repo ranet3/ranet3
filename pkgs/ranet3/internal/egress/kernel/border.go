@@ -587,9 +587,11 @@ func (r *routeSource) Changes() <-chan struct{} { return r.wake }
 // hold of noneMu that read none
 func (r *routeSource) Snapshot() []sadr.Route[*netstack.Peer] {
 	f := r.filter
-	snapshot, overlays := r.table.Snapshot(), f.overlays()
+	snapshot := r.table.Snapshot()
 	f.noneMu.Lock()
 	defer f.noneMu.Unlock()
+	// read beside the none sets, so a pass under overlays stored later finds what is promised here
+	overlays := f.overlays()
 	handed, _ := f.unentered(snapshot, overlays)
 	for _, overlay := range overlays {
 		f.promised = append(f.promised, meshkernel.Promised(handed, overlay)...)
