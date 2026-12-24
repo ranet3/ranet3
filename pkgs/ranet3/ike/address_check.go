@@ -73,8 +73,10 @@ func (p *pendingRequest) checking() *addressCheck {
 }
 
 // adopt moves the session to endpoint and records what packet moved it
+// an answer can set the NAT to none in a doubt, and the move of the end that follows from then on leaves the address in doubt behind
 func (s *Session) adopt(endpoint transport.Endpoint, packet string) {
 	if s.mux.AdoptEndpoint(endpoint) {
+		s.doubt = nil
 		s.emit("ike.endpoint.moved", slog.String("endpoint", endpoint.String()), slog.String("packet", packet))
 	}
 }
