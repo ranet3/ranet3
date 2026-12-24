@@ -214,7 +214,7 @@ func (m *switchMove) arrives(t *testing.T, traffic *exitTraffic) {
 	t.Helper()
 	m.published = time.Since(traffic.start)
 	traffic.arrive(t, m.to, m.published)
-	m.over = time.Since(traffic.start)
+	m.over = traffic.drained()
 }
 
 // statesOfSwitch are exitStates and b with fallback = "uplink"
@@ -377,7 +377,7 @@ func TestTUNSwitchDeletedBehindASettledExit(t *testing.T) {
 			g.back = traffic.drained()
 			waitFor(t, convergeBudget, "the switch to be verified", lab.published)
 			traffic.arrive(t, states[name], now())
-			g.over = now()
+			g.over = traffic.drained()
 			gaps[name] = append(gaps[name], g)
 		}
 	}
@@ -386,6 +386,10 @@ func TestTUNSwitchDeletedBehindASettledExit(t *testing.T) {
 	lab.reloadTo(t, from)
 	waitFor(t, convergeBudget, "a to be published", lab.published)
 	lab.breakSwitch(t, switchFaults()[0], true)
+	waitFor(t, convergeBudget, "a pass to report the switch", func() bool {
+		report, _, _, _ := lab.routes.ExitReports()
+		return report.Switch == kernel.ExitSwitchNotHolding
+	})
 	lab.wake()
 	time.Sleep(20 * time.Millisecond)
 	m := exitMove{from: from, to: to, unsettled: true, asked: now()}

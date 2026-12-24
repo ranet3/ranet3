@@ -498,11 +498,11 @@ func pathToward(capture int, destination netip.Addr) int {
 	}
 }
 
-// switchState is the leaf's switch as status reads it, "off" where it reads none
+// switchState is the leaf's switch as status reads it, "off" where it reads none and the switch is deleted
 func (lab *pathLab) switchState() string {
 	exit := lab.nodes[pathLeaf].client.Status().Kernel.Exit
 	if exit == nil || exit.Fallback == nil {
-		return "off"
+		return switchOff(lab.routes)
 	}
 	return exit.Fallback.State
 }

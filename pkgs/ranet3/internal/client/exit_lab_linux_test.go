@@ -282,17 +282,21 @@ func (d *exitDaemon) hand(t *testing.T, table kernel.Table, announced []netip.Pr
 	waitFor(t, convergeBudget, "a pass under the table the reconciler was handed", func() bool { return d.reloaded() > before })
 }
 
-// offer hands the reconciler table under a reservation, once no pass is deleting the kill switch
 func (d *exitDaemon) offer(table kernel.Table, announced []netip.Prefix) error {
+	return offerTable(d.routes, table, d.node.config().Overlay, announced)
+}
+
+// offerTable hands routes table under a reservation, once no pass is deleting the kill switch
+func offerTable(routes *kernel.Reconciler, table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) error {
 	budget := time.After(convergeBudget)
 	for {
-		release, wait, err := d.routes.ReserveTable()
+		release, wait, err := routes.ReserveTable()
 		if err != nil {
 			return err
 		}
 		if wait == nil {
 			defer release()
-			_, err = d.routes.SetTable(table, d.node.config().Overlay, announced)
+			_, err = routes.SetTable(table, overlay, announced)
 			return err
 		}
 		select {

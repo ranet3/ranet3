@@ -117,32 +117,42 @@ func (lab *statusLab) tells(t *testing.T, steps []statusStep) {
 		time.Sleep(100 * time.Millisecond)
 		from := time.Since(lab.traffic.start)
 		time.Sleep(200 * time.Millisecond)
-		to := time.Since(lab.traffic.start)
-		time.Sleep(50 * time.Millisecond)
+		places := map[string]string{control.ExitTrafficExit: step.by, control.ExitTrafficUplink: "the leaf", control.ExitTrafficRefused: "nowhere"}
+		wants := map[int]string{4: places[step.traffic], 6: places[step.traffic]}
+		for family, name := range map[int]string{4: "ipv4", 6: "ipv6"} {
+			switch {
+			case name == step.leftOut:
+				wants[family] = places[step.goes]
+			case family == step.strays:
+				wants[family] = "nowhere"
+			}
+		}
+		var left map[int]map[string]int
+		// arrived says that each family that has to leave by an uplink has done so, for which a sender that stalls takes longer
+		arrived := func() bool {
+			left = map[int]map[string]int{4: {}, 6: {}}
+			for _, s := range lab.traffic.all() {
+				if !s.bound && s.sent >= from {
+					left[s.family][s.place]++
+				}
+			}
+			return !slices.ContainsFunc([]int{4, 6}, func(family int) bool {
+				return wants[family] != "" && wants[family] != "nowhere" && len(left[family]) == 0
+			})
+		}
+		for deadline := time.Now().Add(convergeBudget); !arrived() && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
 		if !shown() {
 			t.Errorf("%s: the status moved on to %+v", step.name, exit)
 		}
-		left := map[int]map[string]int{4: {}, 6: {}}
-		for _, s := range lab.traffic.all() {
-			if !s.bound && s.sent >= from && s.sent < to {
-				left[s.family][s.place]++
-			}
-		}
-		places := map[string]string{control.ExitTrafficExit: step.by, control.ExitTrafficUplink: "the leaf", control.ExitTrafficRefused: "nowhere"}
-		for family, name := range map[int]string{4: "ipv4", 6: "ipv6"} {
-			want := places[step.traffic]
-			switch {
-			case name == step.leftOut:
-				want = places[step.goes]
-			case family == step.strays:
-				want = "nowhere"
-			}
+		for family, want := range wants {
 			by := slices.Collect(maps.Keys(left[family]))
 			if len(by) == 0 {
 				by = []string{"nowhere"}
 			}
 			if want != "" && !slices.Equal(by, []string{want}) {
-				t.Errorf("%s: %s left by %v, want %s, by the answer %q", step.name, name, left[family], want, strings.Join(control.ExitText(exit), " "))
+				t.Errorf("%s: ipv%d left by %v, want %s, by the answer %q", step.name, family, left[family], want, strings.Join(control.ExitText(exit), " "))
 			}
 		}
 	}

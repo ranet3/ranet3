@@ -401,13 +401,21 @@ func newSwitchLab(t *testing.T) *switchLab {
 	return lab
 }
 
-// switchStatus is the switch's state as the reconciler's status names it, "off" where it names none
+// switchStatus is the switch's state as the reconciler's status names it, "off" where it names none and the switch is deleted
 func (lab *switchLab) switchStatus() string {
 	exit := lab.d.routes.Stats().Exit
 	if exit == nil || exit.Fallback == nil {
-		return "off"
+		return switchOff(lab.d.routes)
 	}
 	return string(exit.Fallback.State)
+}
+
+// switchOff is "off" once a report has the switch deleted. A pass stores a status that names no switch before it deletes the last one.
+func switchOff(routes *kernel.Reconciler) string {
+	if report, _, _, _ := routes.ExitReports(); report.Switch != kernel.ExitSwitchDeleted && !report.StillDeleted {
+		return "not deleted yet"
+	}
+	return "off"
 }
 
 // switchSID is the one segment of the path mode 3's arms take, which the mesh routes to a peer while the path is up
@@ -536,7 +544,7 @@ const switchHelperArm = "RANET3_SWITCH_LAB_ARM"
 
 // switchHelped holds the kill switch crash helper's cap.exit forward and inbound, the family it takes the tun's overlay address of,
 // whether its lan lists none of switchLAN, whether it runs mode 3 and under fallback = "uplink", and the file it writes once its
-// switch passes, or under "uplink" once its path holds both steered defaults
+// switch passes, or under "uplink" once its path holds both steered defaults and no switch is left
 type switchHelped struct {
 	Forward, Inbound       []string
 	Unaddressed            int
@@ -636,7 +644,7 @@ func TestKillSwitchLabCrashHelper(t *testing.T) {
 	waitFor(t, convergeBudget, "the switch to pass", func() bool {
 		stats := d.routes.Stats()
 		if helped.Uplink {
-			return stats.Exit != nil && stats.Exit.Fallback == nil && stats.Path != nil && len(stats.Path.Installed) == 2
+			return stats.Exit != nil && stats.Exit.Fallback == nil && switchOff(d.routes) == "off" && stats.Path != nil && len(stats.Path.Installed) == 2
 		}
 		return stats.Exit != nil && stats.Exit.Fallback != nil && stats.Exit.Fallback.State == kernel.FallbackPassing
 	})

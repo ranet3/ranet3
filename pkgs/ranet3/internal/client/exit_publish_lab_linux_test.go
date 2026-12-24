@@ -321,6 +321,7 @@ func sendMarked(e *exitTraffic, stop *atomic.Bool) error {
 				_ = unix.Close(fd)
 			}
 		}
+		e.bursts.Add(1)
 		time.Sleep(time.Millisecond)
 	}
 	return nil
@@ -356,7 +357,7 @@ func TestTUNExitSenderThroughEachChange(t *testing.T) {
 	was := "a"
 	step := func(name, want string, act func()) {
 		t.Helper()
-		phase := exitPhase{name: name, was: was, want: want, asked: time.Since(start)}
+		phase := exitPhase{name: name, was: was, want: want, asked: traffic.drained()}
 		act()
 		waitFor(t, convergeBudget, name+" to be published", lab.published)
 		phase.published = time.Since(start)

@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -152,6 +153,10 @@ func TestDrainWaitsForTheLinksQdisc(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			netnstest.EnterEmpty(t)
+			// the router solicitation Linux sends once the link is up would wait beside the packets of this test
+			if err := os.WriteFile("/proc/sys/net/ipv6/conf/default/router_solicitations", []byte("0"), 0); err != nil {
+				t.Fatal(err)
+			}
 			m, err := NewNamed(DefaultMTU, "drain1", false, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -163,24 +168,37 @@ func TestDrainWaitsForTheLinksQdisc(t *testing.T) {
 				runTC(t, args...)
 			}
 			const sent = 5
-			for range sent {
-				if err := sendBound(own.Addr(), far.Addr().Next()); err != nil {
+			var start time.Time
+			var before uint64
+			for {
+				start, before = time.Now(), m.TransitCounters().NoRoute
+				for range sent {
+					if err := sendBound(own.Addr(), far.Addr().Next()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.gauge.outwaitCores(); err != nil {
 					t.Fatal(err)
 				}
+				waiting, err := m.gauge.(*linkGauge).waiting()
+				if err != nil {
+					t.Fatal(err)
+				}
+				// on a busy machine the wait for the cores can outlast the delay, and the count then says nothing
+				if tc.late != 0 && time.Since(start) >= tc.late {
+					awaitDone(t, "a drain behind a late count", drainOf(m))
+					continue
+				}
+				if tc.late != 0 && waiting != sent || tc.late == 0 && waiting != 0 {
+					t.Errorf("%d packets wait for the tun with a delay of %v and %d sent", waiting, tc.late, sent)
+				}
+				break
 			}
-			if err := m.gauge.outwaitCores(); err != nil {
-				t.Fatal(err)
-			}
-			waiting, err := m.gauge.(*linkGauge).waiting()
-			if want := uint32(sent); err != nil || tc.late != 0 && waiting != want || tc.late == 0 && waiting != 0 {
-				t.Errorf("%d packets wait for the tun (%v) with a delay of %v and %d sent", waiting, err, tc.late, sent)
-			}
-			start := time.Now()
 			awaitDone(t, "the drain", drainOf(m))
-			if took := time.Since(start); took < tc.late/2 {
-				t.Errorf("the drain took %v with packets held up for %v", took, tc.late)
+			if took := time.Since(start); took < tc.late {
+				t.Errorf("the drain was over %v behind the first send, with packets held up for %v", took, tc.late)
 			}
-			if got := m.TransitCounters().NoRoute; got < sent {
+			if got := m.TransitCounters().NoRoute - before; got < sent {
 				t.Errorf("%d of %d datagrams had their verdict as the drain ended", got, sent)
 			}
 		})
