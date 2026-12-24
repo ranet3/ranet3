@@ -4,7 +4,8 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    # repeat.yaml runs a branch test-repeat-*
+    branches: ["**", "!test-repeat-*"]
   pull_request:
   workflow_dispatch:
 
