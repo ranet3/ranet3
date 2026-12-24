@@ -34,6 +34,9 @@ const (
 	// A dump is the largest action of a pass and the one that can wait for
 	// the next interval.
 	priorityDump
+	// A request that only a direct link causes takes no place from anything a
+	// node without one would send at the same moment, see directAsks.
+	priorityDirect
 )
 
 // tlvUndo gives back what one group of an action's TLVs consumed: the prefix
@@ -271,14 +274,21 @@ func coalesce(actions []sendAction) []sendAction {
 // order, or reports nil when the peer refuses it: its control budget has no
 // room, its SA no sequence range, or it is closing.
 func (s *Speaker) reserveTo(n *neighborState, destination netip.Addr, tlvs []RawTLV) *netstack.Place {
-	// Timestamp as the packet takes its place in the queue, rather than when
-	// the timer collected actions for potentially many peers.
+	// Stage all Hellos together so a refused reservation cannot evict an earlier timestamp.
+	var echoes echoWindow
+	if n.direct != nil && n.direct.marked {
+		echoes = n.direct.echoWindow
+	}
 	for i, tlv := range tlvs {
 		if tlv.Type == TLVHello {
 			h, err := DecodeHello(tlv.Body)
 			if err == nil {
-				h.TxTS, h.HasTS = nowMicros(), true
+				at := neighborHoldNow()
+				h.TxTS, h.HasTS = microsAt(at), true
 				tlvs[i] = EncodeHello(h)
+				if echoes.marked {
+					echoes.queued(at)
+				}
 			}
 		}
 	}
@@ -292,6 +302,9 @@ func (s *Speaker) reserveTo(n *neighborState, destination netip.Addr, tlvs []Raw
 		s.log.say(slog.LevelWarn, "babel send failed", "peer", n.peer.ID, "err", err)
 		return nil
 	default:
+		if echoes.marked {
+			n.direct.echoWindow = echoes
+		}
 		s.log.say(slog.LevelDebug, "babel queued packet", "peer", n.peer.ID, "tlvs", len(tlvs), "bytes", len(pkt))
 		return reserved
 	}
@@ -469,6 +482,9 @@ func (s *Speaker) advertisementFor(key routeKey) (advertisement, *neighborState,
 // a packet that never leaves has to give back. See sendAction.rollback.
 func (s *Speaker) advertiseTo(n *neighborState, key routeKey, force bool, now time.Time) ([]RawTLV, bool) {
 	adv, nextHop, known := s.advertisementFor(key)
+	if n.direct != nil && (nextHop != nil || !s.owners.exports(key)) {
+		known = false
+	}
 	if !known {
 		adv = advertisement{routerID: s.routerID, seqno: s.originSeqno, metric: MetricInfinity}
 	}
@@ -506,6 +522,9 @@ func (s *Speaker) advertiseTo(n *neighborState, key routeKey, force bool, now ti
 		// the neighbor is recorded the same way, for the hold of a key that
 		// loses its last route before then.
 		s.routes.observe(key, adv, s.selectedPeer(key), now)
+		if s.routes.recheckDirect(key) {
+			s.wake()
+		}
 		s.routes.noteAdvertised(key, now)
 		n.advertised[key] = struct{}{}
 	}
@@ -732,6 +751,10 @@ func (s *Speaker) seqnoRequestTo(n *neighborState, key routeKey, routerID [8]byt
 	// packet. Refusing to record one costs the suppression that stops it being
 	// relayed twice, not the request, which still goes out.
 	s.allowSeqnoRequest(sourceKey{route: key, routerID: routerID}, seqno, "", now)
+	return seqnoRequest(n, key, routerID, seqno)
+}
+
+func seqnoRequest(n *neighborState, key routeKey, routerID [8]byte, seqno uint16) sendAction {
 	return sendAction{neighbor: n, dest: n.destination(), priority: priorityRequest, tlvs: []RawTLV{EncodeSeqnoRequest(SeqnoRequest{
 		AE: aeFor(key.dest), Prefix: key.dest, SourcePrefix: key.source,
 		Seqno: seqno, HopCount: seqnoRequestHopCount, RouterID: routerID,
@@ -829,6 +852,9 @@ func (s *Speaker) retryStarvedLocked(now time.Time) []sendAction {
 		for _, n := range s.neighbors {
 			if !n.alive {
 				continue
+			}
+			if n.direct != nil {
+				continue // see retryDirectLocked
 			}
 			if s.routes.route(n, retry.key) == nil {
 				continue

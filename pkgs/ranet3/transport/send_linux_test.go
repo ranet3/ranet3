@@ -1194,6 +1194,27 @@ func TestDialedMuxFollowsUnpinnedAndAcceptedMuxPinned(t *testing.T) {
 	}
 }
 
+// two endpoints are one peer by its address, port and zone, whatever address of this host each arrived at
+func TestSamePeerReadsThePeersAddressPortAndZone(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		a, b *udpEndpoint
+		same bool
+	}{
+		{"one peer at two local addresses", arrivedFrom("198.51.100.5:4500", "192.0.2.10", 2), arrivedFrom("198.51.100.5:4500", "192.0.2.20", 3), true},
+		{"one peer, dialed and arriving", dialed("198.51.100.5:4500"), arrivedFrom("198.51.100.5:4500", "192.0.2.10", 2), true},
+		{"one peer in the mapped form", dialed("198.51.100.5:4500"), dialed("[::ffff:198.51.100.5]:4500"), true},
+		{"two addresses", dialed("198.51.100.5:4500"), dialed("198.51.100.6:4500"), false},
+		{"two ports", dialed("198.51.100.5:4500"), dialed("198.51.100.5:4600"), false},
+		{"one link-local peer at two local addresses", arrivedFrom("[fe80::5%2]:4500", "fe80::1", 2), arrivedFrom("[fe80::5%2]:4500", "2001:db8::1", 2), true},
+		{"one link-local address on two links", dialed("[fe80::5%2]:4500"), dialed("[fe80::5%3]:4500"), false},
+	} {
+		if SamePeer(test.a, test.b) != test.same || SamePeer(test.b, test.a) != test.same {
+			t.Errorf("%s: SamePeer(%s, %s) = %v, want %v", test.name, test.a, test.b, !test.same, test.same)
+		}
+	}
+}
+
 // an adoption that changes nothing keeps the endpoint, and with it the stop its sends learned
 func TestUnchangedAdoptionKeepsWhatSendsLearned(t *testing.T) {
 	kernel := newFakeKernel()
