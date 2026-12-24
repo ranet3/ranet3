@@ -124,6 +124,8 @@ func TestAnswerToAMovedPeerCountsOnlyAtAnEndThatFollows(t *testing.T) {
 			if follows {
 				s.nat = NATNone
 			}
+			// an end that stays checks its endpoint at such a request, and that send would end the outage by itself
+			s.quiet.Store(!follows)
 			runSession(t, s)
 			synctest.Wait()
 			moved := listenPeer(t)

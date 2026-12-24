@@ -23,8 +23,17 @@ import (
 var endpointSteps = []string{
 	"a fresh request", "a replayed request", "an answer", "an answer after its request cleared",
 	"an answer at another Message ID", "a datagram failing its ICV", "a fragment short of its message",
-	"the check of the waiting address", "another send", "a network change",
+	"the check of the waiting address", "another send", "a network change", "an observation of no NAT",
 }
+
+// doubtSteps take a dialing end from an open doubt to a move by a check, which drawn steps alone do in hardly a case
+// both requests come from elsewhere, and the answer from the place checked with the check's COOKIE2
+var doubtSteps = []string{
+	"a fresh request", "an observation of no NAT", "a fresh request", "the check of the waiting address", "an answer",
+}
+
+// doubtCases is the share of cases that begin with some or all of doubtSteps
+const doubtCases = 1.0 / 4
 
 const (
 	checkedCookie = "its COOKIE2"
@@ -41,10 +50,14 @@ type followModel struct {
 	at, waiting int
 	// changed marks a change of the network since a request named waiting
 	changed bool
+	// left marks a move with a doubt open, which the move ended
+	left bool
 	// check is the check outstanding, nil where there is none
-	check  *modelCheck
-	places []transport.Endpoint
-	events []string
+	check *modelCheck
+	// doubt says whether a doubt of at is open, and askedIn whether it was as the request outstanding, which is no check of waiting, started
+	doubt, askedIn bool
+	places         []transport.Endpoint
+	events         []string
 }
 
 // modelCheck is a check of place, which moves the session where moves says so and drops its own place as it ends
@@ -84,6 +97,10 @@ func (m *followModel) request(from int) {
 	m.sweep()
 	switch {
 	case !m.follows:
+		if from != m.at && !m.doubt {
+			m.doubt = true
+			m.record("doubted", m.at, m.places[from].String())
+		}
 	case from == m.at:
 		m.drop()
 	case from == m.waiting && m.check != nil && m.check.moves:
@@ -97,6 +114,11 @@ func (m *followModel) request(from int) {
 			m.loses("dropped")
 		}
 	}
+}
+
+func (m *followModel) asks() {
+	m.sweep()
+	m.askedIn = m.doubt
 }
 
 func (m *followModel) starts() {
@@ -122,6 +144,9 @@ func (m *followModel) answer(from int, holds string) (taken, forged bool) {
 		if m.follows && from == m.at {
 			m.waiting = -1
 		}
+		if m.askedIn {
+			m.doubt, m.askedIn = false, false
+		}
 		return true, false
 	}
 	forged = m.announced && (holds == noCookie || holds == otherCookie)
@@ -131,7 +156,8 @@ func (m *followModel) answer(from int, holds string) (taken, forged bool) {
 	}
 	if answered && check.moves {
 		check.moves = false
-		m.at = check.place
+		m.left = m.left || m.doubt
+		m.at, m.doubt = check.place, false
 		m.record("moved", check.place, "check")
 	}
 	m.loses("dropped")
@@ -144,7 +170,8 @@ func (m *followModel) answer(from int, holds string) (taken, forged bool) {
 
 // requests, replays, answers and stale datagrams from a peer that moves among four places reach dispatch, with checks, sends and network changes between them, and the session sends where the model says
 // the model: a fresh request from a new place names it, one from the place the session sends to drops the name, and only an answer from the named place to a check that went nowhere else moves the session
-// the dialing end follows only if it found no NAT and the network has not changed since, and the answering end always follows
+// the dialing end follows only while its NAT is none, which an observation sets and a change of the network takes back, and the answering end always follows
+// a session that does not follow opens a doubt at a fresh request from a place it does not send to, and the answer to a request other than such a check that started since ends it, and so does a move once the session follows, and nothing else does either
 // RFC 7296 section 2.23: "dynamic address update should only be done in response to a new packet"
 // and: "A host behind a NAT SHOULD NOT do this type of dynamic address update"
 // RFC 4555 section 3.7: "By default, the return routability check SHOULD be done before updating the IPsec SAs"
@@ -159,6 +186,7 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 		place, _ := observedPeerFrom(t, hub, spi, net.IPv4(127, 0, 0, 1))
 		places = append(places, place)
 	}
+	cases, left := 0, 0
 	pbt.Check(t, func(ht *hegel.T) {
 		mux, err := hub.NewMuxTo(places[0])
 		if err != nil {
@@ -171,16 +199,31 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 		}
 		events := &recorder{}
 		dialed, nat := hegel.Draw(ht, hegel.Booleans()), NAT(hegel.Draw(ht, pbt.Spanning(0, 2)))
+		// led is how many of doubtSteps the case begins with
+		led := 0
+		if hegel.Draw(ht, hegel.WeightedBooleans(doubtCases)) {
+			led = hegel.Draw(ht, pbt.Spanning(1, len(doubtSteps)))
+			dialed, nat = true, hegel.Draw(ht, hegel.SampledFrom([]NAT{NATUnknown, NATBehind}))
+		}
 		model := &followModel{follows: !dialed || nat == NATNone, announced: hegel.Draw(ht, hegel.Booleans()), waiting: -1, places: places}
+		defer func() {
+			cases++
+			if model.left {
+				left++
+			}
+		}()
 		counter := &transport.Hub{}
 		counter.NetworkChanged()
 		s := seamed(&Session{
 			mux: mux, hub: counter, current: ctx, fragments: true, events: events.record,
 			dialed: dialed, announced: model.announced,
 		})
-		s.seenMu.Lock()
-		s.nat, s.natGen = nat, counter.Network()
-		s.seenMu.Unlock()
+		observe := func(found NAT) {
+			s.seenMu.Lock()
+			defer s.seenMu.Unlock()
+			s.nat, s.natGen = found, counter.Network()
+		}
+		observe(nat)
 		seal := func(flags uint8, mid uint32, inner ...RawPayload) []byte {
 			raw, err := EncryptMessage(ctx.suite, ctx.sker, Header{SPIInitiator: ctx.spiI, SPIResponder: ctx.spiR, ExchangeType: INFORMATIONAL, Flags: flags, MessageID: mid}, nil, inner)
 			if err != nil {
@@ -193,7 +236,7 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 			if pending != nil {
 				return
 			}
-			model.sweep()
+			model.asks()
 			if pending, err = s.startRequest(&localRequest{exchange: INFORMATIONAL, context: ctx, dpd: true, result: make(chan requestResult, 1)}); err != nil {
 				ht.Fatal(err)
 			}
@@ -202,9 +245,12 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 		// the peer's next Message ID, and its last request and answer that came
 		nextPeer := uint32(0)
 		var lastRequest, lastAnswer []byte
-		for step := range hegel.Draw(ht, pbt.Spanning(1, 24)) {
+		for step := range led + hegel.Draw(ht, pbt.Spanning(1, 24)) {
 			kind := endpointSteps[hegel.Draw(ht, pbt.Spanning(0, len(endpointSteps)-1))]
 			from := hegel.Draw(ht, pbt.Spanning(0, len(places)-1))
+			if step < led {
+				kind, from = doubtSteps[step], hegel.Draw(ht, pbt.Spanning(1, len(places)-1))
+			}
 			fresh, forged, holds := false, false, ""
 			var raw []byte
 			switch kind {
@@ -222,6 +268,9 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 			case "an answer":
 				ask()
 				holds = hegel.Draw(ht, hegel.SampledFrom([]string{checkedCookie, noCookie, otherCookie, failedCheck}))
+				if step < led {
+					from, holds = model.check.place, checkedCookie
+				}
 				var inner []RawPayload
 				switch check := pending.check; {
 				case holds == checkedCookie && check != nil && check.cookie != nil:
@@ -287,6 +336,9 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 			case "a network change":
 				counter.NetworkChanged()
 				model.changed, model.follows = true, !dialed
+			case "an observation of no NAT":
+				observe(NATNone)
+				model.follows = true
 			default:
 				ht.Fatalf("no step is built for %s", kind)
 			}
@@ -306,6 +358,9 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 			if (s.candidate != nil) != (model.waiting >= 0) || model.waiting >= 0 && !transport.SamePeer(s.candidate.endpoint, places[model.waiting]) {
 				ht.Fatalf("after %s %v waits for a check, want place %d", what, s.candidate, model.waiting)
 			}
+			if (s.doubt != nil) != model.doubt {
+				ht.Fatalf("after %s a doubt is open %v, want %v", what, s.doubt != nil, model.doubt)
+			}
 			if got := endpointEvents(events.recorded(), func(endpoint string) string { return endpoint }); !slices.Equal(got, model.events) {
 				ht.Fatalf("after %s the session recorded %q, want %q", what, got, model.events)
 			}
@@ -317,4 +372,8 @@ func testSessionFollowsItsPeerAsTheModelDoes(t *testing.T) {
 			}
 		}
 	})
+	t.Logf("%d of %d cases moved the session with a doubt open", left, cases)
+	if !testing.Short() && left == 0 {
+		t.Error("no case moved the session with a doubt open, so the property held nothing of that move")
+	}
 }
