@@ -359,11 +359,13 @@ but the ordered loader still checks the new file and the store. The Nix store is
 readable by every user of the host.
 
 Where a switch reloads the unit, `ExecReload` runs `ranet3 reload` through the
-control socket. A refusal before publication leaves the old configuration
-selected. A restart drops every session and reads the file then linked, which it
-can still refuse. A border readback failure can stop the mesh despite leaving
-the old configuration selected, as
-[prepublication failures](reloading.md#prepublication-failures) describes.
+control socket. A change the daemon refuses, such as a new port or key, fails
+the switch with status 4, and the daemon's reason is in the unit's log. A
+refusal before publication leaves the old configuration selected. A restart
+drops every session and reads the file then linked, which it can still refuse. A
+border readback failure can stop the mesh despite leaving the old configuration
+selected, as [prepublication failures](reloading.md#prepublication-failures)
+describes.
 
 A switch need not wait for kernel installation even when the command succeeds.
 If `ExecReload` receives a pending reply or loses the reply, match the file and
