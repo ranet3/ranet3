@@ -1369,11 +1369,11 @@ before it reaches the switch.
   among them, but it first adds
   [the down set](#the-overlay-while-a-node-is-down) and leaves it, unless
   `ranet3 disable reconciler` stopped the reconciler. The antispoof filter's
-  chains follow [its lifetime](antispoof.md#where-it-runs). Where
-  `fallback = "none"` is in force, as it is in mode 3 unless `"uplink"` is
-  written, it deletes no chain of the kill switch: chains that are there it
-  leaves as found, with no rule behind them, whatever the last pass read or
-  wrote, and before any pass an earlier instance's. A `ranet3 down` or
+  chains follow [its lifetime](antispoof.md#where-it-runs). Where the
+  reconciler's table asks for `fallback = "none"`, as it does in mode 3 unless
+  `"uplink"` is written, it deletes no chain of the kill switch: chains that are
+  there it leaves as found, with no rule behind them, whatever the last pass
+  read or wrote, and before any pass an earlier instance's. A `ranet3 down` or
   `ranet3 disable reconciler` taken before it withdraws has it delete them as
   those do. The chains alone then judge what leaves, by main's routes and the
   sets the last pass wrote: what 5445 sent to a carve-out or this node's own
@@ -1385,10 +1385,14 @@ before it reaches the switch.
   listing found the chains, found none, or failed, but where the chains were
   deleted or found absent since the last pass that asked for them, as after
   `ranet3 down`, `ranet3 disable reconciler` or a pass under `"uplink"`, the
-  stop lists nothing and logs nothing. Where the file in force asks for no
-  switch it deletes the chains as the stops above do. The daemon exits 1 for
-  [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
-  stays down, the operator deletes the chains left with
+  stop lists nothing and logs nothing. Where the reconciler's table asks for no
+  switch it deletes the chains as the stops above do. That table decides whether
+  they stay, not the file the node serves: after an unread request behind a
+  reload's table it is the reload's. The stop keeps only chains that are there
+  and writes none, so behind a reload from `"uplink"` to `"none"` no chain
+  stands until a pass under the reload's table has written them. The daemon
+  exits 1 for [the supervisor's restart](service.md#restarts-and-the-network).
+  While RANet3 stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
   and `nft delete chain inet ranet3 output`.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
