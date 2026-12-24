@@ -371,7 +371,8 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	}
 	// somebody asked a node that starts down to release the kill switch, and a refusal below would keep one an earlier run left
 	if d.node.IsDown() {
-		kernel.DeleteFallback(d.cfg.Overlay)
+		// run tries again what fails here, by the reconciler where there is one
+		_ = kernel.DeleteFallback(d.cfg.Overlay)
 	}
 	// The antispoof filter's chains are on before the reconciler routes
 	// anything into the tun, and go only once the reconciler has withdrawn
@@ -553,7 +554,10 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		startup = routes
 	} else {
 		// no reconciler runs to delete a kill switch an earlier instance left, which holds the host's traffic whatever this file asks, or its overlay holds where they outlive it
-		kernel.DeleteFallback(d.cfg.Overlay)
+		if left := kernel.DeleteFallback(d.cfg.Overlay); left != nil {
+			d.node.SwitchLeft(left)
+			withdrawals.Go(func() { kernel.RetryFallback(ctx, d.cfg.Overlay, left, d.node.SwitchLeft) })
+		}
 		kernel.WarnHeldOverlay(d.cfg.Overlay)
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, configure its addresses and kernel routes externally",
 			mesh.Name, mesh.QueueCount()))

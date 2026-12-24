@@ -324,7 +324,7 @@ func TestNftablesWithdrawalExhaustsGenerationRetries(t *testing.T) {
 		return gen + calls, err
 	}
 	removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, movingGeneration)
-	if !errors.Is(err, unix.EAGAIN) || removed || calls != 6 {
+	if _, unread := errors.AsType[*Unread](err); !errors.Is(err, unix.EAGAIN) || unread || removed || calls != 6 {
 		t.Fatalf("generation retry exhaustion answered removed=%v, err=%v after %d reads, want EAGAIN after six", removed, err, calls)
 	}
 	if !holders.TryLock() {
@@ -360,8 +360,8 @@ func TestNftablesLastWithdrawalExpiresWithoutDeletingTable(t *testing.T) {
 	}
 	start := time.Now()
 	removed, err := h.Withdraw(conn, Scope{Chains: []string{chain.Name}})
-	if removed || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "withdrawal timed out") {
-		t.Fatalf("silent withdrawal answered removed=%v, err=%v, want deadline error", removed, err)
+	if _, unread := errors.AsType[*Unread](err); removed || !unread || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "withdrawal timed out") {
+		t.Fatalf("silent withdrawal answered removed=%v, err=%v, want an Unread of the deadline", removed, err)
 	}
 	if elapsed := time.Since(start); elapsed > withdrawalBudget+time.Second {
 		t.Errorf("withdrawal took %v, want at most %v", elapsed, withdrawalBudget+time.Second)
@@ -392,8 +392,9 @@ func TestNftablesWithdrawalOfASetAnotherWriterUsesFails(t *testing.T) {
 		t.Fatalf("another writer's rule looking lan4 up: %v", err)
 	}
 	before := held(t, conn)
-	if removed, err := hs[2].Withdraw(conn, ownerScope(2)); !errors.Is(err, unix.EBUSY) || removed {
-		t.Errorf("the kill switch's withdrawal under another writer's lookup answered %v, %v, want EBUSY", removed, err)
+	removed, err := hs[2].Withdraw(conn, ownerScope(2))
+	if _, unread := errors.AsType[*Unread](err); !errors.Is(err, unix.EBUSY) || unread || removed {
+		t.Errorf("the kill switch's withdrawal under another writer's lookup answered %v, %v, want EBUSY of the delete", removed, err)
 	}
 	if got := held(t, conn); !slices.Equal(got, before) {
 		t.Errorf("after the failed withdrawal the table holds %q, want %q", got, before)

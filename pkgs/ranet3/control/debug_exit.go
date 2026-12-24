@@ -101,7 +101,7 @@ func RenderExitDebug(w io.Writer, info ExitDebug) {
 		{"Applied", info.Exit.Applied.Kind + " " + strings.TrimSpace(info.Exit.Applied.Name+" "+sidText(info.Exit.Applied.SIDs))},
 		{"Change", fmt.Sprintf("%d, %d applied last", info.Change, info.Applied)},
 		{"TUN", tun},
-		{"Report", reportLine(info.Report)},
+		{"Report", reportLine(info.Report, info.Exit)},
 	}
 	if info.RecordError != "" {
 		rows = append(rows, []string{"Choice", "unreadable: " + info.RecordError})
@@ -125,9 +125,13 @@ func leadText(traffic, lead string) string {
 	return ", " + traffic + " not led into the tun: " + lead
 }
 
-func reportLine(r *ExitReport) string {
+func reportLine(r *ExitReport, exit ExitStatus) string {
 	if r == nil {
-		return "none, this node runs no reconciler"
+		line := "none, this node runs no reconciler"
+		if exit.Switch != "" {
+			line += " and tries again to delete a kill switch an earlier instance may have left"
+		}
+		return line
 	}
 	state := "not judged"
 	switch {

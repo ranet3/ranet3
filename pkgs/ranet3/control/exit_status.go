@@ -32,7 +32,8 @@ type ExitStatus struct {
 	Applied ExitChoice `json:"applied"`
 	// Traffic is where the host's internet traffic goes, exit where Applied
 	// carries at least one family, refused or uplink. It is empty where the
-	// reconciler's report does not settle that.
+	// reconciler's report does not settle that, and on a node with none while
+	// Switch is set.
 	Traffic string `json:"traffic,omitempty"`
 	// LeftOut is the family Applied does not carry beside the one it does
 	LeftOut *ExitLeftOut `json:"left_out,omitempty"`
@@ -67,7 +68,8 @@ type ExitStatus struct {
 	RecordCause string `json:"record_cause,omitempty"`
 	Fallback    string `json:"fallback,omitempty"`
 	// Switch is the kill switch as the reconciler's latest report gives it,
-	// whichever change that is about
+	// whichever change that is about. On a node with no reconciler it is deletion
+	// failed while one an earlier instance left may still stand, and else empty.
 	Switch string `json:"switch,omitempty"`
 	// Paths counts cap.exit paths, and Defaults the default routes the mesh
 	// gives this node a next hop for
@@ -277,7 +279,7 @@ func (e ExitStatus) without() string {
 	case e.Switch == switchDeleted:
 		return ", and part of its internet traffic can go nowhere"
 	case e.Switch != "" || e.Stopped != "":
-		return ", and its kill switch can still refuse its internet traffic"
+		return ", and a kill switch may still refuse its internet traffic"
 	}
 	return ""
 }
@@ -401,7 +403,7 @@ func (e ExitStatus) stopText() string {
 	case e.Pending.Error == "":
 		return text + " and has yet to withdraw the exit and its kill switch"
 	}
-	return text + " and could not withdraw all of the exit: " + reloadLineBreaks.Replace(e.Pending.Error)
+	return text + " and could not finish withdrawing the exit: " + reloadLineBreaks.Replace(e.Pending.Error)
 }
 
 func (e ExitStatus) recordText() string {
