@@ -132,7 +132,8 @@ changes nothing, and refuses to start on an earlier one with
 `egress: cap.egress needs Linux 6.6 or later, and this host runs Linux 4.20.17`,
 naming the host's own release where this one names `4.20.17`. It also refuses to
 start where the release starts with no version or cannot be read. A node without
-`cap.egress` needs no more than every node does.
+`cap.egress` needs no more than every node does. The `exit-minimum` check of
+[testing](development/testing.md#nix-checks) runs an exit on Linux 6.6.
 
 3 more behaviors are Linux only:
 
