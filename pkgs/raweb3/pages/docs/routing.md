@@ -814,12 +814,12 @@ These changes interrupt the traffic of a chosen exit:
   the first IPv6 address of `cap.table.addresses` inside `overlay`
 
 Any other reload interrupts nothing, unless it hands the reconciler a new table,
-is refused, and the daemon
-[cannot put back](reloading.md#prepublication-failures) the previous table or
-undo a later step of the reload. Neither does asking for the exit in force in
-another form, as with `--sids` and the segments of the chosen path, or with a
-path that lists those of the list in force. The daemon saves the choice in its
-new form, and `ranet3 exit list` and `ranet3 status` show that one.
+is refused, and the previous table `could not be restored` or the
+[way back](reloading.md#prepublication-failures) after a later step of the
+reload fails. Neither does asking for the exit in force in another form, as with
+`--sids` and the segments of the chosen path, or with a path that lists those of
+the list in force. The daemon saves the choice in its new form, and
+`ranet3 exit list` and `ranet3 status` show that one.
 
 With `cap.table`, a start of the daemon, `ranet3 up` and
 `ranet3 enable reconciler` interrupt the traffic in the same way, until the

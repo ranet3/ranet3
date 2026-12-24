@@ -492,7 +492,8 @@ the reload is refused with `stage=retable`. The filter stays on both overlays
 instead in 3 cases, since the kernel may then hold routes of either table:
 
 - the answer says the old table `could not be restored`
-- the node stops before the reconciler has judged the table of a pending reload
+- the node stops before the reconciler has judged the table of step 2, also
+  within the reload's own wait
 - a later step fails and the way back does not end with the previous table in
   place: the reconciler refuses it, says it `could not be restored`, or has not
   answered when the daemon ends its wait, which the `Reload` row shows as
