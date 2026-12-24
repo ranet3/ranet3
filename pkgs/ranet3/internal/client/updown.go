@@ -140,7 +140,7 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	c.sessions.open()
 	c.downSince.Store(nil)
 	c.runningMu.Lock()
-	starts := c.running[control.SubsystemReconciler]
+	starts := c.subsystemRunning(control.SubsystemReconciler)
 	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	switch stopping := c.refuseWhileStopping("go up"); {
@@ -203,7 +203,7 @@ func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
 func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil
 	if set := c.reconcilerNow().Enable; set != nil {
-		if err := set(wait, up && c.running[control.SubsystemReconciler]); err != nil {
+		if err := set(wait, up && c.subsystemRunning(control.SubsystemReconciler)); err != nil {
 			return err
 		}
 	}

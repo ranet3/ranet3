@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -110,7 +111,7 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 		}
 	}
 	wait := ctx
-	if on && name == control.SubsystemReconciler && !c.running[name] {
+	if on && name == control.SubsystemReconciler && !c.subsystemRunning(name) {
 		if err := c.refuseWhileStopping("enable the reconciler"); err != nil {
 			return control.Result{}, err
 		}
@@ -124,7 +125,7 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 		defer done()
 		wait = budget
 	}
-	if c.running[name] == on {
+	if c.subsystemRunning(name) == on {
 		// a stopped reconciler asked to stop again is woken for a pass at once,
 		// which takes up a withdrawal still owed without waiting out its retry
 		if name == control.SubsystemReconciler && !on {
@@ -141,7 +142,9 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 	if err := c.applySubsystem(wait, name, on); err != nil {
 		return control.Result{}, err
 	}
-	c.running[name] = on
+	running := maps.Clone(c.runningNow())
+	running[name] = on
+	c.running.Store(&running)
 	slog.Info(fmt.Sprintf("control: the %s is %s", name, startedStopped(on)))
 	return control.Result{Acted: []string{string(name)},
 		Detail: fmt.Sprintf("The %s is %s", name, startedStopped(on))}, nil
@@ -193,22 +196,27 @@ func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on
 	return nil
 }
 
-// subsystemRunning is the read the responder makes per inbound handshake.
-func (c *Client) subsystemRunning(name control.Subsystem) bool {
-	c.runningMu.Lock()
-	defer c.runningMu.Unlock()
-	return c.running[name]
+// runningNow is the record as the last verb left it, which nobody writes to,
+// and nil on a client a test builds without one.
+func (c *Client) runningNow() map[control.Subsystem]bool {
+	if running := c.running.Load(); running != nil {
+		return *running
+	}
+	return nil
 }
+
+// subsystemRunning is the read the responder makes per inbound handshake, and
+// a verb under runningMu.
+func (c *Client) subsystemRunning(name control.Subsystem) bool { return c.runningNow()[name] }
 
 // disabledSubsystems is the stopped set a status reports, in the order the
 // declaration lists them. Nil where everything is running, so the field is
 // absent rather than empty on every healthy node.
 func (c *Client) disabledSubsystems() []control.Subsystem {
-	c.runningMu.Lock()
-	defer c.runningMu.Unlock()
+	running := c.runningNow()
 	var out []control.Subsystem
 	for _, name := range control.Subsystems {
-		if !c.running[name] {
+		if !running[name] {
 			out = append(out, name)
 		}
 	}

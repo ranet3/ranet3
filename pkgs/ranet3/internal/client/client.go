@@ -167,8 +167,11 @@ type Client struct {
 	// subsystem is acting. It is the record rather than the mechanism, since
 	// each subsystem keeps its own flag where its hot path can read it. A
 	// status reports this map and a second write compares against it.
+	// A verb replaces the map whole under runningMu, which it holds while it
+	// waits for the reconciler, so a status and the responder read the map
+	// without that lock.
 	runningMu sync.Mutex
-	running   map[control.Subsystem]bool
+	running   atomic.Pointer[map[control.Subsystem]bool]
 	// configPath is where the daemon read this node's configuration, so the
 	// reload verb re-reads the same file SIGHUP does. Empty until SetConfigPath,
 	// where the verb says so rather than guessing at a path.
@@ -460,7 +463,6 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 		workers:  max(1, runtime.GOMAXPROCS(0)),
 		ctx:      ctx, cancel: func() { cancel(nil) }, fail: cancel,
 		dialers: make(map[string]*dialer),
-		running: startedSubsystems(),
 		started: time.Now(),
 		events:  bus,
 		network: network,
@@ -472,6 +474,8 @@ func newClientWith(cfg *config.Config, privateKey trustdoc.DeviceSigner, x *trus
 		sysctl:        Sysctl,
 		fallbackRead:  kernel.ReadFallback,
 	}
+	running := startedSubsystems()
+	c.running.Store(&running)
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
 	c.sessions.steering = mesh.Steering()

@@ -364,9 +364,9 @@ refused start has no running status or debug answer. See
 it is stopped, by `down` as well as by `disable reconciler`. `kernel.starting`
 is true when it is enabled and the last pass on record ran stopped. `disabled`
 and `starting` are absent when false. Under `cap.table.sourced` the reconciler
-enables itself only when it takes the start. A `status` read can wait for `up`
-or `enable reconciler` to release the lock on the disabled list and miss
-`starting` altogether.
+enables itself only when it takes the start. While `enable reconciler` waits for
+the pass of that start, `kernel.starting` can be true and the status's own
+`disabled` list still names the reconciler.
 
 Optional `kernel.sourced` has `named`, `supported`, `pairs`, `rules`, `limited`,
 `state`, `error` and `answers`, which is `null` where there are none. Each
@@ -622,11 +622,8 @@ the mesh's failure, `up`, `reload`, `redial` and an `enable reconciler` that
 starts a disabled one are refused with an error saying the node is stopping, or
 for `enable` on a down node that the node is down, and the reads answer until
 the socket closes as the daemon exits. A refusal rather than a closed socket
-keeps `status` and the debug views answering through a slow withdrawal. After
-the mesh's failure, `status` and the other commands that read the status can
-still wait, for as long as a `down`, a `disable reconciler` or an `up` that the
-stop overtook [waits for the last withdrawal](#taking-a-node-off-the-mesh). No
-verb sent once the stop has begun starts a dialer.
+keeps `status` and the debug views answering through a slow withdrawal. No verb
+sent once the stop has begun starts a dialer.
 
 On a [normal stop request](service.md#the-nixos-unit), the daemon emits
 `daemon.stopping`, closes the event stream and waits for the reconciler to
@@ -782,9 +779,11 @@ This node is back on the mesh
 ```
 
 The `ranet3 status` output carries the `Down` line under the node's name while
-the node is down. The `ranet3 debug updown` view adds where the flag is and
-whether it is there. It also shows the last move between up and down with its
-cause, and the Babel router id and seqno in use, with the seqno limit
+the node is down. While an `up` waits for its pass under `cap.table.sourced`,
+for up to 10 seconds, that line and `down` in the JSON are already gone, and
+both come back if the `up` fails. The `ranet3 debug updown` view adds where the
+flag is and whether it is there. It also shows the last move between up and down
+with its cause, and the Babel router id and seqno in use, with the seqno limit
 `babel.json` holds. Each move is recorded as a `node.down` or `node.up` event,
 as [debugging](development/debug.md#events) describes.
 

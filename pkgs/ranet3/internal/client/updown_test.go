@@ -1141,6 +1141,70 @@ func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {
 	}
 }
 
+// a status, and the responder's read for each handshake that finishes, answer while a verb waits for the reconciler: a down
+// for the last withdrawal of a failed mesh, an enable for its pass
+func TestStatusAndResponderReadBesideAVerbThatWaits(t *testing.T) {
+	for verb, test := range map[string]struct {
+		disabled []control.Subsystem
+		failed   bool
+		ask      func(*Client) error
+		waiting  func(*failedMesh) <-chan struct{}
+		end      func(*Client, *failedMesh)
+		want     error
+	}{
+		"down": {
+			failed:  true,
+			ask:     func(c *Client) error { _, err := c.Down(context.Background()); return err },
+			waiting: func(mesh *failedMesh) <-chan struct{} { return mesh.stopping },
+			end:     func(_ *Client, mesh *failedMesh) { close(mesh.ended) },
+		},
+		"enable": {
+			disabled: []control.Subsystem{control.SubsystemReconciler},
+			ask: func(c *Client) error {
+				_, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, true)
+				return err
+			},
+			waiting: func(mesh *failedMesh) <-chan struct{} { return mesh.started },
+			end:     func(c *Client, _ *failedMesh) { c.BeginStop() },
+			want:    errYielded,
+		},
+	} {
+		t.Run(verb, func(t *testing.T) {
+			c, mesh := failedMeshNode(t)
+			end := sync.OnceFunc(func() { test.end(c, mesh) })
+			t.Cleanup(end)
+			endlessWait(c)
+			for _, name := range test.disabled {
+				if _, err := c.SetSubsystem(context.Background(), name, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mesh.failed.Store(test.failed)
+			answered := make(chan error, 1)
+			go func() { answered <- test.ask(c) }()
+			awaited(t, "the "+verb+" to wait for the reconciler", test.waiting(mesh))
+			t.Run("status", func(t *testing.T) {
+				var disabled []control.Subsystem
+				within(t, "the status beside the "+verb, func() { disabled = c.Status().Disabled })
+				if !slices.Equal(disabled, test.disabled) {
+					t.Errorf("the status beside the %s names %v as disabled, want %v", verb, disabled, test.disabled)
+				}
+			})
+			t.Run("responder", func(t *testing.T) {
+				var runs bool
+				within(t, "the responder's read beside the "+verb, func() { runs = c.subsystemRunning(control.SubsystemResponder) })
+				if !runs {
+					t.Errorf("the responder reads that it is stopped beside the %s", verb)
+				}
+			})
+			end()
+			if err := awaited(t, "the answer of the "+verb, answered); !errors.Is(err, test.want) {
+				t.Errorf("the %s answered %v, want %v", verb, err, test.want)
+			}
+		})
+	}
+}
+
 // a disable of a reconciler already stopped hands it the stop again, which wakes it for a pass at once, so a withdrawal it
 // still owes need not wait out its retry
 func TestRepeatedDisableHandsTheReconcilerItsStopAgain(t *testing.T) {
