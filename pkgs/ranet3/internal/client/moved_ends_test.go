@@ -5,6 +5,7 @@ package client
 
 import (
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -239,6 +240,63 @@ func TestEndsThatMovedMeetInOneSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+// the node that dialed shows the doubt in its sessions and in debug nat while the other's old address reaches nobody, and neither once it reaches the other again
+func TestSessionsShowAnOpenDoubt(t *testing.T) {
+	if !inOwnProcess(t) {
+		return
+	}
+	bubble.Run(func(t *testing.T) {
+		m := newRoamingMesh(t)
+		run(t, m.alpha.loopbackNode, m.bravo.loopbackNode)
+		time.Sleep(settled)
+		shown := func(node *roamingNode) *control.EndpointDoubt {
+			t.Helper()
+			sessions := node.client.Sessions()
+			asked, err := node.client.DebugNAT(t.Context(), "", true)
+			if err != nil || len(sessions) != 1 || len(asked) != 1 {
+				t.Fatalf("%s shows %d sessions and %d in debug nat, %v, want one in each", node.name, len(sessions), len(asked), err)
+			}
+			if a, b := sessions[0].Doubt, asked[0].Doubt; (a == nil) != (b == nil) || a != nil && *a != *b {
+				t.Errorf("%s shows the doubt %+v in its sessions and %+v in debug nat", node.name, a, b)
+			}
+			return sessions[0].Doubt
+		}
+		if got := shown(m.alpha); got != nil {
+			t.Fatalf("alpha shows the doubt %+v before a move", got)
+		}
+
+		old := m.bravo.at
+		m.move(m.bravo)
+		time.Sleep(time.Second)
+		from := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(portOf(m.bravo.at.LocalAddr())))
+		if got := shown(m.alpha); got == nil || got.From != from || got.Age != control.Duration(time.Second) {
+			t.Errorf("a second after bravo moved to %s alpha shows the doubt %+v", from, got)
+		}
+		if got := shown(m.bravo); got != nil {
+			t.Errorf("bravo, which follows, shows the doubt %+v", got)
+		}
+		// a move publishes the new endpoint before it ends the doubt, and here the endpoint alone changes, as a view between the two finds it
+		mux := m.alpha.client.sessions.snapshot()[0].session.Mux()
+		kept := mux.Endpoint()
+		if !mux.AdoptEndpoint(m.bravo.client.sessions.snapshot()[0].session.Mux().Endpoint()) {
+			t.Fatal("alpha's endpoint did not change, so this proves nothing")
+		}
+		if got := m.alpha.client.Sessions()[0]; got.Doubt == nil || got.Remote != kept.AddrPort().String() {
+			t.Errorf("alpha shows the doubt %+v beside %s, want one beside %s, which it is about", got.Doubt, got.Remote, kept.AddrPort())
+		}
+		mux.AdoptEndpoint(kept)
+
+		m.mu.Lock()
+		m.hosts[old] = m.bravo
+		m.mu.Unlock()
+		// alpha's check goes again 2 seconds after its first send
+		time.Sleep(4 * time.Second)
+		if got := shown(m.alpha); got != nil {
+			t.Errorf("alpha shows the doubt %+v after bravo answered at its old address", got)
+		}
+	})(t)
 }
 
 // dialsApart checks that each dial of node's came its reconnect delay after the one before, or at a wake
