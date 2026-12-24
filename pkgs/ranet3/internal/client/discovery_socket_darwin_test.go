@@ -30,11 +30,16 @@ func TestDiscoveryDarwinSocketScopesEachSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// read from the host itself, so discovery that refuses without forwarding fails the test
+	forwarding, err := unix.SysctlUint32("net.inet.ip.forwarding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forwarding != 0 {
+		t.Skipf("unverified: this host forwards IPv4, net.inet.ip.forwarding=%d", forwarding)
+	}
 	socket, err := listenDiscovery()
 	if err != nil {
-		if errors.Is(err, errDiscoveryForwarding) {
-			return
-		}
 		if errors.Is(err, syscall.EADDRINUSE) {
 			t.Skipf("unverified: discovery UDP port is in use: %v", err)
 		}
