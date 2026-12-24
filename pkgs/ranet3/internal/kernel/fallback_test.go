@@ -737,12 +737,13 @@ func (k stallingKernel) Close() error {
 func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
 	const stands = "kernel: this node is stopping after a failure: its kill switch still stands, nftables table inet ranet3 chains fallback, output and routed"
 	failed := errors.New("no buffer space available")
+	refused := "delete the kill switch, nftables table inet ranet3 chains fallback, output and routed: " + failed.Error()
 	for name, c := range map[string]struct {
 		// stopping has the disable meet the stop rather than a pass, and closing its close rather than its look at the switch
 		stopping, closing bool
 		fallback          Fallback
 		fault             func(*fakeKernel)
-		// answer is the disable's, empty for none, and left says the stop leaves the switch
+		// answer is in the first line of the disable's, empty for none, and left says the stop leaves the switch
 		answer string
 		left   bool
 	}{
@@ -751,7 +752,9 @@ func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
 		"behind it":                      {stopping: true, closing: true, fallback: FallbackNone, answer: stands, left: true},
 		"behind it, no switch asked for": {stopping: true, closing: true, fallback: FallbackUplink},
 		"ahead of it, the delete refused": {stopping: true, fallback: FallbackNone, fault: func(fake *fakeKernel) { fake.failFallback = failed },
-			answer: "delete the kill switch, nftables table inet ranet3 chains fallback, output and routed: " + failed.Error(), left: true},
+			answer: refused, left: true},
+		"ahead of it, the listing of the routes failed too": {stopping: true, fallback: FallbackNone, fault: func(fake *fakeKernel) { fake.failFallback, fake.failList = failed, failed },
+			answer: refused, left: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: c.fallback, LAN: exitPassLAN})
@@ -814,8 +817,12 @@ func TestDisableBesideAFailedMeshsStopNeverAnswersForASwitchLeft(t *testing.T) {
 				t.Errorf("the reconciler stopped with %v", err)
 			}
 			for _, err := range []error{<-answered, reconciler.SetEnabled(context.Background(), false)} {
-				if c.answer == "" && err != nil || c.answer != "" && (err == nil || !strings.Contains(err.Error(), c.answer)) {
-					t.Errorf("a disable answered %v, want %q", err, c.answer)
+				var first string
+				if err != nil {
+					first, _, _ = strings.Cut(err.Error(), "\n")
+				}
+				if (err != nil) != (c.answer != "") || !strings.Contains(first, c.answer) {
+					t.Errorf("a disable answered %v, want %q in its first line", err, c.answer)
 				}
 			}
 			if left := fake.fallback != nil; left != c.left {
