@@ -44,8 +44,8 @@ type localRequest struct {
 	seen bool
 	// answered, where set, closes once Run took the authenticated response that ends the request, whatever it holds, and stays open where the request ends with no response
 	answered chan struct{}
-	// If set, wentOut receives the attempt's first handoff time when a datagram first succeeds locally.
-	wentOut func(time.Time)
+	// If set, wentOut receives the attempt's first handoff time and the hub's network count, read after that time and before the send, when a datagram first succeeds locally.
+	wentOut func(at time.Time, hubGen uint64)
 	// claimed, where set, runs once the request holds its Message ID and before its first send, which may block on the socket, and never where the request does not start
 	claimed func()
 	// floor marks a request that fits its family's floor whole under every cipher, so claimed runs before any path lookup, which may block
@@ -1045,7 +1045,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			pending = reported
 			continue
 		// Questions share the liveness hold and never queue behind an outstanding request.
-		// All callers share seenAskInterval measured from the last question's firstOut.
+		// All callers share seenAskInterval measured from the last question's firstOut, and the one question more after a change of the host's network.
 		case ask := <-s.seenAsks:
 			if ask.late() {
 				ask.reply <- SeenAsk{NotAsked: SeenLate}
@@ -1377,19 +1377,23 @@ func (p *pendingRequest) late() bool {
 	return !p.lateFrom.IsZero() && (!p.lastSent.Before(p.lateFrom) || !p.lastCopied.Before(p.lateFrom))
 }
 
-func (p *pendingRequest) beginSend(s *Session, send func([]byte) error) func([]byte) error {
+// beginSend stamps one attempt of p, whose datagrams go through send, and network is the hub's count of network changes
+func (p *pendingRequest) beginSend(network func() uint64, send func([]byte) error) func([]byte) error {
 	var sentAt time.Time
 	return func(datagram []byte) error {
 		first := p.firstOut.IsZero()
-		hubGen := s.hub.Network()
 		if sentAt.IsZero() {
 			sentAt = time.Now()
 		}
+		// the count is read after the clock, so a later count that differs means a change after sentAt
+		// read before the clock it could miss a change that came before sentAt, and the next question would go early with no change since this one
+		// it is read before the send, so a change during the send leaves the answer stale
+		hubGen := network()
 		err := send(datagram)
 		if err == nil && first {
 			p.firstOut, p.hubGen = sentAt, hubGen
 			if p.wentOut != nil {
-				p.wentOut(p.firstOut)
+				p.wentOut(p.firstOut, p.hubGen)
 			}
 		}
 		return err

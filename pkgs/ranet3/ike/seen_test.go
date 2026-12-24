@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -424,6 +425,208 @@ func TestNetworkChangeDropsTheAnswerToAnEarlierQuestion(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// answeredQuestion has the session ask and p answer with address, and is when the question went out
+func answeredQuestion(t *testing.T, p *collisionPeer, what string, address netip.AddrPort) time.Time {
+	t.Helper()
+	asked := p.session.AskSeen(t.Context())
+	if !asked.Started() {
+		t.Fatalf("%s did not start, for %q", what, asked.NotAsked)
+	}
+	at := time.Now()
+	request, inner := p.next(what, INFORMATIONAL, false)
+	if !notified(inner, N_SEEN_ADDRESS, nil) {
+		t.Fatalf("the session sent %v, want %s", payloadTypes(inner), what)
+	}
+	p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(address))})
+	synctest.Wait()
+	if _, seen := p.session.SeenState(); seen.Address != address {
+		t.Fatalf("the session took %+v from the answer to %s, want %s", seen, what, address)
+	}
+	return at
+}
+
+// askAtOnce has callers ask s at the same time, each right after change where there is one, and is how many questions started
+// each caller whose question does not start has to hear why
+func askAtOnce(t *testing.T, s *Session, change func(), why SeenNotAsked) int64 {
+	t.Helper()
+	const callers = 8
+	var started atomic.Int64
+	var asking sync.WaitGroup
+	for range callers {
+		asking.Go(func() {
+			if change != nil {
+				change()
+			}
+			switch asked := s.AskSeen(t.Context()); {
+			case asked.Started():
+				started.Add(1)
+			case asked.NotAsked != why:
+				t.Errorf("a caller among several was told %q, want %q", asked.NotAsked, why)
+			}
+		})
+	}
+	asking.Wait()
+	return started.Load()
+}
+
+// the interval holds a question back only on the network the last one first went out on
+// after a change the next ask starts one at once, and the interval runs from that question
+func TestQuestionAfterANetworkChange(t *testing.T) {
+	const boundaryStep = time.Nanosecond
+	first, second := netip.MustParseAddrPort("192.0.2.1:4500"), netip.MustParseAddrPort("192.0.2.2:4500")
+
+	t.Run("last question answered before it", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		answeredQuestion(t, p, "the first question", first)
+		time.Sleep(time.Second)
+		notAsked(t, s, SeenInterval)
+		s.hub.NetworkChanged()
+		at := answeredQuestion(t, p, "the question after the change", second)
+		notAsked(t, s, SeenInterval)
+		idleFor(time.Until(at.Add(seenAskInterval))-boundaryStep, s)
+		notAsked(t, s, SeenInterval)
+		idleFor(boundaryStep, s)
+		answeredQuestion(t, p, "the question an interval on", second)
+	}))
+
+	// the question sent before the change stays the session's one request until its answer, which is stale
+	t.Run("last question outstanding", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		if !ask(t, s) {
+			t.Fatal("the session asked nothing")
+		}
+		request, _ := p.next("the first question", INFORMATIONAL, false)
+		time.Sleep(time.Second)
+		s.hub.NetworkChanged()
+		notAsked(t, s, SeenOutstanding)
+		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(first))})
+		synctest.Wait()
+		if _, seen := s.SeenState(); seen != (SeenAddress{}) {
+			t.Fatalf("the session took %+v from an answer to a question sent before the change", seen)
+		}
+		answeredQuestion(t, p, "the question after the change", second)
+		notAsked(t, s, SeenInterval)
+	}))
+
+	// a change has each session check its peer, and that check is the session's one request until its answer
+	t.Run("liveness check outstanding", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		answeredQuestion(t, p, "the first question", first)
+		s.hub.NetworkChanged()
+		s.Probe()
+		check, _ := p.next("the liveness check", INFORMATIONAL, false)
+		notAsked(t, s, SeenOutstanding)
+		p.reply(INFORMATIONAL, check.MessageID, nil)
+		synctest.Wait()
+		answeredQuestion(t, p, "the question after the check", second)
+		notAsked(t, s, SeenInterval)
+	}))
+
+	// a change ends the wait of the interval alone, so no question goes while liveness checks are held back
+	t.Run("liveness checks held back", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		answeredQuestion(t, p, "the first question", first)
+		s.quiet.Store(true)
+		s.hub.NetworkChanged()
+		notAsked(t, s, SeenHeld)
+		s.quiet.Store(false)
+		answeredQuestion(t, p, "the question once checks go again", second)
+		notAsked(t, s, SeenInterval)
+	}))
+
+	answers := func(p *collisionPeer) {
+		request, _ := p.next("a question of several callers", INFORMATIONAL, false)
+		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(first))})
+		synctest.Wait()
+	}
+	const repeats = 5
+
+	// callers that ask at the same time share the one question that all changes before it allow
+	t.Run("several changes ahead of several callers", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		for range repeats {
+			for range 3 {
+				s.hub.NetworkChanged()
+			}
+			if started := askAtOnce(t, s, nil, SeenOutstanding); started != 1 {
+				t.Fatalf("%d questions started after several changes, want 1", started)
+			}
+			answers(p)
+			if started := askAtOnce(t, s, nil, SeenInterval); started != 0 {
+				t.Fatalf("%d more questions started without another change, want none", started)
+			}
+		}
+	}))
+
+	// changes while a question is outstanding allow one more in all, once it is answered
+	t.Run("changes among several callers", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		for range repeats {
+			if started := askAtOnce(t, s, s.hub.NetworkChanged, SeenOutstanding); started != 1 {
+				t.Fatalf("%d questions started at once, want 1", started)
+			}
+			s.hub.NetworkChanged()
+			answers(p)
+			if started := askAtOnce(t, s, nil, SeenOutstanding); started != 1 {
+				t.Fatalf("%d questions started after the changes, want 1", started)
+			}
+			answers(p)
+			if started := askAtOnce(t, s, nil, SeenInterval); started != 0 {
+				t.Fatalf("%d more questions started without another change, want none", started)
+			}
+		}
+	}))
+
+	// a question the host refused went out on no network, so its retry after the change is the one question of the new network
+	t.Run("last question first sent after it", bubble.Run(func(t *testing.T) {
+		p, _ := seenPeerWithHub(t, true, &transport.Hub{})
+		s := p.session
+		good, bad := s.mux.Endpoint(), unsendableMux(t).Endpoint()
+		s.mux.AdoptEndpoint(bad)
+		if !ask(t, s) {
+			t.Fatal("the session asked nothing")
+		}
+		synctest.Wait()
+		if s.sendFailures == 0 {
+			t.Fatal("the question's first attempt went out")
+		}
+		s.hub.NetworkChanged()
+		s.mux.AdoptEndpoint(good)
+		time.Sleep(requestTimeout)
+		request, _ := p.next("the question's retry", INFORMATIONAL, false)
+		p.reply(INFORMATIONAL, request.MessageID, []RawPayload{seenNotify(encodeSeen(first))})
+		synctest.Wait()
+		if _, seen := s.SeenState(); seen.Address != first {
+			t.Fatalf("the session took %+v from the answer to the retry, want %s", seen, first)
+		}
+		notAsked(t, s, SeenInterval)
+		s.hub.NetworkChanged()
+		answeredQuestion(t, p, "the question after the next change", second)
+	}))
+
+	// the interval and the count are the session's and not the IKE SA's, so a rekey neither ends the wait nor keeps it past a change
+	t.Run("IKE SA rekeyed between two questions", bubble.Run(func(t *testing.T) {
+		pair := dialSeenPair(t, false)
+		s := pair.initiator
+		askedSeen(t, s)
+		synctest.Wait()
+		if err := s.RekeyIKE(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		notAsked(t, s, SeenInterval)
+		s.hub.NetworkChanged()
+		askedSeen(t, s)
+		notAsked(t, s, SeenInterval)
+	}))
 }
 
 // no question waits behind another request: Run starts none while a request is outstanding and AskSeen reports it not asked, nothing goes once that request is answered, and the next ask goes at once
@@ -1193,9 +1396,9 @@ func TestSeenAnswerAcrossNetworkChange(t *testing.T) {
 		answer("question before the change", local, s.hub.NetworkChanged)
 		checkUnknown(before, 1)
 
-		notAsked(t, s, SeenInterval)
-		idleFor(seenAskInterval, s)
+		// no interval passes between the two, since the change ended the one of the stale question
 		answer("question after the change", local, nil)
+		notAsked(t, s, SeenInterval)
 		_, got := s.SeenState()
 		if n := len(events.events()); got.Address != local || got.Local != local || s.NAT() != NATNone || n != 2 {
 			t.Errorf("after the fresh reply got %+v, NAT %v, %d ike.seen events, want %v, none, 2", got, s.NAT(), n, local)
