@@ -1019,9 +1019,14 @@ See [A pending reload](reloading.md#a-pending-reload) for what can still be
 outstanding when a wait ends and [kernel routes](design/limits.md#kernel-routes)
 for what can prevent withdrawal.
 
-If `reborder` or the tun MTU change fails after the reconciler accepted a table,
-the daemon offers the previous table once as a new change, even during shutdown.
-After confirmed key removal this is a request to add the key. Only confirmation
+After the reconciler accepted a table, the antispoof filter can still refuse its
+next request before it takes it, and the device can refuse the new tun MTU. The
+daemon then offers the previous table once as a new change, even during
+shutdown. It offers none where the filter took that request and its readback
+failed, or where a filter request ahead of the previous table fails. The
+reconciler then keeps the reload's table, as
+[prepublication failures](reloading.md#prepublication-failures) gives. After
+confirmed key removal the offer is a request to add the key. Only confirmation
 puts the key back in force. If the reconciler refuses, the table still has no
 key. The reload refusal includes that failure if the daemon receives it.
 

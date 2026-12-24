@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-23
+updated: 2026-12-24
 order: 10
 ---
 
@@ -198,16 +198,16 @@ holds the filter on both overlays until the reconciler has answered for the
 table. With no `cap.table.sourced` in either table the reconciler owes no
 answer, so the filter takes the new overlay alone once the table is handed over.
 The reconciler adopts that table later. One that brings the kill switch in waits
-until the switch stands, and a newer table handed over first takes its place.
-This goes for every such move and for the way back from one, unless an earlier
-reload left the reconciler's table apart from the served file. Then the limit
-above applies: the filter lets go of no overlay and keeps the one the move
-leaves as well. Until the reconciler adopts it, the none sets count an address
-the move brought into the overlay as inside it while the kernel's routes are
-still the earlier table's. The sets admit nothing the file moved to does not
-admit. Holding both overlays there would hold them for good, since no answer
-comes. This reopens with the limit above, once the reconciler answers a table
-without the key within a bound.
+until the switch stands, and a newer table that needs no answer takes its place
+if it is handed over first. This goes for every such move and for the way back
+from one, unless an earlier reload left the reconciler's table apart from the
+served file. Then the limit above applies: the filter lets go of no overlay and
+keeps the one the move leaves as well. Until the reconciler adopts it, the none
+sets count an address the move brought into the overlay as inside it while the
+kernel's routes are still the earlier table's. The sets admit nothing the file
+moved to does not admit. Holding both overlays there would hold them for good,
+since no answer comes. This reopens with the limit above, once the reconciler
+answers a table without the key within a bound.
 
 **An address of a carve-out that no node announces belongs to the interface.**
 Inside a [carve-out](../antispoof.md#carve-outs) the mesh keeps only the
