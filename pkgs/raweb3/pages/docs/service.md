@@ -175,25 +175,31 @@ signal.
 
 As it stops, the daemon waits until it has recorded the final event and status
 of a [pending reload](reloading.md#a-pending-reload), including one in
-`restoring`. It then emits `daemon.stopping` and closes the event stream. If the
-mesh client closes independently, as it can after an antispoof readback failure,
-the reconciler, the exit and the antispoof filter do not wait for that, but the
-daemon exits only after it. None of this is guaranteed if the daemon is forced
-to exit.
+`restoring`. It then emits `daemon.stopping` and closes the event stream. The
+daemon exits only after that, and nothing in the daemon limits this wait. The
+reconciler withdraws without this wait. After an antispoof readback failure the
+mesh client has closed itself, so the exit and the antispoof filter end without
+this wait too. After a failed tun, as on a stop signal, the mesh closes only
+behind this wait. A Linux exit withdraws its chains or leaves its stopped rules
+once the mesh has closed, and the filter stops last. Where either failure
+started the stop, the filter leaves [its chains](antispoof.md#where-it-runs) in
+place. None of this is guaranteed if the daemon is forced to exit.
 
 A confirmed reload that resumes during shutdown can still apply the file or
 fail. It leaves the dialers to shutdown. If a pending reload ends without an
 answer, the reconciler can still have work to undo. A later failure to restore
 kernel policy can then reach the log alone.
 
-After closing the event stream on a normal stop, the daemon waits for the
-reconciler to return before asking the mesh to stop. A stalled pass or final
-withdrawal can delay shutdown's own session closes indefinitely. A reload can
-close sessions it no longer admits before then, and a `down` that takes the node
-off the mesh closes them all.
+After closing the event stream on a stop signal or a failed tun, the daemon
+waits for the reconciler to return before asking the mesh to stop. A stalled
+pass or final withdrawal can delay shutdown's own session closes indefinitely. A
+reload can close sessions it no longer admits before then, and a `down` that
+takes the node off the mesh closes them all.
 
 The node closes live sessions in parallel and waits alongside them for closes
-already under way. It tries to send a Delete for each live session. Shutdown can
+already under way. It tries to send a Delete for each live session. After an
+antispoof readback failure it sends none, as
+[closing SAs](design/protocol-deviations.md#closing-sas) gives. Shutdown can
 interrupt the wait beyond the grace, including during `down` or when a confirmed
 reload resumes. An earlier request can prevent the send. See
 [IKE limits](design/limits.md#ike) for the timing.
@@ -433,13 +439,14 @@ failure does not replace its cause. A successful restart opens a new tun.
 A node that closed itself over
 [an antispoof readback failure](reloading.md#prepublication-failures) shuts down
 as for this failure and exits 1, also where a stop signal follows the failure.
-Where the daemon's stop had begun before the readback failed, the failure alone
-does not make it exit 1. A stop signal behind either failure still releases the
-kill switch if it comes before the daemon has begun to stop for the failure, and
-a `ranet3 down` or `ranet3 disable reconciler` does if it is accepted before the
-reconciler withdraws. If every restart is refused, the operator removes the
-switch by hand as [routing](routing.md#the-kill-switch-on-linux) gives, on macOS
-as [its section](routing.md#the-kill-switch-on-macos) gives.
+Where the daemon's stop had begun before the node closed itself, the failure
+alone does not make it exit 1. A stop signal behind either failure still
+releases the kill switch if it comes before the daemon has begun to stop for the
+failure, and a `ranet3 down` or `ranet3 disable reconciler` does if it is
+accepted before the reconciler withdraws. If every restart is refused, the
+operator removes the switch by hand as
+[routing](routing.md#the-kill-switch-on-linux) gives, on macOS as
+[its section](routing.md#the-kill-switch-on-macos) gives.
 
 The reconciler tries to withdraw its routes and rules. On Linux with `cap.table`
 it can leave [the down set](routing.md#the-overlay-while-a-node-is-down) and

@@ -370,7 +370,7 @@ func espHeader(raw []byte) (spi, seq uint32) {
 type Unclaimed struct {
 	Raw      []byte
 	Endpoint Endpoint
-	// Network is the hub's Network as the datagram arrived
+	// Network is the hub's Network as the hub hands the datagram over
 	Network uint64
 }
 

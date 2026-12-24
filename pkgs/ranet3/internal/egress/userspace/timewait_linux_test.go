@@ -114,6 +114,12 @@ func TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent(t *testing.T) {
 				}
 				state := timeWaitOf(r.exit.stack, leaf, server)
 				fin, finSeen := lastFIN(w.of(leaf.Port(), time.Time{}))
+				// a copy of the last reconnect's SYN may have reached the exit
+				// after its dial returned
+				select {
+				case <-aborted:
+				default:
+				}
 				start := time.Now()
 				second, err := r.dial(leaf, server, leafDial)
 				took := time.Since(start)
@@ -123,18 +129,18 @@ func TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent(t *testing.T) {
 				default:
 				}
 				segments := w.of(leaf.Port(), start)
-				// a reset without ACK may follow, answering a late segment of
-				// the old connection once its endpoint is gone
+				// a reset without ACK may follow and is left out, since it may
+				// answer a late segment of the old connection once its
+				// endpoint is gone. Where it answers the leaf's ACK of the new
+				// handshake, the wait below finds no endpoint and fails.
 				syns, resets, ack := 0, 0, uint32(0)
 				for _, s := range segments {
 					switch {
 					case s.fromLeaf && s.flags&(tcpSYN|tcpACK) == tcpSYN:
 						syns++
-					case !s.fromLeaf && s.flags&tcpRST != 0:
+					case !s.fromLeaf && s.flags&(tcpRST|tcpACK) == tcpRST|tcpACK:
 						resets++
-						if s.flags&tcpACK != 0 {
-							ack = s.ack
-						}
+						ack = s.ack
 					}
 				}
 				t.Logf("reconnect %d port %d: endpoint %s %s after the close, leaf FIN seq %d (seen %t), new SYN seq %d after it %t, endpoint at the SYN %s aborted %t, reset toward the leaf %d with ack %d (FIN plus one %t), second connection %v in %s with %d SYNs",
@@ -146,6 +152,7 @@ func TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent(t *testing.T) {
 					case ep := <-endpoints:
 						ep.Abort()
 					case <-time.After(rigSettle):
+						t.Fatalf("no endpoint for the second connection from %s within %s", leaf, rigSettle)
 					}
 				}
 				if syns == 1 && err == nil {

@@ -208,6 +208,39 @@ func (h *heldReload) refused(t *testing.T, reasons ...string) {
 	}
 }
 
+// A status under way while a pending reload is confirmed and applied shows it pending beside the configuration before it,
+// never applied beside that one. The status here has read both and still waits for the reconciler's as the reload ends.
+func TestStatusShowsNoReloadAppliedBesideTheConfigurationBeforeIt(t *testing.T) {
+	var reading atomic.Bool
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	held := pendingReloadOf(t, func(c *Client, reconciler *reconcilerStandIn, next *config.Config) {
+		next.Cap.Route = &babel.Routes{Announce: announce("fd00:9::1/128")}
+		c.SetReconciler(Reconciler{Table: reconciler.setTable, Enable: func(context.Context, bool) error { return nil }, DropHold: func() {},
+			Status: func() control.KernelStatus {
+				if reading.CompareAndSwap(true, false) {
+					close(reached)
+					<-resume
+				}
+				return control.KernelStatus{}
+			}})
+	})
+	reading.Store(true)
+	shown := make(chan control.Status, 1)
+	go func() { shown <- held.c.Status() }()
+	awaited(t, "the status to ask the reconciler", reached)
+	held.confirm(t)
+	release()
+	status := awaited(t, "the status", shown)
+	if status.Reload == nil || status.Reload.State != control.ReloadPending || len(status.MeshAddresses) != 0 {
+		t.Errorf("the status under way shows the reload %+v beside the mesh addresses %v, want it pending beside none", status.Reload, status.MeshAddresses)
+	}
+	if after := held.c.Status(); after.Reload.State != control.ReloadApplied || len(after.MeshAddresses) != 1 {
+		t.Errorf("the status after it shows the reload %+v beside the mesh addresses %v, want it applied beside its address", after.Reload, after.MeshAddresses)
+	}
+}
+
 // A reload whose wait for the reconciler ends first has applied nothing and says so. Its remaining steps run once the
 // reconciler confirms its cap.table, and none of them where the reconciler refuses it or stops first. The status and an
 // event carry each end.
@@ -1386,8 +1419,8 @@ func TestStopLeavesTheTableOfAPendingReloadOrRunsTheRestOfAConfirmedOne(t *testi
 	})
 }
 
-// The node's Leave hook, as ReconcilerOf wires it, reaches the reconciler. Without it a stop counts every pending table as
-// left, one the reconciler had confirmed among them.
+// ReconcilerOf sets the Leave hook, and the hook answers false for a reconciler that owes no answer. With no hook set a stop
+// counts every pending table as left, one the reconciler had confirmed among them.
 func TestReconcilerOfWiresTheLeaveOfATable(t *testing.T) {
 	leave := ReconcilerOf(&kernel.Reconciler{}).Leave
 	if leave == nil {

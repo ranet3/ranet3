@@ -698,13 +698,20 @@ func TestJumbogramReplyIsDroppedAsTruncated(t *testing.T) {
 
 	// a hop-by-hop header holding the jumbo payload option ahead of a UDP
 	// datagram whose length field is 0 (RFC 2675 section 4), whose payload
-	// fills the largest receive window
-	payload := bytes.Repeat([]byte{0x6a}, datagramBuffer)
+	// fills the largest receive window with zeros: Linux up to 7.0 holds the
+	// length a UDP checksum covers in 16 bits and so sums only the start of a
+	// longer datagram, which matches where the rest adds nothing
+	payload := make([]byte, datagramBuffer)
 	udp := make([]byte, 8+len(payload))
 	binary.BigEndian.PutUint16(udp[0:2], serverAt(server).Port())
 	binary.BigEndian.PutUint16(udp[2:4], outside.Port())
 	copy(udp[8:], payload)
-	binary.BigEndian.PutUint16(udp[6:8], fold(sum(pseudo(serverAt(server).Addr(), outside.Addr(), protoUDP, len(udp)), udp)))
+	checksum := fold(sum(pseudo(serverAt(server).Addr(), outside.Addr(), protoUDP, len(udp)), udp))
+	if checksum == 0 {
+		// a field of 0 says there is no checksum, which IPv6 refuses (RFC 8200 section 8.1)
+		checksum = 0xffff
+	}
+	binary.BigEndian.PutUint16(udp[6:8], checksum)
 	jumbo := make([]byte, 40+8, 40+8+len(udp))
 	jumbo[0], jumbo[6], jumbo[7] = 6<<4, 0, 64
 	src, dst := serverAt(server).Addr().As16(), outside.Addr().As16()

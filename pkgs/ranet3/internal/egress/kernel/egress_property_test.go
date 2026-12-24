@@ -49,12 +49,12 @@ var (
 	}
 )
 
-// exits draws an exit: a few prefixes of each family, a default among them,
-// return on or off, a chain of classes nested 0 to 5 deep and other classes,
-// each of any kind, a share of flows
-// left out or named, mesh addresses of each family, one now and then written
-// twice, and an egress segment or none. The empty advertise list and the
-// egress segment are each drawn outright half the time.
+// exits draws an exit Validate and Serves take: a few prefixes of each family,
+// a default among them, or none, return on or off, a chain of classes nested 0
+// to 5 deep and other classes, each of any kind, a share of flows left out or
+// named, mesh addresses of each family, one now and then written twice, and an
+// egress segment or none. An exit that advertises nothing has the segment and
+// no return
 func exits() hegel.Generator[exit] {
 	pool := []schema.Prefix{
 		schema.MustPrefix("0.0.0.0/0"), schema.MustPrefix("198.51.100.0/24"), schema.MustPrefix("192.0.2.5/32"),
@@ -62,14 +62,15 @@ func exits() hegel.Generator[exit] {
 	}
 	return hegel.Composite(func(tc hegel.TestCase) exit {
 		var cfg egress.Egress
-		if hegel.Draw(tc, hegel.Booleans()) {
+		if hegel.Draw(tc, hegel.WeightedBooleans(3.0/4)) {
 			for _, prefix := range hegel.Draw(tc, hegel.Lists(hegel.SampledFrom(pool)).MaxSize(4)) {
 				if !slices.Contains(cfg.Advertise, prefix) {
 					cfg.Advertise = append(cfg.Advertise, prefix)
 				}
 			}
 		}
-		cfg.Return = hegel.Draw(tc, hegel.Booleans())
+		advertises := len(cfg.Advertise) > 0
+		cfg.Return = advertises && hegel.Draw(tc, hegel.Booleans())
 		// the depth of the chain is drawn outright, so a class that translates
 		// inside another that translates inside one of none comes in every run,
 		// and so is a chain alternating none and auto from its shortest class,
@@ -88,6 +89,15 @@ func exits() hegel.Generator[exit] {
 			}
 			cfg.Translate = append(cfg.Translate, egress.Class{From: from, To: to})
 		}
+		// Validate refuses none from every source of a family where no other class of it translates
+		for i, class := range cfg.Translate {
+			translates := func(other egress.Class) bool {
+				return !other.To.None && other.From.Addr().Is4() == class.From.Addr().Is4()
+			}
+			if class.From.Bits() == 0 && !slices.ContainsFunc(cfg.Translate, translates) {
+				cfg.Translate[i].To = egress.Translation{Auto: true}
+			}
+		}
 		cfg.Share = hegel.Draw(tc, hegel.OneOf(hegel.Just[uint32](0), pbt.Spanning[uint32](1, egress.MaxShare)))
 		mesh := pbt.Subset(tc, meshPool, 0, 4)
 		if len(mesh) > 0 && hegel.Draw(tc, hegel.WeightedBooleans(1.0/4)) {
@@ -99,10 +109,30 @@ func exits() hegel.Generator[exit] {
 			Forwarding:    func() (*bool, *bool) { return new(true), new(true) },
 			Lookup:        holdsEvery,
 			Sysctl:        readsNothing,
-			Steered:       hegel.Draw(tc, hegel.Booleans()),
+			Steered:       !advertises || hegel.Draw(tc, hegel.Booleans()),
 			Hooks:         unheard,
 		}
 		return exit{cfg, rt}
+	})
+}
+
+// takenExits draws one of exits New takes. Few of them can return, so return is
+// on more often than off in those
+func takenExits() hegel.Generator[exit] {
+	return hegel.Composite(func(tc hegel.TestCase) exit {
+		drawn := hegel.Draw(tc, exits())
+		drawn.cfg.Return = drawn.returns() && hegel.Draw(tc, hegel.WeightedBooleans(3.0/4))
+		return drawn
+	})
+}
+
+// returns is whether New takes return in e: beside a prefix, where each family
+// advertised has one source to return under, the address of its class from every
+// source or its one mesh source
+func (e exit) returns() bool {
+	return len(e.cfg.Advertise) > 0 && !slices.ContainsFunc(e.cfg.Translated(false), func(family uint8) bool {
+		named := slices.ContainsFunc(e.cfg.Classes(family), func(class egress.Class) bool { return class.From.Bits() == 0 && class.To.Addr.IsValid() })
+		return !named && len(egress.MeshSources(family, e.rt.MeshAddresses)) != 1
 	})
 }
 
@@ -424,7 +454,7 @@ func TestRulesFollowWhatIsAdvertisedAndSteered(t *testing.T) {
 		netip.MustParseAddr("2001:db8:1::7"), netip.MustParseAddr("2001:db8:2::7"), netip.MustParseAddr("3fff::7"),
 	}
 	pbt.Check(t, func(ht *hegel.T) {
-		drawn := hegel.Draw(ht, exits())
+		drawn := hegel.Draw(ht, takenExits())
 		cfg, rt := drawn.cfg, drawn.rt
 		ht.Assume(drawn.takes())
 		be := &fakeBackend{}
@@ -716,7 +746,7 @@ func readyAfter(rt Runtime, desired []Rule, now step) [2]bool {
 // whenever the chains are withdrawn.
 func TestEgressSegmentsReadinessFollowsWhatThePassReadBack(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		drawn := hegel.Draw(ht, exits())
+		drawn := hegel.Draw(ht, takenExits())
 		drawn.rt.Steered = true
 		ht.Assume(drawn.takes())
 		cfg, rt := drawn.cfg, drawn.rt
@@ -796,7 +826,7 @@ func TestEgressSegmentsReadinessFollowsWhatThePassReadBack(t *testing.T) {
 // readiness pair left as it was.
 func TestSIDIsOriginatedExactlyWhileEveryForwardedFamilyServes(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		drawn := hegel.Draw(ht, exits())
+		drawn := hegel.Draw(ht, takenExits())
 		drawn.rt.Steered = true
 		ht.Assume(drawn.takes())
 		cfg, rt := drawn.cfg, drawn.rt

@@ -25,6 +25,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/goldentest"
+	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -997,6 +998,39 @@ func TestUpOvertakenByAStopWithoutAPassKeepsTheFlag(t *testing.T) {
 	}
 	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() || !slices.Equal(calls, []bool{true, false}) {
 		t.Errorf("the up the stop overtook left the node down %t, its flag %v and the reconciler told %v, want it down with its flag and the start taken back", c.IsDown(), err, calls)
+	}
+}
+
+// an up whose start fails for a reason of its own while the daemon begins to stop answers with both on 1 line, since the
+// command shows the first line of an error alone, and with the reconciler's word alone where that already names the stop
+func TestUpWhoseStartFailsBesideAStopNamesBoth(t *testing.T) {
+	unread := errors.New("kernel: the refusal did not read back")
+	for name, test := range map[string]struct {
+		answer error
+		want   string
+	}{
+		"a reason of its own":   {unread, "control: could not go up: control: this node is stopping, so it cannot go up, and the start failed: " + unread.Error()},
+		"the reconciler's stop": {kernel.ErrStopping, "control: could not go up: " + kernel.ErrStopping.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, _ := downable(t, t.TempDir())
+			if _, err := c.Down(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			c.SetReconciler(Reconciler{DropHold: func() {}, Enable: func(_ context.Context, on bool) error {
+				if !on {
+					return nil
+				}
+				c.MarkStopping()
+				return test.answer
+			}})
+			if result, err := c.Up(context.Background()); !errors.Is(err, test.answer) || err.Error() != test.want {
+				t.Errorf("the up answered %+v and %v, want %q", result, err, test.want)
+			}
+			if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() {
+				t.Errorf("the up left the node down %t and its flag %v, want it down with its flag", c.IsDown(), err)
+			}
+		})
 	}
 }
 

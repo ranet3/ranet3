@@ -63,7 +63,6 @@ MAIN = (
 PHONE = "TestUserspaceExitPassesTheSuiteUnderAndroidsProfile"
 FLOW = "TestFlowHoldsAtMostItsBoundsAtRestAndRelayed"
 EXTENSION = "TestEveryErrorOfADestinationReachesTheLeafsSocket/extension"
-JUMBOGRAM = "TestJumbogramReplyIsDroppedAsTruncated"
 # selected tests that open ICMP datagram sockets without letting the namespace allow them, so they run in a namespace of
 # their own that allows root's group, and the main namespace stays as the other tests need it
 ECHO = (
@@ -104,6 +103,17 @@ def guest_command(*args):
 FLOW_COST_LINE = (r"(ipv[46]): a flow carrying a mapping holds at rest \d+ bytes of heap and \d+ of stack, "
                   r"\d+ in all, and once its readers relayed \d+ and \d+, \d+ in all")
 TIME = r"\d+(?:\.\d+)?(?:ns|\u00b5s|ms|s)"
+# the leaf's kernel drops the exit's reset in SYN-SENT and sends its SYN again 2 jiffies later unless the exit has answered
+# the first. It does so once, and a third SYN waits for the initial timeout of 1 second, past the 900ms the test allows.
+SYNS = r"[12] SYNs"
+# an exit that never answers the first SYN completes each reconnect on the second, so in each family at least half of the
+# RECONNECTS that each of these tests makes have to take one SYN. The tests number them from 0, and each has to be recorded
+# once.
+RECONNECTING = (
+    "TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent",
+    "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
+)
+RECONNECTS = 20
 GO_MESSAGES = {
     "carrier_linux_test.go": r"rig: carrier echo after " + TIME,
     "limit.go": (r"the spare address opened its \d+ flows 128 at a time in " + TIME
@@ -127,9 +137,9 @@ GO_MESSAGES = {
         r"endpoint TIME-WAIT " + TIME + r" after the close, leaf FIN seq \d+ \(seen true\), "
         r"new SYN seq \d+ after it true, endpoint at the SYN TIME-WAIT aborted true, "
         r"reset toward the leaf 1 with ack \d+ \(FIN plus one true\), "
-        r"|TIME_WAIT " + TIME + r" after the close, )second connection <nil> in " + TIME + r" with 1 SYNs"
+        r"|TIME_WAIT " + TIME + r" after the close, )second connection <nil> in " + TIME + r" with " + SYNS +
         r"|summary: 20 of 20 second connections completed within 900ms, "
-        r"20 on one SYN, 20 drew a reset acking the FIN plus one)"
+        r"(?:20|1\d) on one SYN, 20 drew a reset acking the FIN plus one)"
     ),
     "udp_read_linux_test.go": FLOW_COST_LINE,
 }
@@ -143,14 +153,15 @@ EGRESS_LOG = re.compile(
 )
 
 
-def accept_result(mode, names, missing, short_receive, status, out):
+def accept_result(mode, names, missing, status, out):
     lines = out.splitlines()
     while lines and lines[-1] == "":
         lines.pop()
     started = set()
+    latest = None
+    syns = {}
     results = {}
     summary = None
-    jumbo = None
     reason = 0
     phone_summary = False
     allowed = set(names) | ({PHONE} if mode == "main" else set())
@@ -161,19 +172,6 @@ def accept_result(mode, names, missing, short_receive, status, out):
         )
         if fence:
             assert number == 1 and fence[1] != fence[2], "unexpected namespace fence diagnostic"
-            continue
-        if jumbo:
-            if jumbo == "start" and re.fullmatch(
-                r"    udp_linux_test.go:\d+: no jumbogram counted truncated within 5s", line
-            ):
-                assert mode == "main" and short_receive == "checksum_error", "unsupported jumbogram failure"
-                jumbo = "timeout"
-                continue
-            match = re.fullmatch(r"--- (PASS|FAIL): " + JUMBOGRAM + r" \(\d+(?:\.\d+)?s\)", line)
-            assert match and match[1] == ("FAIL" if jumbo == "timeout" else "PASS"), \
-                f"unexpected jumbogram output at line {number}"
-            results[JUMBOGRAM] = match[1]
-            jumbo = None
             continue
         if summary is not None:
             raise AssertionError(f"unexpected trailer at line {number}")
@@ -190,8 +188,7 @@ def accept_result(mode, names, missing, short_receive, status, out):
             name = match[1]
             assert name.split("/", 1)[0] in allowed and name not in started, f"unexpected test start at line {number}"
             started.add(name)
-            if name == JUMBOGRAM:
-                jumbo = "start"
+            latest = name
             continue
         match = re.fullmatch(r"\s*--- (PASS|SKIP|FAIL): (\S+) \(\d+(?:\.\d+)?s\)", line)
         if match:
@@ -215,22 +212,26 @@ def accept_result(mode, names, missing, short_receive, status, out):
             else:
                 assert started - results.keys() and source in GO_MESSAGES \
                     and re.fullmatch(GO_MESSAGES[source], message), f"unexpected test log at line {number}"
+                reconnect = re.fullmatch(r"reconnect (\d+) port .* with (\d+) SYNs", message)
+                if reconnect:
+                    taken, tried = syns.setdefault(latest, {}), int(reconnect[1])
+                    assert tried not in taken, f"{latest}: reconnect {tried} is recorded twice"
+                    taken[tried] = int(reconnect[2])
             continue
         assert started - results.keys() and EGRESS_LOG.fullmatch(line), f"unexpected test output at line {number}"
-    assert jumbo is None and summary is not None and results.keys() == started, "incomplete test run"
+    assert summary is not None and results.keys() == started, "incomplete test run"
     assert phone_summary == (PHONE in results), "missing phone summary"
-    expected_skips = ({EXTENSION} if mode == "main" and missing
-                       and EXTENSION.split("/", 1)[0] in names else set())
-    assert {name for name, kind in results.items() if kind == "SKIP"} == expected_skips, f"{mode} skipped a test"
-    assert reason == len(expected_skips), "missing extension diagnostic"
-    not_covered = {JUMBOGRAM} if results.get(JUMBOGRAM) == "FAIL" else set()
-    assert {name for name, kind in results.items() if kind == "FAIL"} == not_covered
-    expected_passes = set(names) - not_covered
-    assert {name for name in names if results.get(name) == "PASS"} == expected_passes, \
-        f"{mode} did not pass all selected tests"
-    assert summary == ("FAIL" if not_covered else "PASS") and status == (1 if not_covered else 0), \
-        f"{mode} invocation exited with {status}"
-    return not_covered
+    if EXTENSION.split("/", 1)[0] in names:
+        extension, want = results.get(EXTENSION, "absent"), "SKIP" if missing else "PASS"
+        assert extension == want, f"{EXTENSION} is {extension}, want {want}"
+    assert {name for name in names if results.get(name) == "PASS"} == set(names), f"{mode} did not pass all selected tests"
+    assert summary == "PASS" and status == 0, f"{mode} invocation exited with {status}"
+    for name in (f"{name}/{family}" for name in RECONNECTING if name in names for family in ("ipv4", "ipv6")):
+        taken = syns.get(name, {})
+        wrong = sorted(taken.keys() ^ set(range(RECONNECTS)))
+        assert not wrong, f"{name}: reconnects {wrong} are missing or unexpected"
+        once = list(taken.values()).count(1)
+        assert 2 * once >= RECONNECTS, f"{name}: {once} of {RECONNECTS} reconnects took one SYN, want at least half"
 
 
 def check_inventory(listed, skipped):
@@ -242,15 +243,20 @@ def check_inventory(listed, skipped):
     assert not stale, f"excluded userspace tests no longer skip: {stale}"
 
 
+def refusal(*run):
+    """why accept_result refuses the run, or None where it takes it"""
+    try:
+        accept_result(*run)
+    except AssertionError as error:
+        return str(error)
+    return None
+
+
 def self_test_acceptance():
-    block = (f"=== RUN   {JUMBOGRAM}\n"
-             "    udp_linux_test.go:735: no jumbogram counted truncated within 5s\n"
-             f"--- FAIL: {JUMBOGRAM} (5.01s)\n")
-    plain = block + "FAIL\n"
-    later = block + "=== RUN   TestLater\n--- PASS: TestLater (0.01s)\nFAIL\n"
-    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain) == {JUMBOGRAM}
-    assert accept_result("main", (JUMBOGRAM,), [], "checksum_error", 1, plain + "\n") == {JUMBOGRAM}
-    assert accept_result("main", (JUMBOGRAM, "TestLater"), [], "checksum_error", 1, later) == {JUMBOGRAM}
+    sooner = "=== RUN   TestSooner\n--- PASS: TestSooner (0.01s)\n"
+    later = "=== RUN   TestLater\n--- PASS: TestLater (0.01s)\n"
+    accept_result("main", ("TestSooner",), [], 0, sooner + "PASS\n\n")
+    accept_result("main", ("TestSooner", "TestLater"), [], 0, sooner + later + "PASS\n")
     listed = set(MAIN) | {PHONE, FLOW} | EXCLUDED.keys()
     check_inventory(listed, set(EXCLUDED))
     try:
@@ -259,17 +265,11 @@ def self_test_acceptance():
         pass
     else:
         raise AssertionError("accepted an unclaimed root test skip")
-    try:
-        accept_result("main", (JUMBOGRAM,), [], "checksum_error", 3, plain)
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("accepted a namespace comparison failure")
     echo = "".join(f"=== RUN   {name}\n--- PASS: {name} (0.01s)\n" for name in ECHO) + "PASS\n"
-    assert accept_result("echo", ECHO, [], "checksum_error", 0, echo) == set()
+    accept_result("echo", ECHO, [], 0, echo)
     fence = ("netnstest: the tests run in net:[123], a new network namespace, "
              "and the run started in net:[122]\n")
-    assert accept_result("echo", ECHO, [], "checksum_error", 0, fence + echo) == set()
+    accept_result("echo", ECHO, [], 0, fence + echo)
     for output in (
         fence.replace("net:[122]", "net:[123]") + echo,
         fence.replace("net:[123]", "net:[invalid]") + echo,
@@ -278,38 +278,113 @@ def self_test_acceptance():
         echo + fence,
     ):
         try:
-            accept_result("echo", ECHO, [], "checksum_error", 0, output)
+            accept_result("echo", ECHO, [], 0, output)
         except AssertionError:
             continue
         raise AssertionError("accepted an invalid namespace fence diagnostic")
     refused = echo.replace(f"--- PASS: {ECHO[0]} (0.01s)",
                            f"    echo_linux_test.go:585: no echo socket for this process: permission denied\n"
                            f"--- SKIP: {ECHO[0]} (0.00s)")
-    for output, status in ((refused, 0), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
+    for output, status in ((refused, 0), (echo, 1), (echo, 3), (f"=== RUN   {PHONE}\n--- PASS: {PHONE} (0.01s)\n" + echo, 0)):
         try:
-            accept_result("echo", ECHO, [], "checksum_error", status, output)
+            accept_result("echo", ECHO, [], status, output)
         except AssertionError:
             continue
-        raise AssertionError("accepted an echo run with a skip, a namespace comparison failure or an unselected test")
-    rejected = (
-        (block.replace("\n--- FAIL:", "\n    tcp_test.go:259: close: broken pipe\n--- FAIL:") + "FAIL\n", (JUMBOGRAM,)),
-        (later.replace("--- PASS: TestLater (0.01s)\n", "--- PASS: TestLater (0.01s)\nunexpected error\n"),
-         (JUMBOGRAM, "TestLater")),
-        (block + "=== RUN   TestLater\n--- FAIL: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
-        (block + "=== RUN   TestLater\n--- SKIP: TestLater (0.01s)\nFAIL\n", (JUMBOGRAM, "TestLater")),
-        (plain, (JUMBOGRAM, "TestLater")),
-        ("unexpected error\n" + plain, (JUMBOGRAM,)),
-        (plain + "unexpected error\n", (JUMBOGRAM,)),
+        raise AssertionError("accepted an echo run with a skip, a fence or namespace comparison failure or an unselected test")
+    reconnects = (
+        "TIME_WAIT 39\u00b5s after the close, second connection {result} in 9.34ms with {syns} SYNs",
+        "endpoint TIME-WAIT 14.761ms after the close, leaf FIN seq 7 (seen true), new SYN seq 9 after it true, "
+        "endpoint at the SYN TIME-WAIT aborted true, reset toward the leaf {resets} with ack 8 (FIN plus one true), "
+        "second connection {result} in 9.34ms with {syns} SYNs",
+        "summary: {completed} of 20 second connections completed within 900ms, {first} on one SYN, "
+        "20 drew a reset acking the FIN plus one",
     )
-    for output, names in rejected:
+    usual = {"result": "<nil>", "syns": 1, "resets": 1, "completed": 20, "first": 20}
+    for changed, accepted in (
+        ({}, True), ({"syns": 2}, True), ({"first": 17}, True), ({"first": 10}, True), ({"first": 9}, False),
+        ({"first": 0}, False), ({"syns": 0}, False), ({"syns": 3}, False), ({"syns": 12}, False), ({"resets": 2}, False),
+        ({"result": "i/o timeout"}, False), ({"completed": 19}, False), ({"first": 21}, False),
+    ):
+        output = "=== RUN   TestReconnect\n"
+        for number, line in enumerate(reconnects):
+            start = "" if line.startswith("summary") else f"reconnect {number} port 43000: "
+            output += f"    timewait_linux_test.go:204: {start}{line.format(**usual | changed)}\n"
+        output += "--- PASS: TestReconnect (0.01s)\nPASS\n"
         try:
-            accept_result("main", names, [], "checksum_error", 1, output)
+            accept_result("main", ("TestReconnect",), [], 0, output)
+        except AssertionError:
+            assert not accepted, f"refused a reconnect with {changed}"
+            continue
+        assert accepted, f"accepted a reconnect with {changed}"
+    every = tuple(range(RECONNECTS))
+    # the numbers of a family's records in their order, how many of them from the first on took one SYN where the rest took
+    # two, and why the run is refused
+    for numbers, once, reason in (
+        (every, 20, None), (every, 19, None), (every, 10, None),
+        (every, 9, "9 of 20 reconnects took one SYN, want at least half"),
+        (every, 0, "0 of 20 reconnects took one SYN, want at least half"),
+        (every[:19], 19, "reconnects [19] are missing or unexpected"),
+        (every[1:] + (20,), 20, "reconnects [0, 20] are missing or unexpected"),
+        (every[:19] + (18,), 20, "reconnect 18 is recorded twice"),
+        (every + (7,), 21, "reconnect 7 is recorded twice"),
+    ):
+        for name, family in ((name, family) for name in RECONNECTING for family in ("ipv4", "ipv6")):
+            output = f"=== RUN   {name}\n"
+            for tried in ("ipv4", "ipv6"):
+                output += f"=== RUN   {name}/{tried}\n"
+                for at, number in enumerate(numbers if tried == family else every):
+                    line = reconnects[0].format(**usual | {"syns": 2 if tried == family and at >= once else 1})
+                    output += f"    timewait_linux_test.go:211: reconnect {number} port {43000 + number}: {line}\n"
+            output += "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
+            got, want = refusal("main", (name,), [], 0, output), reason and f"{name}/{family}: {reason}"
+            assert got == want, \
+                f"{name}/{family} with reconnects {numbers}, {once} on one SYN: refused by {got!r}, want {want!r}"
+    parent = EXTENSION.split("/", 1)[0]
+    lacks = [f"    errors_linux_test.go:292: set {path}: open {path}: no such file or directory\n" for path in EXTENSION_SYSCTLS]
+    # the sysctls the guest lacks, what the extension subtest logs, its result or None where it did not run, and why the run
+    # is refused
+    for missing, logged, kind, reason in (
+        ((), "", "PASS", None),
+        ((), "", None, f"{EXTENSION} is absent, want PASS"),
+        ((), "", "SKIP", "unexpected SKIP at line 4"),
+        (EXTENSION_SYSCTLS, lacks[0], "SKIP", None),
+        (EXTENSION_SYSCTLS[1:], lacks[1], "SKIP", None),
+        (EXTENSION_SYSCTLS, "", "SKIP", "unexpected SKIP at line 4"),
+        (EXTENSION_SYSCTLS, lacks[1], "SKIP", "unexpected extension diagnostic"),
+        (EXTENSION_SYSCTLS, "", None, f"{EXTENSION} is absent, want SKIP"),
+        (EXTENSION_SYSCTLS, "", "PASS", f"{EXTENSION} is PASS, want SKIP"),
+    ):
+        output = f"=== RUN   {parent}\n"
+        if kind:
+            output += f"=== RUN   {EXTENSION}\n{logged}"
+        output += f"--- PASS: {parent} (0.01s)\n"
+        if kind:
+            output += f"    --- {kind}: {EXTENSION} (0.00s)\n"
+        got = refusal("main", (parent,), missing, 0, output + "PASS\n")
+        assert got == reason, f"extension {kind} with {missing} missing and {logged!r}: refused by {got!r}, want {reason!r}"
+    failed = later.replace("PASS", "FAIL")
+    rejected = (
+        (sooner + later + "PASS\n", 1),
+        (sooner + later + "PASS\n", 3),
+        (sooner + failed + "FAIL\n", 1),
+        (sooner + failed + "PASS\n", 0),
+        (sooner + later.replace("PASS", "SKIP") + "PASS\n", 0),
+        (sooner + later.replace("\n---", "\n    tcp_test.go:259: close: broken pipe\n---") + "PASS\n", 0),
+        (sooner + "unexpected error\n" + later + "PASS\n", 0),
+        (sooner + "PASS\n", 0),
+        ("unexpected error\n" + sooner + later + "PASS\n", 0),
+        (sooner + later + "PASS\nunexpected error\n", 0),
+        (sooner + later, 0),
+    )
+    for output, status in rejected:
+        try:
+            accept_result("main", ("TestSooner", "TestLater"), [], status, output)
         except AssertionError:
             continue
-        raise AssertionError("accepted an unexpected test output line")
+        raise AssertionError(f"accepted a run that exited with {status} and wrote {output!r}")
 
 
-def run_batch(mode, names, missing, short_receive, setup):
+def run_batch(mode, names, missing, setup):
     assert names, f"{mode} selects no test"
     pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
     cmd = "unshare -n " + guest_command(
@@ -317,10 +392,11 @@ def run_batch(mode, names, missing, short_receive, setup):
     )
     status, out = machine.execute(cmd)
     print(out)
-    return accept_result(mode, names, missing, short_receive, status, out), out
+    accept_result(mode, names, missing, status, out)
+    return out
 
 
-def checked(mode, names, missing, short_receive):
+def checked(mode, names, missing):
     listed = machine.succeed(f"{shlex.quote(binary)} -test.list '.'").splitlines()
     assert PHONE in listed and FLOW in listed, "phone child or flow test is not listed"
     assert len(names) == len(set(names)), f"{mode} has duplicate selected names"
@@ -334,18 +410,14 @@ def checked(mode, names, missing, short_receive):
         )
         skipped = set(re.findall(r"^--- SKIP: (\S+) \(", output, re.M))
         check_inventory(set(listed), skipped)
-        not_covered, out = run_batch(
-            mode, tuple(name for name in names if name not in ECHO), missing, short_receive, "empty"
-        )
+        out = run_batch(mode, tuple(name for name in names if name not in ECHO), missing, "empty")
         assert len(re.findall(r"^\s*--- PASS: " + PHONE + r" \(", out, re.M)) == 1, \
             "phone child did not pass exactly once"
         if missing:
             print(f"NOT COVERED: {EXTENSION} (guest kernel lacks {', '.join(missing)})")
-        if JUMBOGRAM in not_covered:
-            print(f"NOT COVERED: {JUMBOGRAM} (guest kernel drops valid jumbograms on short receive and counts UDP checksum errors)")
-        run_batch("echo", tuple(name for name in names if name in ECHO), missing, short_receive, "echo")
+        run_batch("echo", tuple(name for name in names if name in ECHO), missing, "echo")
     else:
-        _, out = run_batch(mode, names, missing, short_receive, "empty")
+        out = run_batch(mode, names, missing, "empty")
         measured = re.findall(FLOW_COST_LINE, out)
         assert sorted(measured) == ["ipv4", "ipv6"], f"flow cost did not measure both families: {measured}"
 
@@ -358,7 +430,7 @@ if argv[1:] == ["selftest"]:
 start_machines()
 machine.wait_for_unit("multi-user.target")
 machine.wait_until_succeeds(guest_command("settled"), timeout=30)
-assert len(MAIN) == 51 and set(ECHO) <= set(MAIN)
+assert len(MAIN) == 51 and set(ECHO) | set(RECONNECTING) <= set(MAIN)
 before = json.loads(machine.succeed(guest_command("snapshot")))
 try:
     machine.succeed("unshare -Urn true")
@@ -369,7 +441,6 @@ try:
         assert status in (0, 1), f"check {path} exited with {status}"
         if status:
             missing.append(path)
-    short_receive = json.loads(machine.succeed("unshare -n " + guest_command("jumbogram_receive")))["short_receive"]
     empty = machine.succeed("unshare -n " + guest_command("snapshot"))
     machine.succeed(f"printf %s {shlex.quote(empty)} > /tmp/userspace-empty.json")
     for mode in ("main", "flow", "echo"):
@@ -378,7 +449,7 @@ try:
     failures = []
     for mode, names in (("main", MAIN), ("flow", (FLOW,))):
         try:
-            checked(mode, names, missing, short_receive)
+            checked(mode, names, missing)
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "userspace-exit mode failures:\n" + "\n".join(failures)
