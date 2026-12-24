@@ -730,10 +730,12 @@ func holdsSwitch(chains []string) bool {
 func (p *netlinkPlatform) deleteFallback() error {
 	managed, err := p.claimSwitch(false)
 	if err != nil || !managed {
-		return errors.Join(err, p.unwatchFallback())
+		return errors.Join(deleteFailure(err), p.unwatchFallback())
 	}
 	conn, err := p.watchFallback()
-	if err == nil {
+	if err != nil {
+		err = &nftables.Unread{Err: err}
+	} else {
 		_, err = p.fallbackHeld.WithdrawIf(conn, fallbackScope, refuseUnmarked)
 	}
 	if conflict, unmarked := errors.AsType[*switchConflict](err); unmarked {
@@ -744,12 +746,19 @@ func (p *netlinkPlatform) deleteFallback() error {
 }
 
 // deleteFailure is err, a delete's, as errNoNFTables where the kernel has no
-// nf_tables
+// nf_tables. One that could not read the table does not know of a switch there,
+// and says so.
 func deleteFailure(err error) error {
-	if err == nil || !withoutNFTables(nftables.Dial, (*nftables.Conn).Generation) {
-		return err
+	if err == nil {
+		return nil
 	}
-	return fmt.Errorf("%w: %w", errNoNFTables, err)
+	if withoutNFTables(nftables.Dial, (*nftables.Conn).Generation) {
+		return fmt.Errorf("%w: %w", errNoNFTables, err)
+	}
+	if _, unread := errors.AsType[*nftables.Unread](err); unread {
+		return fmt.Errorf("table inet %s could not be read, so a kill switch may still stand: %w", nftables.Table, err)
+	}
+	return err
 }
 
 // withoutNFTables asks the kernel whether it has nf_tables, which no error of
@@ -783,16 +792,16 @@ func (p *netlinkPlatform) holdsFallback() (bool, error) {
 	return holdsSwitch(chains), nil
 }
 
-// DeleteFallback deletes the switch an earlier instance left, its chains and
-// sets and then, only once those are gone, its rules at 5450 and 5445 under
-// proto, for a start that runs no reconciler to delete it or comes up down. It
-// leaves the table, which such a start never held. A switch that owner may not
-// take stays whole, as rules without a chain do, and owner warns of it. A kernel
-// without nf_tables holds none. A start without CAP_NET_ADMIN, which nfnetlink
-// refuses with EPERM, cannot tell whether one is held, and warns as any other
-// refusal. The overlay names darwin's holds and nothing here, where the holds
-// are routes of ranet3's table, which no start without a reconciler touches.
-func DeleteFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) {
+// deleteLeftFallback is DeleteFallback's delete, of the switch's chains and
+// sets and then, only once those are gone, of its rules at 5450 and 5445 under
+// proto. It leaves the table, which such a start never held. A switch that owner
+// may not take stays whole, as rules without a chain do, and owner warns of it. A
+// kernel without nf_tables holds none. A start without CAP_NET_ADMIN, which
+// nfnetlink refuses with EPERM, cannot tell whether one is held, as after any
+// other failed read. The overlay names darwin's holds and nothing here, where
+// the holds are routes of ranet3's table, which no start without a reconciler
+// touches.
+func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fallbackForm, error) {
 	var plat *netlinkPlatform
 	var alone *switchConflict
 	conn, err := dialNetlink()
@@ -807,10 +816,11 @@ func DeleteFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) {
 		plat = nil
 	}
 	gone, err := owner.release(alone)
-	if err = deleteFailure(err); err != nil && !errors.Is(err, errNoNFTables) {
-		warnFallbackLeft(tableForm, err)
-	}
 	if gone && plat != nil {
 		plat.deleteFallbackRules()
 	}
+	if err = deleteFailure(err); errors.Is(err, errNoNFTables) {
+		err = nil
+	}
+	return tableForm, err
 }

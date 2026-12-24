@@ -186,15 +186,18 @@ func (o *SwitchOwner) bars(mark switchMark) bool {
 
 // mark reads the mark of the switch that stands. While this process holds the
 // lock each such read decides whether it leaves that switch alone (bars), so
-// none finds an older version's and forgets it. One that fails cannot tell, and
-// what the last one found stands. The passes read the chains by themselves, and
-// hand over what they find (sees).
+// none finds an older version's and forgets it. One that fails cannot tell, is
+// an nftables.Unread, and what the last one found stands. The passes read the
+// chains by themselves, and hand over what they find (sees).
 func (o *SwitchOwner) mark() (switchMark, error) {
 	mark, err := readMark(o.conn)
-	if err == nil && o.held {
+	if err != nil {
+		return mark, &nftables.Unread{Err: err}
+	}
+	if o.held {
 		o.barred = o.bars(mark)
 	}
-	return mark, err
+	return mark, nil
 }
 
 // sees bars the switch where a pass's own read of the chains finds an older
@@ -323,7 +326,7 @@ func (o *SwitchOwner) claim(alone func() (*switchConflict, error)) (bool, error)
 			return false, err
 		}
 	case !lacksNFTables(o.unopened):
-		return false, o.unopened
+		return false, &nftables.Unread{Err: o.unopened}
 	}
 	var rules *switchConflict
 	if mark == switchAbsent && alone != nil {

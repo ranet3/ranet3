@@ -33,9 +33,16 @@ type switchHost struct {
 	t       *testing.T
 	entries []dumpEntry
 	sent    [][]byte
+	// unread is the error of each dump, nil for none
+	unread error
 }
 
-func (h *switchHost) Dump() ([]byte, error) { return dumpRIB(h.t, h.entries...), nil }
+func (h *switchHost) Dump() ([]byte, error) {
+	if h.unread != nil {
+		return nil, h.unread
+	}
+	return dumpRIB(h.t, h.entries...), nil
+}
 
 func (h *switchHost) InterfaceIndex(name string) (int, error) {
 	if name == Loopback {
@@ -98,6 +105,23 @@ func addressFromRouteAddrOK(addr route.Addr) (netip.Addr, error) {
 		return netip.Addr{}, errors.New("a message without an address where one was written")
 	}
 	return address, nil
+}
+
+// A delete that cannot dump the table does not know whether it holds a reject,
+// says that a switch may still stand and sends nothing
+func TestDarwinDeleteThatCannotReadTheTableSaysASwitchMayStand(t *testing.T) {
+	host := &switchHost{t: t, unread: unix.ENOBUFS}
+	plat, sock := testPlatform(t, Table{}, Runtime{})
+	plat.host, plat.loopback = host, testLoopback
+	want := "the routing table could not be read, so a kill switch may still stand: kernel: dump the routing table: " + unix.ENOBUFS.Error()
+	for who, err := range map[string]error{"pass": plat.deleteFallback(), "start with no reconciler": deleteRejects(host, rejectKeys)} {
+		if !errors.Is(err, unix.ENOBUFS) || err.Error() != want {
+			t.Errorf("the delete of a %s answered %v, want %s", who, err, want)
+		}
+	}
+	if len(sock.sent) != 0 || len(host.sent) != 0 {
+		t.Errorf("without a dump the deletes sent %d and %d messages, want none", len(sock.sent), len(host.sent))
+	}
 }
 
 // The switch reads its rejects from the pass's dump alone, adds each it finds

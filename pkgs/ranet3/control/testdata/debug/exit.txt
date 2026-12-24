@@ -46,3 +46,19 @@ Applied    off
 Change     0, 0 applied last
 TUN        MTU 1400
 Report     none, this node runs no reconciler
+==
+This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now.
+The change is not in place yet, waiting for the kill switch: device or resource busy.
+Requested  off
+Applied    off
+Change     0, 0 applied last
+TUN        MTU 1400
+Report     none, this node runs no reconciler and tries again to delete a kill switch an earlier instance may have left
+==
+This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now.
+It is down, waiting for the kill switch: device or resource busy.
+Requested  off
+Applied    off
+Change     0, 0 applied last
+TUN        MTU 1400
+Report     none, this node runs no reconciler and tries again to delete a kill switch an earlier instance may have left

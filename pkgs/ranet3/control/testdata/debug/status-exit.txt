@@ -39,14 +39,14 @@ Exit: its reconciler is disabled, and the kernel holds no exit and no kill switc
 == disabled with a failed withdrawal
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic is refused, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
-Exit: its reconciler is disabled and could not withdraw all of the exit: device or resource busy
+Exit: its reconciler is disabled and could not finish withdrawing the exit: device or resource busy
 == down
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit until ranet3 up, since it is down, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
 == down with a failed withdrawal
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
-Exit: takes no exit, and its kill switch can still refuse its internet traffic, was asked for east, the file's default
-Exit: it is down and could not withdraw all of the exit: device or resource busy
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, was asked for east, the file's default
+Exit: it is down and could not finish withdrawing the exit: device or resource busy
 == down withdrawing
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic is refused, was asked for east, the file's default
@@ -54,10 +54,14 @@ Exit: it is down and has yet to withdraw the exit and its kill switch
 == down without the block
 Exit        off, 0 in force, 0 pending, 0 paths, 0 defaults
 Exit: takes no exit, and its internet traffic leaves by its own uplink, writes no cap.exit now
+== down without the block and with a kill switch left
+Exit        off, 0 in force, 1 pending, 0 paths, 0 defaults
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, writes no cap.exit now
+Exit: it is down, waiting for the kill switch: device or resource busy
 == down without the block and with an exit left
 Exit        off, 0 in force, 1 pending, 0 paths, 0 defaults
-Exit: takes no exit, and its kill switch can still refuse its internet traffic, writes no cap.exit now
-Exit: it is down and could not withdraw all of the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, writes no cap.exit now
+Exit: it is down and could not finish withdrawing the exit: delete route 0.0.0.0/1: device or resource busy delete route 128.0.0.0/1: device or resource busy
 == held
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic is refused, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
@@ -142,7 +146,7 @@ Exit: no kill switch, since the fallback is the uplink
 Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == pending clear on the kill switch
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
-Exit: takes no exit, and its kill switch can still refuse its internet traffic, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east
 Exit: waiting for the kill switch: device or resource busy
 == pending clear on the rules
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
@@ -203,7 +207,7 @@ Exit: still takes the segments 2001:db8:b:406::4, writes no cap.exit now
 Exit: waiting for the routes: another route holds the key 0.0.0.0/1
 == pending without the block on the kill switch
 Exit        off, 0 in force, 1 pending, 0 paths, 0 defaults
-Exit: takes no exit, and its kill switch can still refuse its internet traffic, writes no cap.exit now
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, writes no cap.exit now
 Exit: waiting for the kill switch: device or resource busy
 == uncarried
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
