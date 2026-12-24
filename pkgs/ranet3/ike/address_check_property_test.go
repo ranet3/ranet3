@@ -117,6 +117,9 @@ type roamingModel struct {
 	rekeying, ofIKE atomic.Bool
 	// moved counts the moves, and crossed the crossings of a rekey of the peer's with one of the session's that waited behind a check
 	moved, crossed int
+	// doubted says whether the session has a doubt of data open, before is how many requests it had sent as that opened, and doubts counts them
+	doubted        bool
+	before, doubts int
 }
 
 // outstanding is the session's request the peer can still answer, nil for none
@@ -147,6 +150,10 @@ func (m *roamingModel) look() {
 	m.mu.Unlock()
 	slices.SortStableFunc(seen, func(a, b sighting) int { return cmp.Compare(a.at, b.at) })
 	for _, s := range seen {
+		// the request that opens a doubt can be the peer's rekey, and the liveness check of data then goes right behind its answer, which the peer took only now
+		if s.sa == nil && m.doubted && s.place == m.data && s.header.ExchangeType == INFORMATIONAL && s.header.SPIInitiator == m.sa.spiI && s.header.SPIResponder == m.sa.spiR {
+			s.sa = m.sa
+		}
 		if s.sa == nil {
 			m.t.Fatalf("the session sent %v on an IKE SA the peer did not hold yet", s)
 		}
@@ -194,6 +201,10 @@ func (m *roamingModel) fresh(from string, sa *ikeContext, exchange ExchangeType,
 	if q := m.outstanding(); q != nil && sa == m.sa && from != q.place {
 		m.takesRight()
 	}
+	if sa == m.sa && from != m.data && !m.doubted && !m.s.follows() {
+		m.doubted, m.before = true, len(m.went)
+		m.doubts++
+	}
 	mid := m.mids[sa]
 	m.mids[sa]++
 	m.last = m.seal(sa, Header{ExchangeType: exchange, MessageID: mid}, inner)
@@ -219,6 +230,10 @@ func (m *roamingModel) answered(from string, refused ...RawPayload) {
 		return
 	}
 	now := time.Since(m.began)
+	// no check of a new address starts in a doubt, so each request sent since says with its answer that data reaches the peer
+	if len(m.went) > m.before {
+		m.doubted = false
+	}
 	switch {
 	case q.header.ExchangeType == INFORMATIONAL:
 		if len(refused) == 0 && q.moves(from, now) {
@@ -365,6 +380,7 @@ func (m *roamingModel) step(kind, from, other string) {
 // a peer that moves among four places, with copies of its requests, lost answers, refusals, rekeys of either end and changes of the network drawn beside the times between them, meets a running session
 // data goes to a new place only once the peer answered from there a check that went nowhere else, taken before the check's third send with nothing in between that says the peer is elsewhere, and then it does
 // each check of a place takes a fresh request from there of its own, and no request goes out more often than its schedule and its copies allow
+// an end that dialed follows no more once the network changed, a fresh request from elsewhere then opens a doubt of the place it sends to, and a session that ends with one open says so
 // RFC 4555 section 3.7: "By default, the return routability check SHOULD be done before updating the IPsec SAs"
 // RFC 7296 section 2.3: "An IKE endpoint MUST wait for a response to each of its messages before sending a subsequent message"
 func TestRoamingPeerIsFollowedOnlyWhereItAnsweredACheck(t *testing.T) {
@@ -383,7 +399,7 @@ func (t *tellingT) Fatalf(format string, args ...any) {
 }
 
 func testRoamingPeerIsFollowedOnlyWhereItAnsweredACheck(t *testing.T) {
-	cases, checks, moves, crossings := 0, 0, 0, 0
+	cases, checks, moves, crossings, doubts := 0, 0, 0, 0, 0
 	pbt.Check(t, func(drawing *hegel.T) {
 		ht := &tellingT{T: drawing}
 		dialed := hegel.Draw(drawing, hegel.Booleans())
@@ -414,8 +430,12 @@ func testRoamingPeerIsFollowedOnlyWhereItAnsweredACheck(t *testing.T) {
 			time.Sleep(wait)
 			m.look()
 			if len(m.ended) != 0 {
-				if err := <-m.ended; err == nil || !strings.HasPrefix(err.Error(), "ike: peer unresponsive after") {
-					ht.Fatalf("the session ended with %v", err)
+				want := "ike: peer unresponsive after "
+				if m.doubted {
+					want = "ike: peer unresponsive at "
+				}
+				if err := <-m.ended; err == nil || !strings.HasPrefix(err.Error(), want) {
+					ht.Fatalf("the session ended with %v, want %q", err, want)
 				}
 				break
 			}
@@ -423,12 +443,13 @@ func testRoamingPeerIsFollowedOnlyWhereItAnsweredACheck(t *testing.T) {
 		cases++
 		moves += m.moved
 		crossings += m.crossed
+		doubts += m.doubts
 		for _, n := range m.checked {
 			checks += n
 		}
 	})
-	t.Logf("%d cases drew %d checks, %d moves and %d crossings", cases, checks, moves, crossings)
-	if !testing.Short() && (checks == 0 || moves == 0 || crossings == 0) {
-		t.Error("no case drew a check that moved the session, or none a crossing with a check out, so the property held nothing of it")
+	t.Logf("%d cases drew %d checks, %d moves, %d crossings and %d doubts", cases, checks, moves, crossings, doubts)
+	if !testing.Short() && (checks == 0 || moves == 0 || crossings == 0 || doubts == 0) {
+		t.Error("no case drew a check that moved the session, or none a crossing with a check out, or none a doubt, so the property held nothing of it")
 	}
 }
