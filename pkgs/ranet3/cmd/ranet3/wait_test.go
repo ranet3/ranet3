@@ -97,11 +97,13 @@ func signalSelf(t *testing.T, sig syscall.Signal) {
 	seen := make(chan os.Signal, 1)
 	signal.Notify(seen, sig)
 	defer signal.Stop(seen)
+	began := time.Now()
 	if err := syscall.Kill(os.Getpid(), sig); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-seen:
+		logSlow(t, "the delivery of "+sig.String(), began)
 	case <-time.After(daemonSettle):
 		t.Fatalf("%s was not delivered", sig)
 	}
@@ -134,12 +136,25 @@ func waitTill(t *testing.T, what string, done func() bool) {
 // waitWithin polls done until it holds, failing t after within
 func waitWithin(t *testing.T, what string, within time.Duration, done func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	began := time.Now()
+	deadline := began.Add(within)
 	for !done() {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s did not happen within %s", what, within)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	logSlow(t, what, began)
+}
+
+// slowWait is how long a wait may take before it is logged
+const slowWait = 2 * time.Second
+
+// logSlow logs the wait for what where it has taken longer than slowWait since began
+func logSlow(t *testing.T, what string, began time.Time) {
+	t.Helper()
+	if took := time.Since(began); took > slowWait {
+		t.Logf("slow wait: %s took %s", what, took)
 	}
 }
 

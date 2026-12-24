@@ -343,10 +343,12 @@ func leftNothing(t *testing.T, f *daemonFiles, was beforeStart) {
 	if _, err := os.Stat(f.opts.controlPath); err == nil {
 		t.Errorf("the control socket %s is still there", f.opts.controlPath)
 	}
-	deadline := time.Now().Add(daemonSettle)
+	began := time.Now()
+	deadline := began.Add(daemonSettle)
 	for (runtime.NumGoroutine() > was.goroutines || openFiles(t) > was.files) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
+	logSlow(t, "the end of the start's goroutines and files", began)
 	if now := runtime.NumGoroutine(); now > was.goroutines {
 		var stacks strings.Builder
 		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
@@ -737,8 +739,10 @@ func runAsync(f *daemonFiles, s stages) <-chan int {
 // -1 and leaves the daemon running, so the test reports by its name and the binary goes on
 func exited(t *testing.T, code <-chan int) int {
 	t.Helper()
+	began := time.Now()
 	select {
 	case got := <-code:
+		logSlow(t, "the daemon's return", began)
 		return got
 	case <-time.After(daemonSettle):
 	}
@@ -746,6 +750,7 @@ func exited(t *testing.T, code <-chan int) int {
 	signalSelf(t, syscall.SIGTERM)
 	select {
 	case got := <-code:
+		logSlow(t, "the daemon's return after a SIGTERM more", began)
 		return got
 	case <-time.After(daemonSettle):
 		t.Errorf("the daemon did not return within %s of a SIGTERM more either, and is left running", daemonSettle)
@@ -1917,6 +1922,8 @@ func refused(t *testing.T, f *daemonFiles, bus *atomic.Pointer[events.Bus], code
 // the daemon's exit
 func admitted(t *testing.T, f *daemonFiles, s stages, bus *atomic.Pointer[events.Bus], state kernel.FallbackState) <-chan int {
 	t.Helper()
+	asked := time.Now()
+	t.Cleanup(func() { logStart(t, bus, asked) })
 	dialed := f.dials.Load()
 	code := runAsync(f, s)
 	// a start that did not dial is stopped here, its status unread, and one that dialed is the caller's to stop
@@ -1947,6 +1954,19 @@ func admitted(t *testing.T, f *daemonFiles, s stages, bus *atomic.Pointer[events
 	waitTill(t, "a dial", func() bool { return f.dials.Load() > dialed })
 	settled = true
 	return code
+}
+
+// logStart logs every event bus holds, at its time since the start was asked for, where a dial of that start failed or the
+// case has run longer than slowWait since
+func logStart(t *testing.T, bus *atomic.Pointer[events.Bus], asked time.Time) {
+	t.Helper()
+	b := bus.Load()
+	if b == nil || recorded(bus, "dial.failed") == 0 && time.Since(asked) <= slowWait {
+		return
+	}
+	for _, event := range b.Recorded(func(string, string, []slog.Attr) bool { return true }, 0) {
+		t.Logf("event: %s %s %s %q", event.At.Sub(asked), event.Kind, event.Peer, event.Attrs)
+	}
 }
 
 // stopRetiring reloads f's daemon from its file with the sourced key taken out, which retires that key's rules, and stops it on
