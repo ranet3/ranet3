@@ -463,7 +463,9 @@ func snapshotEntry(request int, header, attributes []byte) string {
 		switch request {
 		case unix.RTM_GETLINK:
 			switch kind {
-			case unix.IFLA_IFNAME, unix.IFLA_ADDRESS, unix.IFLA_BROADCAST, unix.IFLA_MTU, unix.IFLA_LINK, unix.IFLA_MASTER, unix.IFLA_LINKINFO, unix.IFLA_TXQLEN, unix.IFLA_GROUP, unix.IFLA_LINKMODE:
+			case unix.IFLA_IFNAME, unix.IFLA_ADDRESS, unix.IFLA_BROADCAST, unix.IFLA_MTU, unix.IFLA_LINK, unix.IFLA_MASTER, unix.IFLA_TXQLEN, unix.IFLA_GROUP, unix.IFLA_LINKMODE:
+			case unix.IFLA_LINKINFO:
+				zeroBridgeTimers(value)
 			default:
 				continue
 			}
@@ -484,6 +486,32 @@ func snapshotEntry(request int, header, attributes []byte) string {
 	}
 	slices.Sort(attrs)
 	return fmt.Sprintf("%x:%s", header, strings.Join(attrs, ","))
+}
+
+// zeroBridgeTimers zeroes the spanning tree and garbage collection timers of a bridge and of its port in info, an
+// IFLA_LINKINFO, where each kind comes before its data (rtnl_link_slave_info_fill and rtnl_link_info_fill of
+// net/core/rtnetlink.c)
+func zeroBridgeTimers(info []byte) {
+	var kind string
+	for attribute, value := range netlink.Attributes(info) {
+		switch {
+		case attribute == unix.IFLA_INFO_KIND || attribute == unix.IFLA_INFO_SLAVE_KIND:
+			kind = unix.ByteSliceToString(value)
+		case kind != "bridge":
+		case attribute == unix.IFLA_INFO_DATA:
+			zeroAttributes(value, unix.IFLA_BR_HELLO_TIMER, unix.IFLA_BR_TCN_TIMER, unix.IFLA_BR_TOPOLOGY_CHANGE_TIMER, unix.IFLA_BR_GC_TIMER)
+		case attribute == unix.IFLA_INFO_SLAVE_DATA:
+			zeroAttributes(value, unix.IFLA_BRPORT_MESSAGE_AGE_TIMER, unix.IFLA_BRPORT_FORWARD_DELAY_TIMER, unix.IFLA_BRPORT_HOLD_TIMER)
+		}
+	}
+}
+
+func zeroAttributes(attributes []byte, kinds ...uint16) {
+	for kind, value := range netlink.Attributes(attributes) {
+		if slices.Contains(kinds, kind) {
+			clear(value)
+		}
+	}
 }
 
 func changedState(before, after networkState) []string {

@@ -10,9 +10,21 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/netlink"
+)
+
+const (
+	// timerWait bounds the wait for the timers of a bridge and of its port to run on
+	timerWait = 5 * time.Second
+	// timerPoll is one tick of those timers, which the kernel reports in hundredths of a second
+	timerPoll = 10 * time.Millisecond
 )
 
 func TestSnapshotDiffSeesAnUnlistedLinkAddressAndRoute(t *testing.T) {
@@ -76,6 +88,48 @@ func TestSnapshotKeepsIdentityAcrossDAD(t *testing.T) {
 	}
 }
 
+// the data of a bridge, of a port of one and of a link of another kind number their attributes alike
+func TestSnapshotLeavesOutTheTimersOfABridgeAlone(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		kind      string
+		port      bool
+		attribute uint16
+		seen      bool
+	}{
+		{"hello timer", "bridge", false, unix.IFLA_BR_HELLO_TIMER, false},
+		{"topology change notification timer", "bridge", false, unix.IFLA_BR_TCN_TIMER, false},
+		{"topology change timer", "bridge", false, unix.IFLA_BR_TOPOLOGY_CHANGE_TIMER, false},
+		{"garbage collection timer", "bridge", false, unix.IFLA_BR_GC_TIMER, false},
+		{"ageing time", "bridge", false, unix.IFLA_BR_AGEING_TIME, true},
+		{"multicast snooping numbered as the hold timer of a port", "bridge", false, unix.IFLA_BR_MCAST_SNOOPING, true},
+		{"message age timer of a port", "bridge", true, unix.IFLA_BRPORT_MESSAGE_AGE_TIMER, false},
+		{"forward delay timer of a port", "bridge", true, unix.IFLA_BRPORT_FORWARD_DELAY_TIMER, false},
+		{"hold timer of a port", "bridge", true, unix.IFLA_BRPORT_HOLD_TIMER, false},
+		{"cost of a port", "bridge", true, unix.IFLA_BRPORT_COST, true},
+		{"designated cost of a port numbered as the hello timer", "bridge", true, unix.IFLA_BRPORT_DESIGNATED_COST, true},
+		{"checksum of a vxlan numbered as the topology change timer", "vxlan", false, unix.IFLA_VXLAN_UDP_CSUM, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			kind, data := uint16(unix.IFLA_INFO_KIND), uint16(unix.IFLA_INFO_DATA)
+			if test.port {
+				kind, data = unix.IFLA_INFO_SLAVE_KIND, unix.IFLA_INFO_SLAVE_DATA
+			}
+			entry := func(values ...byte) string {
+				info := slices.Concat(Attr(kind, CString(test.kind)), Attr(data, values))
+				return snapshotEntry(unix.RTM_GETLINK, IfInfo(3, unix.IFF_UP), Attr(unix.IFLA_LINKINFO, info))
+			}
+			one, other := entry(Attr(test.attribute, U32(1))...), entry(Attr(test.attribute, U32(2))...)
+			if (one != other) != test.seen {
+				t.Errorf("a change seen %v, want %v, from %s to %s", one != other, test.seen, one, other)
+			}
+			if one == entry() {
+				t.Errorf("a link that reports the value and one that does not read alike as %s", one)
+			}
+		})
+	}
+}
+
 func TestSnapshotDetectsUnlistedLinkAndAddress(t *testing.T) {
 	RunIsolated(t, func(t *testing.T) {
 		before, err := networkSnapshot()
@@ -127,4 +181,113 @@ func TestSnapshotDetectsUnlistedLinkAndAddress(t *testing.T) {
 			t.Fatalf("the probes changed %v", changed)
 		}
 	})
+}
+
+// a bridge that is up counts down to its next garbage collection, and a port of it that came up to the end of its
+// forward delay
+func TestSnapshotHoldsWhileTheTimersOfABridgeRun(t *testing.T) {
+	RunIsolated(t, func(t *testing.T) {
+		n, err := OpenNetlink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer n.Close()
+		add := func(name, kind string, attributes ...byte) int {
+			t.Helper()
+			body := slices.Concat(IfInfo(0, unix.IFF_UP), Attr(unix.IFLA_IFNAME, CString(name)), attributes, Attr(unix.IFLA_LINKINFO, Attr(unix.IFLA_INFO_KIND, CString(kind))))
+			if err := n.Request(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL, body); err != nil {
+				t.Fatalf("add %s: %v", name, err)
+			}
+			link, err := net.InterfaceByName(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return link.Index
+		}
+		bridge := add("bridge0", "bridge")
+		port := add("port0", "dummy", Attr(unix.IFLA_MASTER, U32(uint32(bridge)))...)
+		links := func() networkState {
+			t.Helper()
+			state, err := networkSnapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return networkState{"links": state["links"]}
+		}
+
+		before, first := links(), linkInfo(t)
+		for deadline := time.Now().Add(timerWait); ; time.Sleep(timerPoll) {
+			now := linkInfo(t)
+			if now["bridge0"] != first["bridge0"] && now["port0"] != first["port0"] {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the timers of the bridge and of its port stood still for %s", timerWait)
+			}
+		}
+		after := links()
+		if changes := changedEntries(before, after); len(changes) != 0 {
+			t.Fatalf("the timers of the bridge and of its port read as a change: %v", changes)
+		}
+
+		for _, change := range []struct {
+			name  string
+			index int
+			info  []byte
+		}{
+			{"ageing time of the bridge", bridge, slices.Concat(Attr(unix.IFLA_INFO_KIND, CString("bridge")), Attr(unix.IFLA_INFO_DATA, Attr(unix.IFLA_BR_AGEING_TIME, U32(20000))))},
+			{"cost of its port", port, slices.Concat(Attr(unix.IFLA_INFO_SLAVE_KIND, CString("bridge")), Attr(unix.IFLA_INFO_SLAVE_DATA, Attr(unix.IFLA_BRPORT_COST, U32(50))))},
+		} {
+			if err := n.Request(unix.RTM_NEWLINK, 0, slices.Concat(IfInfo(change.index, 0), Attr(unix.IFLA_LINKINFO, change.info))); err != nil {
+				t.Fatalf("set the %s: %v", change.name, err)
+			}
+			set := links()
+			if len(changedState(after, set)) == 0 {
+				t.Errorf("a new %s escaped the snapshot", change.name)
+			}
+			after = set
+		}
+
+		add("bridge1", "bridge")
+		with := links()
+		if entries := changedEntries(after, with); len(entries) != 1 || !strings.HasPrefix(entries[0], "links added ") {
+			t.Errorf("a bridge that came reads as %v, want one link added", entries)
+		}
+		if err := DelLink("bridge1"); err != nil {
+			t.Fatal(err)
+		}
+		if entries := changedEntries(with, links()); len(entries) != 1 || !strings.HasPrefix(entries[0], "links removed ") {
+			t.Errorf("a bridge that went away reads as %v, want one link removed", entries)
+		}
+	})
+}
+
+// linkInfo reads the IFLA_LINKINFO of each link by its name, as the kernel reports it
+func linkInfo(t *testing.T) map[string]string {
+	t.Helper()
+	rib, err := syscall.NetlinkRIB(unix.RTM_GETLINK, unix.AF_UNSPEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := syscall.ParseNetlinkMessage(rib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos := make(map[string]string)
+	for _, message := range messages {
+		if message.Header.Type != unix.RTM_NEWLINK {
+			continue
+		}
+		var name, info string
+		for kind, value := range netlink.Attributes(message.Data[unix.SizeofIfInfomsg:]) {
+			switch kind {
+			case unix.IFLA_IFNAME:
+				name = unix.ByteSliceToString(value)
+			case unix.IFLA_LINKINFO:
+				info = string(value)
+			}
+		}
+		infos[name] = info
+	}
+	return infos
 }
