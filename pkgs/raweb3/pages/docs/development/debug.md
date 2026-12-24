@@ -475,8 +475,15 @@ The duration flags take the
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
-  until the session accepts another or ends. The command is an action, so it
-  takes a POST, and it is recorded as a `control.verb` like `debug probe`,
+  until the session accepts another or ends. Where a session has a
+  [doubt](../design/protocol-deviations.md#endpoint-updates) open once the wait
+  is over, a second table gives its path, the endpoint it sends to, the address
+  its peer's last request from elsewhere came from and how long ago the request
+  that opened the doubt came. In JSON the session then carries a `doubt` with
+  `from` and `age` beside its `remote`. The field is in `ranet3 sessions --json`
+  too, which sends no question. A question goes to the stored endpoint, so an
+  answer to one that started in the doubt ends it. The command is an action, so
+  it takes a POST, and it is recorded as a `control.verb` like `debug probe`,
   naming the sessions that started a question. It completes as `debug probe`
   does, and the daemon refuses it in the same cases.
 - `debug updown` is whether the node is on the mesh and since when, the flag

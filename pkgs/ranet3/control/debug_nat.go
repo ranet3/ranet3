@@ -5,6 +5,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -80,4 +81,14 @@ func RenderNAT(w io.Writer, sessions []Session) {
 		rows = append(rows, []string{s.Path, s.Peer, s.NAT, seenAs(s.Seen), from, answered})
 	}
 	table(w, []string{"Path", "Peer", "NAT", "Seen as", "From", "Answered"}, rows)
+	var doubts [][]string
+	for _, s := range sessions {
+		if s.Doubt != nil {
+			doubts = append(doubts, []string{s.Path, s.Remote, s.Doubt.From.String(), shortDuration(time.Duration(s.Doubt.Age))})
+		}
+	}
+	if len(doubts) > 0 {
+		fmt.Fprintln(w)
+		table(w, []string{"Path", "Sends to", "Heard from", "In doubt for"}, doubts)
+	}
 }
