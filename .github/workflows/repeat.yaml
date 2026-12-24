@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# starts the tests checks/repeat/table.json names in many processes. A push to a branch test-repeat-* starts it from that
+# branch's own copy of both files, and ci.yaml leaves such a branch out
+name: Repeat
+
+on:
+  push:
+    branches: ["test-repeat-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  Jobs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read
+        id: jobs
+        run: |
+          jobs=$(python3 checks/repeat/repeat.py jobs checks/repeat/table.json)
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
+  Repeat:
+    name: ${{ matrix.name }}
+    needs: Jobs
+    runs-on: ${{ matrix.runner }}
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.Jobs.outputs.jobs) }}
+    steps:
+      - name: Checkout
+        timeout-minutes: 2
+        uses: actions/checkout@v7.0.1
+        with:
+          # the commits checks/repeat/table.json names lie below the tip
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 5
+        uses: nixos/nix-installer-action@v1.1.1
+      # a root test that would load a module skips where it is not loaded, and ip_gre adds its fallback devices to every
+      # namespace otherwise
+      - name: Load
+        if: matrix.root
+        timeout-minutes: 1
+        run: |
+          sudo modprobe -a tun veth bridge ip_gre wireguard nf_flow_table_inet nft_connlimit nf_conntrack_netlink
+          sudo sysctl -w net.core.fb_tunnels_only_for_init_net=2
+      - name: Run
+        timeout-minutes: 48
+        env:
+          JOB: ${{ matrix.name }}
+          COMMIT: ${{ matrix.commit }}
+        run: |
+          cp -r checks/repeat "$RUNNER_TEMP/repeat"
+          git switch --detach "$COMMIT"
+          nix develop .#ranet3 --accept-flake-config --command \
+            python3 "$RUNNER_TEMP/repeat/repeat.py" run "$RUNNER_TEMP/repeat/table.json" "$JOB" "$RUNNER_TEMP/results/$JOB"
+      - name: Upload
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/results/${{ matrix.name }}
+          if-no-files-found: error

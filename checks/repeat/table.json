@@ -1,0 +1,30 @@
+{
+  "package": "internal/client",
+  "tests": ["TestDiscoveryDarwinSocketScopesEachSend"],
+  "root": false,
+  "runner": "macos-latest",
+  "arms": {
+    "as-written": {
+      "commit": "HEAD~2",
+      "tree": "1d5f0626b56b5677846bc4db79d90e2113a30dd4",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestDiscoveryDarwinSocketScopesEachSend \\(": 1
+      }
+    },
+    "refusing": {
+      "commit": "HEAD^",
+      "tree": "cd2b73e3bd28ac7a74039424f3302f7377f3f31f",
+      "race": true,
+      "known": "discovery_socket_darwin_test\\.go:46: .*lan discovery requires IPv4 forwarding off",
+      "least": 10,
+      "lines": {
+        "^--- PASS: TestDiscoveryDarwinSocketScopesEachSend \\(": 1
+      }
+    }
+  },
+  "jobs": [
+    { "name": "as-written", "arm": "as-written", "processes": 10, "at_once": 1 },
+    { "name": "refusing", "arm": "refusing", "processes": 10, "at_once": 1 }
+  ]
+}
