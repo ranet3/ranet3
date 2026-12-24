@@ -1,0 +1,6 @@
+Path              Peer          NAT     Seen as  From  Answered
+example/hub:0@0   example/hub   behind  -        -     not asked, a request was outstanding
+example/edge:0@0  example/edge  none    -        -     never
+
+Path             Sends to          Heard from          In doubt for
+example/hub:0@0  192.0.2.42:13000  198.51.100.7:40112  12s

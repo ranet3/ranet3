@@ -284,10 +284,11 @@ type Session struct {
 	natGen uint64
 	// Run owes a reply to every ask it takes, even if the caller cancels.
 	seenAsks chan seenAsk
-	// seenMu guards the last accepted observation and the first send time of the last question
+	// seenMu guards the last accepted observation, the first send time of the last question and the open doubt as a view reads it
 	seenMu    sync.Mutex
 	seen      SeenAddress
 	seenAsked time.Time
+	doubted   Doubt
 	// contacted holds at most the one ending EndAtInitialContact asked for that Run has not acted on
 	contacted chan struct{}
 	// started fixes the origin lastActive is measured from. newSession writes
