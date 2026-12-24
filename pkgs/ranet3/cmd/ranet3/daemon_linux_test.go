@@ -3005,3 +3005,66 @@ func TestDaemonReloadWhileDownLeavesTheStoppedExitsChains(t *testing.T) {
 	}
 	leftNothing(t, f, was)
 }
+
+// A reload that changes overlay has the exit of a running daemon write its source guard for the prefixes overlay then has,
+// ahead of its sweep: the start hands the exit the node's overlay and the wake of a change to it
+func TestDaemonReloadMovesTheOverlayOfItsExitsGuard(t *testing.T) {
+	claimNamespace(t)
+	f := writeDaemon(t, exitCaps)
+	was := before(t)
+	var bus atomic.Pointer[events.Bus]
+	code := runAsync(f, watched(&bus))
+	waitTill(t, "the start", func() bool { return recorded(&bus, "daemon.started") != 0 })
+	nft, closeNft := dialTable(t)
+	var lines []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("the guard's lines of an overlay prefix were last %q", lines)
+		}
+	}()
+	guarded := func(overlay ...string) {
+		t.Helper()
+		var want []string
+		for _, prefix := range overlay {
+			want = append(want, "local via "+daemonTUN+" ipv4 begun inside "+prefix+" without source nat dropped")
+		}
+		waitTill(t, "a guard for the overlay "+strings.Join(overlay, " and "), func() bool {
+			rules, err := nftables.TableRules(nft, unix.NFPROTO_INET, "ranet3guard")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = nil
+			for _, rule := range rules {
+				if strings.Contains(rule.Spec, " begun inside ") {
+					lines = append(lines, rule.Spec)
+				}
+			}
+			return slices.Equal(lines, want)
+		})
+	}
+	reload := func(file string) {
+		t.Helper()
+		if err := os.WriteFile(f.opts.configPath, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if answered, body := ask(t, f.opts.controlPath, http.MethodPost, control.PathReload, &control.Request{}); answered != http.StatusOK {
+			t.Fatalf("a reload answered %d %q", answered, body)
+		}
+	}
+	file, err := os.ReadFile(f.opts.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded("203.0.113.0/24")
+	reload(strings.Replace(string(file), "overlay: [", "overlay: [192.0.2.0/24, ", 1))
+	guarded("192.0.2.0/24", "203.0.113.0/24")
+	reload(string(file))
+	guarded("203.0.113.0/24")
+	// the test's own socket is no file of the start's
+	closeNft()
+	signalSelf(t, syscall.SIGTERM)
+	if got := exited(t, code); got != 0 {
+		t.Errorf("the daemon exited %d after SIGTERM", got)
+	}
+	leftNothing(t, f, was)
+}
