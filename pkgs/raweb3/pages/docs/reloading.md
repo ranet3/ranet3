@@ -144,8 +144,7 @@ wait's timeout error reads
 A `down` or `disable reconciler`, even a repeat, can cut a pass wait short
 without gaining priority for the lock. The daemon's stop can also cut it short.
 Ending the wait alone leaves the table with the reconciler. On either wait a
-reload takes an answer already available when it starts waiting. An answer
-arriving as the wait ends can also win.
+reload takes an answer that is there as the wait ends.
 
 On a running node a socket reload needs a configured path, and `up` and `down`
 need a state directory. The node makes the following checks under the lock.

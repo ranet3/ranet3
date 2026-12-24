@@ -989,6 +989,54 @@ func untilClosed(t testing.TB, following <-chan control.Delivery) (out []control
 	}
 }
 
+// answeredWait is a wait that has ended, whose answer comes in as a select looks for that end
+type answeredWait struct {
+	context.Context
+	answer func()
+}
+
+func (w answeredWait) Done() <-chan struct{} {
+	w.answer()
+	return w.Context.Done()
+}
+
+// an answer that is there as the wait ends is taken, the one for the reload's cap.table and the one for the cap.table before
+// it. Each wait here brings both up at once, of which a lone select takes either.
+func TestAnswerThatIsThereAsTheWaitEndsIsTaken(t *testing.T) {
+	const waits = 64
+	over, end := context.WithCancel(context.Background())
+	end()
+	refusal := errors.New("the pass failed")
+	c, _, reconciler, _ := reloadOf(t, func(cfg *config.Config) { cfg.Cap.Table = &kernel.Table{} })
+	for name, take := range map[string]func(wait context.Context, answer chan error) (left bool, err error){
+		"the reload's cap.table": func(wait context.Context, answer chan error) (bool, error) { return awaitPass(wait, answer) },
+		"the cap.table before it": func(wait context.Context, answer chan error) (bool, error) {
+			reconciler.answers = append(reconciler.answers, answer)
+			c.reloadMu.Lock()
+			defer c.reloadMu.Unlock()
+			run := &reloadRun{oldView: c.serving.Load(), cfg: c.config(), wait: wait}
+			_, err := c.retableBack(run)
+			return run.back != nil, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			missed := 0
+			for range waits {
+				answer := make(chan error, 1)
+				left, err := take(answeredWait{Context: over, answer: func() { answer <- refusal }}, answer)
+				if left {
+					missed++
+				} else if err != refusal {
+					t.Fatalf("the wait answered %v, want %v", err, refusal)
+				}
+			}
+			if missed != 0 {
+				t.Errorf("%d of %d waits left an answer that was there as they ended", missed, waits)
+			}
+		})
+	}
+}
+
 // stopAwaitsReload reports whether a BeginStop waits for the end of the pending reload it cut short
 func stopAwaitsReload() bool {
 	stacks := make([]byte, stackDumpSize)
