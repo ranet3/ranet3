@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-23
+updated: 2026-12-24
 order: 20
 ---
 
@@ -363,19 +363,21 @@ trigger another question. Run `ranet3 debug nat` to ask again.
 
 ## Endpoint updates
 
-A session in `Run` moves the stored peer endpoint to the address and port of an
-IKE message whose integrity protection validates and that is new, unless it came
-on a replaced IKE SA kept past this end's Delete or is a request on a replaced
-IKE SA that kept an answer for the peer's resends and arrived 2 minutes or more
-after this end replaced that SA, as [Rekeying](#rekeying) gives. A new message
-is a request at the Message ID the session expects next, or the answer to the
-one request this node has outstanding, which the answer then settles. A
-fragmented message moves it once whole, to where the fragment that completed it
-came from. A replayed request, an answer that matches no outstanding request and
-a message that does not validate move nothing. In the handshake, the responder
-moves to where the `IKE_AUTH` request came from once it validates. The answers
-the initiator reads move nothing, since the IKE SA they set up does not exist
-yet, and a dial sends each of its requests to the endpoint it dials.
+In `Run`, a session the peer opened follows its peer, and one this node dialed
+does only while its `NAT` is `none`, as given below. A session that follows
+moves the stored peer endpoint to the address and port of an IKE message whose
+integrity protection validates and that is new, unless it came on a replaced IKE
+SA kept past this end's Delete or is a request on a replaced IKE SA that kept an
+answer for the peer's resends and arrived 2 minutes or more after this end
+replaced that SA, as [Rekeying](#rekeying) gives. A new message is a request at
+the Message ID the session expects next, or the answer to the one request this
+node has outstanding, which the answer then settles. A fragmented message moves
+it once whole, to where the fragment that completed it came from. A replayed
+request, an answer that matches no outstanding request and a message that does
+not validate move nothing. In the handshake, the responder moves to where the
+`IKE_AUTH` request came from once it validates. The answers the initiator reads
+move nothing, since the IKE SA they set up does not exist yet, and a dial sends
+each of its requests to the endpoint it dials.
 [RFC 7296 section 2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23)
 asks a host that is not behind a NAT to follow "a packet whose integrity
 protection validates", which takes in ESP packets as well, and says "A host

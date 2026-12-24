@@ -677,13 +677,16 @@ failures.
 Where the daemon stops after
 [a failure of the mesh](service.md#restarts-and-the-network), a `down` that
 finds the reconciler's last withdrawal begun waits for it to end. If that left
-the kill switch, or failed, the command returns an error that says what stands.
-The daemon can end before it has sent that reply. A `down` that comes before the
-last withdrawal has begun waits for no pass, as at any other time. If that
-withdrawal then fails to delete the switch, only the log says so. The node is
-down all the same, and its next start tries again to delete the switch. An `up`
-that such a stop overtakes waits in the same way, once the daemon has marked the
-node down again. A caller that leaves ends the wait of its command.
+the kill switch, or failed, the command returns an error. Where a failure of
+[sourced routing](routing.md#sourced-routing-on-linux) ended the withdrawal
+before it reached the kill switch, the error gives that failure alone, and a
+switch that was there still stands. The daemon can end before it has sent that
+reply. A `down` that comes before the last withdrawal has begun waits for no
+pass, as at any other time. If that withdrawal then fails to delete the switch,
+only the log says so. The node is down all the same, and its next start tries
+again to delete the switch once it has built the node. An `up` that such a stop
+overtakes waits in the same way, once the daemon has marked the node down again.
+A caller that leaves ends the wait of its command.
 
 On an already down node, `down` checks the flag and restores it with the
 recorded time if missing. If the check or repair fails, the command returns an
