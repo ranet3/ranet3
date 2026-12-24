@@ -204,58 +204,9 @@ testers.runNixOSTest {
             "TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent": "root searches a directory whatever its mode, so the stat the test needs refused succeeds, and the test skips",
         },
     }
-    # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs (persistent table flags,
-    # receive steering's default mask, a set's size update, a connection limit in an interval set, a tun's UDP
-    # segmentation offload), while every other kernel here must run and pass them, so the cover below passes over them
-    # on 6.1 alone, and they stay out of named, which holds no test that passed, while the check after the runs holds
-    # each to a skip there
-    lacking: dict[str, list[str]] = {
-        "netlink-tests": [
-            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_empty_orphaned_persistent_table",
-            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table_holding_the_switch",
-            "TestNetlinkFallbackKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
-            "TestNetlinkFallbackTakenWriteKeepsAnOrphanedPersistentTableDormant",
-            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/an_empty_orphaned_persistent_table",
-            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/an_orphaned_persistent_table_holding_the_filter",
-            "TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError/a_persistent_table_a_live_socket_owns",
-            "TestNetlinkSourcedFilterReadsTheRefusalOfAnOrphanedPersistentTableWithinAPollOfTheClose",
-        ],
-        "egress-tests": [
-            "TestBorderReadsTheTableTheCloseOfItsOwnersSocketLeftWithinAPoll/a_persistent_table_a_live_socket_owns",
-            "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/an_orphaned_persistent_table",
-            "TestBorderRoundTripKeepsTheFlaggedTablesDiagnosisBesideTheRewritesError/a_persistent_table_a_live_socket_owns",
-            "TestBorderTakenWriteKeepsAnOrphanedPersistentTableDormant",
-            "TestKernelExitDownNamesTheFlagOfItsTableMadeAgain",
-            "TestKernelExitKeepsItsLabelWhileAnotherWriterRacesItsTable",
-            "TestKernelExitShutdownLeavesItsStoppedRulesWhereTheTunOutlivesTheMesh/persistent,_its_receive_steered",
-            "TestNftablesKeepsTheSetsCountsAcrossARewrite",
-        ],
-        "nftables-tests": [
-            "TestMonitorWakesChangedAtTheCloseThatReleasesAnOwnedTable/a_persistent_table_owned_before_the_monitor_opened",
-            "TestNftablesElementsNoOwnerWritesReadBackUntilTheOwnerFillsAgain/a_limit_of_no_connections_on_a_start",
-            "TestNftablesSetMadeAgainOtherwiseIsMadeAgainByItsOwner/a_limit_of_no_connections_as_its_expression",
-            "TestNftablesPersistentTableIsNeverDeleted",
-            "TestNftablesTableALiveSocketOwnsReadsAsThatSocketsOwn/an_owned_persistent_table",
-        ],
-        "netstack-tests": [
-            "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv4",
-            "TestValidUDPGROCoalescesIntoOneTUNPacket/ipv6",
-            "TestTUNLaneOutlivesARefusedFrame",
-        ],
-        "client-tests": [
-            "TestLabNeighborStaysUpThroughAFloodItsHubRefuses",
-        ],
-    } if machine.succeed("uname -r").startswith("6.1.") else {}
-    # the subtests that skip where the kernel refuses what they send, each with the refusal its skip prints, by binary
-    # a kernel before 6.9 may refuse 128 datagrams in one UDP_SEGMENT send, or carry the larger limit of 6.9 as 6.1.192 does, so
-    # there the subtest that sends them may skip with that refusal or pass, while a kernel from 6.9 must run and pass it
-    refusable: dict[str, dict[str, str]] = {
-        "transport-tests": {"TestCoalescedMessageGoesOutWholeInOneCall/128_datagrams": "the kernel refuses 128 datagrams in one UDP_SEGMENT send"},
-    } if tuple(int(part) for part in machine.succeed("uname -r").split(".")[:2]) < (6, 9) else {}
     # the subtests a step of these binaries stands on, which the cover of top-level tests leaves out
     subtests = {
         "egress-tests": ["TestKernelExitPassesTheExitBehaviorSuite/a_share_the_capability_names"],
-        # both arms of the coalesced message test on every kernel, the one of 128 passed or, where refusable holds it, skipped with its refusal
         "transport-tests": ["TestCoalescedMessageGoesOutWholeInOneCall/64_datagrams", "TestCoalescedMessageGoesOutWholeInOneCall/128_datagrams"],
         "client-tests": ["TestTUNKillSwitchHoldsInModeThree/the_antispoof_filter's_chains_the_stop_for_the_mesh's_failure_leaves"],
         "daemon-tests": [
@@ -268,23 +219,17 @@ testers.runNixOSTest {
         ],
     }
     passed: dict[str, set[str]] = {binary: set() for binary in binaries}
-    skipped: dict[str, set[str]] = {binary: set() for binary in binaries}
 
     def ran(command):
         """runs command, a binary named as in binaries with its flags and maybe a namespace of its own, under -test.v in the binary's directory,
-        keeps each test and subtest it passed or skipped, and fails on a test it skipped that neither named nor lacking holds and
-        refusable does not hold with the refusal it printed"""
+        keeps each test and subtest it passed, and fails on a test it skipped that named does not hold"""
         binary = next(name for name in binaries if re.search(rf"(^| ){name}( |$)", command))
         path, directory = binaries[binary]
         out = machine.succeed(f"cd {directory} && {command.replace(binary, path + ' -test.v', 1)} 2>&1")
         print(out)
         passed[binary].update(re.findall(r"^\s*--- PASS: (\S+)", out, re.M))
         for name in re.findall(r"^\s*--- SKIP: (\S+)", out, re.M):
-            refusal = refusable.get(binary, {}).get(name)
-            assert (
-                name.split("/")[0] in named.get(binary, {}) or name in lacking.get(binary, []) or (refusal is not None and refusal in out)
-            ), f"{binary} skipped {name} under root:\n{out}"
-            skipped[binary].add(name)
+            assert name.split("/")[0] in named.get(binary, {}), f"{binary} skipped {name} under root:\n{out}"
 
     def pattern(command):
         """the -test.run pattern of command"""
@@ -316,16 +261,12 @@ testers.runNixOSTest {
     for binary, (path, _) in binaries.items():
         listed = [name for name in machine.succeed(f"{path} -test.list '.'").split() if not name.startswith("Benchmark")]
         reasons = named.get(binary, {})
-        unpassed = [name for name in listed if name not in passed[binary] and name not in reasons and name not in lacking.get(binary, [])]
+        unpassed = [name for name in listed if name not in passed[binary] and name not in reasons]
         assert not unpassed, f"{binary} lists tests that passed in no run here: {unpassed}, and names {reasons}"
         stale = {name: reason for name, reason in reasons.items() if name not in listed or name in passed[binary]}
         assert not stale, f"{binary} names tests it does not list or that passed in a run here, against these reasons: {stale}"
-        # each name lacking holds on 6.1 is of a test the binary lists, skipped in a run here and passed in none, so one
-        # renamed, dropped from every run or passing there fails rather than standing as an allowance nothing takes up
-        unused = [name for name in lacking.get(binary, []) if name.split("/")[0] not in listed or name not in skipped[binary] or name in passed[binary]]
-        assert not unused, f"{binary} allows on 6.1 skips of tests it does not list, that skipped in no run here or that passed in one: {unused}"
-        missing = [name for name in subtests.get(binary, []) if name not in passed[binary] and not (name in refusable.get(binary, {}) and name in skipped[binary])]
-        assert not missing, f"{binary} neither passed these subtests nor skipped them with a refusal refusable holds: {missing}"
+        missing = [name for name in subtests.get(binary, []) if name not in passed[binary]]
+        assert not missing, f"{binary} passed these subtests in no run here: {missing}"
 
     after = snapshot()
     changed = {kind: {"before": sorted(set(before[kind]) - set(after[kind])), "after": sorted(set(after[kind]) - set(before[kind]))} for kind in before if before[kind] != after[kind]}
