@@ -1614,7 +1614,8 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	// the peer answered what this end sent to the address it keeps, wherever the answer came from
 	if matching != nil && matching.doubt != nil && matching.doubt == s.doubt {
-		s.doubt, s.doubtEnded = nil, arrived
+		s.doubtEnded = arrived
+		s.endDoubt()
 	}
 	if check != nil {
 		s.endCheck(check, outcome, inner)
