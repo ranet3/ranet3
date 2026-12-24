@@ -107,7 +107,8 @@ TIME = r"\d+(?:\.\d+)?(?:ns|\u00b5s|ms|s)"
 # the first. It does so once, and a third SYN waits for the initial timeout of 1 second, past the 900ms the test allows.
 SYNS = r"[12] SYNs"
 # an exit that never answers the first SYN completes each reconnect on the second, so in each family at least half of the
-# RECONNECTS that each of these tests makes have to take one SYN
+# RECONNECTS that each of these tests makes have to take one SYN. The tests number them from 0, and each has to be recorded
+# once.
 RECONNECTING = (
     "TestAbortedTimeWaitResetIsDroppedByTheLeafInSynSent",
     "TestReconnectInTimeWaitCompletesBeforeItsSynTimesOut",
@@ -211,23 +212,26 @@ def accept_result(mode, names, missing, status, out):
             else:
                 assert started - results.keys() and source in GO_MESSAGES \
                     and re.fullmatch(GO_MESSAGES[source], message), f"unexpected test log at line {number}"
-                reconnect = re.search(r" with (\d+) SYNs$", message)
+                reconnect = re.fullmatch(r"reconnect (\d+) port .* with (\d+) SYNs", message)
                 if reconnect:
-                    syns.setdefault(latest, []).append(int(reconnect[1]))
+                    taken, tried = syns.setdefault(latest, {}), int(reconnect[1])
+                    assert tried not in taken, f"{latest}: reconnect {tried} is recorded twice"
+                    taken[tried] = int(reconnect[2])
             continue
         assert started - results.keys() and EGRESS_LOG.fullmatch(line), f"unexpected test output at line {number}"
     assert summary is not None and results.keys() == started, "incomplete test run"
     assert phone_summary == (PHONE in results), "missing phone summary"
-    expected_skips = ({EXTENSION} if mode == "main" and missing
-                       and EXTENSION.split("/", 1)[0] in names else set())
-    assert {name for name, kind in results.items() if kind == "SKIP"} == expected_skips, f"{mode} skipped a test"
-    assert reason == len(expected_skips), "missing extension diagnostic"
+    if EXTENSION.split("/", 1)[0] in names:
+        extension, want = results.get(EXTENSION, "absent"), "SKIP" if missing else "PASS"
+        assert extension == want, f"{EXTENSION} is {extension}, want {want}"
     assert {name for name in names if results.get(name) == "PASS"} == set(names), f"{mode} did not pass all selected tests"
     assert summary == "PASS" and status == 0, f"{mode} invocation exited with {status}"
     for name in (f"{name}/{family}" for name in RECONNECTING if name in names for family in ("ipv4", "ipv6")):
-        taken = syns.get(name, [])
-        assert len(taken) == RECONNECTS and 2 * taken.count(1) >= RECONNECTS, \
-            f"{name}: {taken.count(1)} of {len(taken)} reconnects took one SYN, want at least half of {RECONNECTS}"
+        taken = syns.get(name, {})
+        wrong = sorted(taken.keys() ^ set(range(RECONNECTS)))
+        assert not wrong, f"{name}: reconnects {wrong} are missing or unexpected"
+        once = list(taken.values()).count(1)
+        assert 2 * once >= RECONNECTS, f"{name}: {once} of {RECONNECTS} reconnects took one SYN, want at least half"
 
 
 def check_inventory(listed, skipped):
@@ -237,6 +241,15 @@ def check_inventory(listed, skipped):
     assert not unclaimed, f"unclaimed userspace test skips: {sorted(unclaimed)}"
     stale = {name: reason for name, reason in EXCLUDED.items() if name not in skipped}
     assert not stale, f"excluded userspace tests no longer skip: {stale}"
+
+
+def refusal(*run):
+    """why accept_result refuses the run, or None where it takes it"""
+    try:
+        accept_result(*run)
+    except AssertionError as error:
+        return str(error)
+    return None
 
 
 def self_test_acceptance():
@@ -303,22 +316,52 @@ def self_test_acceptance():
             assert not accepted, f"refused a reconnect with {changed}"
             continue
         assert accepted, f"accepted a reconnect with {changed}"
-    for once, twice, accepted in ((20, 0, True), (19, 1, True), (10, 10, True), (9, 11, False), (0, 20, False), (19, 0, False)):
+    every = tuple(range(RECONNECTS))
+    # the numbers of a family's records in their order, how many of them from the first on took one SYN where the rest took
+    # two, and why the run is refused
+    for numbers, once, reason in (
+        (every, 20, None), (every, 19, None), (every, 10, None),
+        (every, 9, "9 of 20 reconnects took one SYN, want at least half"),
+        (every, 0, "0 of 20 reconnects took one SYN, want at least half"),
+        (every[:19], 19, "reconnects [19] are missing or unexpected"),
+        (every[1:] + (20,), 20, "reconnects [0, 20] are missing or unexpected"),
+        (every[:19] + (18,), 20, "reconnect 18 is recorded twice"),
+        (every + (7,), 21, "reconnect 7 is recorded twice"),
+    ):
         for name, family in ((name, family) for name in RECONNECTING for family in ("ipv4", "ipv6")):
             output = f"=== RUN   {name}\n"
             for tried in ("ipv4", "ipv6"):
                 output += f"=== RUN   {name}/{tried}\n"
-                for syns, count in ((1, once), (2, twice)) if tried == family else ((1, RECONNECTS),):
-                    line = reconnects[0].format(**usual | {"syns": syns})
-                    output += f"    timewait_linux_test.go:209: reconnect 0 port 43000: {line}\n" * count
+                for at, number in enumerate(numbers if tried == family else every):
+                    line = reconnects[0].format(**usual | {"syns": 2 if tried == family and at >= once else 1})
+                    output += f"    timewait_linux_test.go:211: reconnect {number} port {43000 + number}: {line}\n"
             output += "".join(f"--- PASS: {test} (0.01s)\n" for test in (name, f"{name}/ipv4", f"{name}/ipv6")) + "PASS\n"
-            try:
-                accept_result("main", (name,), [], 0, output)
-            except AssertionError as error:
-                assert not accepted and str(error).startswith(f"{name}/{family}: {once} of "), \
-                    f"refused {name}/{family} with {once} reconnects on one SYN and {twice} on two: {error}"
-                continue
-            assert accepted, f"accepted {name}/{family} with {once} reconnects on one SYN and {twice} on two"
+            got, want = refusal("main", (name,), [], 0, output), reason and f"{name}/{family}: {reason}"
+            assert got == want, \
+                f"{name}/{family} with reconnects {numbers}, {once} on one SYN: refused by {got!r}, want {want!r}"
+    parent = EXTENSION.split("/", 1)[0]
+    lacks = [f"    errors_linux_test.go:292: set {path}: open {path}: no such file or directory\n" for path in EXTENSION_SYSCTLS]
+    # the sysctls the guest lacks, what the extension subtest logs, its result or None where it did not run, and why the run
+    # is refused
+    for missing, logged, kind, reason in (
+        ((), "", "PASS", None),
+        ((), "", None, f"{EXTENSION} is absent, want PASS"),
+        ((), "", "SKIP", "unexpected SKIP at line 4"),
+        (EXTENSION_SYSCTLS, lacks[0], "SKIP", None),
+        (EXTENSION_SYSCTLS[1:], lacks[1], "SKIP", None),
+        (EXTENSION_SYSCTLS, "", "SKIP", "unexpected SKIP at line 4"),
+        (EXTENSION_SYSCTLS, lacks[1], "SKIP", "unexpected extension diagnostic"),
+        (EXTENSION_SYSCTLS, "", None, f"{EXTENSION} is absent, want SKIP"),
+        (EXTENSION_SYSCTLS, "", "PASS", f"{EXTENSION} is PASS, want SKIP"),
+    ):
+        output = f"=== RUN   {parent}\n"
+        if kind:
+            output += f"=== RUN   {EXTENSION}\n{logged}"
+        output += f"--- PASS: {parent} (0.01s)\n"
+        if kind:
+            output += f"    --- {kind}: {EXTENSION} (0.00s)\n"
+        got = refusal("main", (parent,), missing, 0, output + "PASS\n")
+        assert got == reason, f"extension {kind} with {missing} missing and {logged!r}: refused by {got!r}, want {reason!r}"
     failed = later.replace("PASS", "FAIL")
     rejected = (
         (sooner + later + "PASS\n", 1),
