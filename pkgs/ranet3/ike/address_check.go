@@ -221,12 +221,12 @@ func (s *Session) startCheck() (*pendingRequest, error) {
 // every other request goes to the stored address, and beside it to the candidate, where a peer that moved is
 func (s *Session) sendOut(pending *pendingRequest, send func(func([]byte) error) error) (stored bool, err error) {
 	if check := pending.checking(); check != nil && check.moves {
-		if err := send(pending.beginSend(s, s.to(check.endpoint))); err != nil {
+		if err := send(pending.beginSend(s.hub.Network, s.to(check.endpoint))); err != nil {
 			slog.Debug("ike cannot send a check to the peer's new address", "peer", check.endpoint, "err", err)
 		}
 		return false, nil
 	}
-	err = send(pending.beginSend(s, s.mux.SendIKE))
+	err = send(pending.beginSend(s.hub.Network, s.mux.SendIKE))
 	if s.candidate != nil {
 		s.sendToCandidate(pending)
 	}
@@ -235,7 +235,7 @@ func (s *Session) sendOut(pending *pendingRequest, send func(func([]byte) error)
 
 // sendToCandidate sends pending to the candidate as it is cut now
 func (s *Session) sendToCandidate(pending *pendingRequest) {
-	if err := sendEach(pending.beginSend(s, s.to(s.candidate.endpoint)), pending.datagrams); err != nil {
+	if err := sendEach(pending.beginSend(s.hub.Network, s.to(s.candidate.endpoint)), pending.datagrams); err != nil {
 		slog.Debug("ike cannot send a request to the peer's new address", "peer", s.candidate.endpoint, "err", err)
 	}
 }

@@ -1286,7 +1286,7 @@ can configure are in
 | Fragments of 1 message in reassembly                              | 16 KiB of charged datagrams, descriptor capacity and map storage                                                                                          | The IKE SA ends, and a dial fails                                                                                             |
 | Alias data, largest AUTH and `SUPPORTED_AUTH_METHODS`             | 11356 octets with an `ip4` endpoint, 13624 without, which a request reassembles within at the floor beside the 27 octets of its Vendor ID                 | The start or reload is refused                                                                                                |
 | Wait for the rest of a message's fragments                        | 62 seconds from the first fragment of its cut                                                                                                             | The fragments held are dropped                                                                                                |
-| Questions of the address a peer sees                              | 1 a session every 30 seconds, and none while a request of the session's is outstanding or its liveness checks are held back                               | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
+| Questions of the address a peer sees                              | 1 a session every 30 seconds and 1 more after a network change, none while a request of the session's is outstanding or its liveness checks are held back | The session is not asked. `debug nat` shows the last accepted observation, if any                                             |
 | Data of a `COOKIE2` copied into an answer                         | 8 to 64 octets (RFC 4555 section 4.2.5)                                                                                                                   | The `COOKIE2` is ignored, and the answer goes without a copy                                                                  |
 | New addresses of a peer                                           | 1 a session, with 1 check outstanding                                                                                                                     | The address of the peer's newest fresh request on the current IKE SA takes the place                                          |
 | Sends of a check to a peer's new address alone                    | 2, waiting 2 and 4 seconds after each                                                                                                                     | From the third on its sends go to the stored address too, and its answer moves nothing                                        |
@@ -1317,7 +1317,18 @@ and a reload count against those budgets.
 
 The 30 seconds between a session's questions run from the first send of its last
 question that left the host, so a question whose first attempt the host refused
-counts from its retry.
+counts from its retry. They end early once this node notices that the host's
+default route or one of its addresses changed, since the answer to that question
+says nothing of the network after the change. A change noticed while a question
+is being sent counts as one after it, so its answer is dropped and the session
+may ask again at once. One move of the host can count as several changes. The
+session may then ask once more, however many changes came since its last
+question, and the next 30 seconds run from the first send of that question that
+left the host. No change starts a question by itself. Someone on the host's link
+who can change its default route or addresses, with false router advertisements
+for example, can so end the 30 seconds early and let a session that is asked
+send 1 more question for each change this node counts, but they cannot start a
+question.
 
 [The check of a new address](protocol-deviations.md#the-check-of-a-new-address)
 has the sends of a liveness check, 5 or 6 by the table's rows. The first 2 go to
