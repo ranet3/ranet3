@@ -43,9 +43,6 @@ func TestGuardDoesNotAdoptAnotherOwnersTable(t *testing.T) {
 	if err := old.Apply(rules); err != nil {
 		t.Fatal(err)
 	}
-	if !old.owner {
-		t.Skip("the kernel has no owner flag, so the guard's table has no owner")
-	}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +69,104 @@ func TestGuardDoesNotAdoptAnotherOwnersTable(t *testing.T) {
 	}
 }
 
+// Beside a table without an owner under the guard's name an exit is not ready,
+// names the flags, and leaves that table as it is
+func TestGuardDoesNotReplaceUnownedTable(t *testing.T) {
+	// an exit's own chains stay past its close, and a fault of theirs goes ahead of the guard's
+	before, closed := guardedExit(t)
+	passReady(t, before, "the exit before")
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tr, n := besideExit(t)
+	other := nftables.Chain{Table: guardTable, Name: "other", Hook: nftables.NoHook}
+	if err := n.conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, guardTable), other.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatal(err)
+	}
+	passUnready(t, tr, "beside a table without an owner", "the source guard table carries flags 0x0, want 0x2", "unexpected flags")
+	tables, err := nftables.Tables(n.conn, guardTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chains, err := nftables.TableChains(n.conn, unix.NFPROTO_INET, guardTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags, held := tables[unix.NFPROTO_INET]; !held || flags != 0 || !slices.Equal(chains, []string{other.Name}) || n.guard.started {
+		t.Errorf("after the pass the table reads %v with the chains %v and the guard started %t, want the table as it was and no guard", tables, chains, n.guard.started)
+	}
+}
+
+// Where the kernel refuses the owner flag the exit is not ready and its error
+// names the flag, also where the refusal is lost with the write's other answers
+func TestExitNamesARefusedOwnerFlag(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the netlink network needs root in an empty namespace")
+	}
+	for name, answer := range map[string]func(*natTables) error{
+		"answered": func(*natTables) error { return &nftables.Refused{Request: 0, Err: unix.EOPNOTSUPP} },
+		"lost": func(n *natTables) error {
+			// the kernel takes no owner flag for a table made without it
+			if err := n.conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, guardTable)}); err != nil {
+				return err
+			}
+			return &nftables.CommitUnknown{Err: unix.ENOBUFS}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, n := guardedExit(t)
+			n.guard.batch = func([]nftables.Request) error { return answer(n) }
+			passUnready(t, tr, "the owner flag refused", "", "set the owner flag of the source guard table: "+unix.EOPNOTSUPP.Error())
+			if n.guard.started {
+				t.Error("the exit holds a guard whose owner flag the kernel refused")
+			}
+		})
+	}
+}
+
+// Where the kernel did not take the guard's write and its answers are lost, the
+// exit is not ready and the guard's table stands without a chain. The next pass
+// or a stop writes the guard. The table goes at the close, also where neither
+// came before it.
+func TestGuardWriteThatWasNotTakenLeavesATableWithoutAChain(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the netlink network needs root in an empty namespace")
+	}
+	for name, next := range map[string]func(*testing.T, *Translator, *natTables){
+		"a pass": func(t *testing.T, tr *Translator, n *natTables) {
+			passReady(t, tr, "the next pass")
+			if !n.guard.started {
+				t.Error("the exit is ready without a guard of its own")
+			}
+		},
+		"a stop": func(t *testing.T, tr *Translator, n *natTables) {
+			if _, err := tr.stop(); err != nil || !n.guard.started {
+				t.Errorf("the stop ended with %v and the guard started %t, want the guard written", err, n.guard.started)
+			}
+		},
+		"a close": func(*testing.T, *Translator, *natTables) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, n := guardedExit(t)
+			send := n.guard.batch
+			n.guard.batch = func([]nftables.Request) error { return &nftables.CommitUnknown{Err: unix.ENOBUFS} }
+			passUnready(t, tr, "the write not taken", "", "write source guard")
+			chains, err := nftables.TableChains(n.conn, unix.NFPROTO_INET, guardTable)
+			if held := ownTables(t); err != nil || len(chains) != 0 || !slices.Equal(held, []string{guardTable}) {
+				t.Errorf("after the pass the host holds %v with the guard's chains %v (%v), want the guard's table alone and no chain", held, chains, err)
+			}
+			n.guard.batch = send
+			next(t, tr, n)
+			if err := n.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if held := ownTables(t); slices.Contains(held, guardTable) {
+				t.Errorf("after the close the host holds %v, want the guard's table gone", held)
+			}
+		})
+	}
+}
+
 // generation is the nf_tables generation of the namespace n is in, which each
 // committed transaction moves
 func generation(t *testing.T, n *natTables) uint32 {
@@ -85,15 +180,13 @@ func generation(t *testing.T, n *natTables) uint32 {
 
 // A second exit under the first one's configuration is not ready while the
 // first runs, though the host holds every rule it asks for, and writes nothing.
-// The first stays ready through its passes, which write nothing either. Once
-// the first has closed, the second's next pass is ready on a guard of its own,
-// and the pass after it writes nothing.
+// Its error is no refusal of its rules, since it sent none. The first stays
+// ready through its passes, which write nothing either. Once the first has
+// closed, the second's next pass is ready on a guard of its own, and the pass
+// after it writes nothing.
 func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 	first, n := guardedExit(t)
 	passReady(t, first, "the first exit")
-	if !n.guard.owner {
-		t.Skip("the kernel has no owner flag, so the guard's table has no owner")
-	}
 	second, beside := besideExit(t)
 	before := generation(t, n)
 	for range 3 {
@@ -102,6 +195,9 @@ func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 			t.Fatal("the second exit holds the first one's guard as its own")
 		}
 		passReady(t, first, "the first exit beside the second")
+	}
+	if err := beside.Apply(beside.written(second.desired()), false); err == nil || beside.refused(err) {
+		t.Errorf("the second exit's write beside the first one's guard ended with %v, want an error that is no refusal of its rules", err)
 	}
 	if after := generation(t, n); after != before {
 		t.Errorf("the passes beside each other moved the generation from %d to %d, want nothing written", before, after)
@@ -122,17 +218,12 @@ func TestSecondExitIsNotReadyWhileTheFirstRuns(t *testing.T) {
 
 // Where the first exit makes its guard while the second one's write is under
 // way, and the answers to that write are lost, the guard reads back as the
-// second wrote it and is the first one's still. The second is then not ready and
-// names the owner, and is ready once the first has closed.
+// second wrote it and is the first one's still. The second then holds no guard,
+// with an error that is no refusal of its rules. Its next pass is not ready and
+// names the owner, and it is ready once the first has closed.
 func TestSecondExitWhoseAnswersAreLostDoesNotTakeTheFirstOnesGuard(t *testing.T) {
 	first, n := guardedExit(t)
 	second, beside := besideExit(t)
-	if err := beside.guard.learnOwner(); err != nil {
-		t.Fatal(err)
-	}
-	if !beside.guard.owner {
-		t.Skip("the kernel has no owner flag, so the guard's table has no owner")
-	}
 	send := beside.guard.batch
 	beside.guard.batch = func(requests []nftables.Request) error {
 		passReady(t, first, "the first exit during the second one's write")
@@ -141,122 +232,14 @@ func TestSecondExitWhoseAnswersAreLostDoesNotTakeTheFirstOnesGuard(t *testing.T)
 		}
 		return &nftables.CommitUnknown{Err: unix.ENOBUFS}
 	}
-	passUnready(t, second, "the second exit with its answers lost", "", "source guard table belongs to another socket")
-	if beside.guard.started {
-		t.Error("the second exit holds the first one's guard as its own")
+	if err := beside.Apply(beside.written(second.desired()), false); err == nil || beside.refused(err) || beside.guard.started {
+		t.Errorf("the second exit's write with its answers lost ended with %v and holds the first one's guard %t, want an error that is no refusal of its rules and no guard", err, beside.guard.started)
 	}
 	beside.guard.batch = send
+	passUnready(t, second, "the second exit after its answers were lost", "", "source guard table belongs to another socket")
 	passReady(t, first, "the first exit after the second one's write")
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
 	passReady(t, second, "the second exit after the first closed")
-}
-
-// On a kernel without the owner flag an exit removes the guard's table it made
-// as it closes. A second exit's pass makes the table its own: the first leaves
-// that one as it closes, and the second removes it.
-func TestExitWithoutTheOwnerFlagRemovesTheGuardItMade(t *testing.T) {
-	alone, only := guardedExit(t)
-	refuseOwnerFlag(only)
-	passReady(t, alone, "an exit alone")
-	if err := only.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if held := ownTables(t); !slices.Equal(held, []string{nftables.Table}) {
-		t.Errorf("after an exit alone closed the host holds %v, want the guard's table gone", held)
-	}
-	first, n := besideExit(t)
-	refuseOwnerFlag(n)
-	passReady(t, first, "the first exit")
-	second, beside := besideExit(t)
-	refuseOwnerFlag(beside)
-	passReady(t, second, "the second exit beside the first")
-	if err := n.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if fault, err := beside.guard.Read(beside.written(second.desired())); err != nil || fault != "" {
-		t.Errorf("after the first exit closed the second one's guard reads back %q (%v), want as written", fault, err)
-	}
-	passReady(t, second, "the second exit after the first closed")
-	if err := beside.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if held := ownTables(t); !slices.Equal(held, []string{nftables.Table}) {
-		t.Errorf("after both closed the host holds %v, want the guard's table gone", held)
-	}
-}
-
-// On a kernel without the owner flag a second exit that closes while the first
-// runs removes the guard, which its pass had made its own. The first one's next
-// pass makes it again, and the first removes that one as it closes.
-func TestExitWithoutTheOwnerFlagMakesTheGuardAgainOnceTheSecondClosed(t *testing.T) {
-	first, n := guardedExit(t)
-	refuseOwnerFlag(n)
-	passReady(t, first, "the first exit")
-	second, beside := besideExit(t)
-	refuseOwnerFlag(beside)
-	passReady(t, second, "the second exit beside the first")
-	if err := beside.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if held := ownTables(t); !slices.Equal(held, []string{nftables.Table}) {
-		t.Errorf("after the second exit closed the host holds %v, want the guard's table gone", held)
-	}
-	passReady(t, first, "the first exit after the second closed")
-	if err := n.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if held := ownTables(t); !slices.Equal(held, []string{nftables.Table}) {
-		t.Errorf("after both closed the host holds %v, want the guard's table gone", held)
-	}
-}
-
-// On a kernel without the owner flag an exit that saw no guard of its own made
-// leaves the one the host holds as it closes: where the host refused its write,
-// and where the write's answers were lost
-func TestExitWithoutTheOwnerFlagLeavesAGuardItDidNotMake(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the netlink network needs root in an empty namespace")
-	}
-	for _, c := range []struct {
-		name   string
-		answer error
-		// sent is whether the write reaches the host
-		sent bool
-	}{
-		{"its write refused", &nftables.Refused{Request: 0, Err: unix.EPERM}, false},
-		{"its write's answers lost", &nftables.CommitUnknown{Err: unix.ENOBUFS}, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			first, n := guardedExit(t)
-			refuseOwnerFlag(n)
-			passReady(t, first, "the first exit")
-			second, beside := besideExit(t)
-			send := beside.guard.batch
-			beside.guard.batch = func(requests []nftables.Request) error {
-				if c.sent {
-					unanswered := slices.Clone(requests)
-					for i := range unanswered {
-						unanswered[i].Echo = nil
-					}
-					if err := send(unanswered); err != nil {
-						return err
-					}
-				}
-				return c.answer
-			}
-			refuseOwnerFlag(beside)
-			err := second.reconcile()
-			if s := second.Status(); (err == nil) != c.sent || s.Ready4 != c.sent || s.Ready6 != c.sent {
-				t.Errorf("the second exit's pass ended with %v and ready %v %v, want ready %v", err, s.Ready4, s.Ready6, c.sent)
-			}
-			if err := beside.Close(); err != nil {
-				t.Error(err)
-			}
-			if fault, err := n.guard.Read(n.written(first.desired())); err != nil || fault != "" {
-				t.Errorf("after the second exit closed the guard reads back %q (%v), want as written", fault, err)
-			}
-		})
-	}
 }

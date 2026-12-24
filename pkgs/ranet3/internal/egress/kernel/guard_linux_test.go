@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -53,10 +52,9 @@ func TestGuardBatchAndStoppedLines(t *testing.T) {
 	for _, form := range []struct {
 		name  string
 		rules []Rule
-		owner bool
 		held  []string
-	}{{"owner true", rules, true, nil}, {"owner false", rules, false, nil}, {"an overlay in both families", answering, true, nil}, {"none over the chains of one", rules, true, every}} {
-		batch, err := guardBatch(families, form.rules, form.owner, form.held)
+	}{{"no overlay", rules, nil}, {"an overlay in both families", answering, nil}, {"none over the chains of one", rules, every}} {
+		batch, err := guardBatch(families, form.rules, form.held)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +104,7 @@ func TestGuardBatchAndStoppedLines(t *testing.T) {
 }
 
 // A write makes the answers chains its rules write and no other, and deletes
-// each other one the table holds, once where the table's list names it twice
+// each other one the table holds
 func TestGuardDeletesNoChainItMakes(t *testing.T) {
 	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	count := func(batch []nftables.Request, want nftables.Request) (n int) {
@@ -127,18 +125,16 @@ func TestGuardDeletesNoChainItMakes(t *testing.T) {
 			for _, family := range stands {
 				held = append(held, guardAnswers(family).Name)
 			}
-			for _, held := range [][]string{held, slices.Repeat(held, 2)} {
-				batch, err := guardBatch(families, rules, true, held)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, family := range families {
-					chain := guardAnswers(family)
-					writes := slices.ContainsFunc(rules, func(r Rule) bool { return r.Family == family && r.Overlay != "" })
-					made, deleted := count(batch, chain.Create(unix.NFPROTO_INET)), count(batch, chain.Delete(unix.NFPROTO_INET))
-					if made != once[writes] || deleted != once[slices.Contains(stands, family) && !writes] {
-						t.Errorf("under the overlay %v and over %v the write makes %s %d times and deletes it %d times", overlay, held, chain.Name, made, deleted)
-					}
+			batch, err := guardBatch(families, rules, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, family := range families {
+				chain := guardAnswers(family)
+				writes := slices.ContainsFunc(rules, func(r Rule) bool { return r.Family == family && r.Overlay != "" })
+				made, deleted := count(batch, chain.Create(unix.NFPROTO_INET)), count(batch, chain.Delete(unix.NFPROTO_INET))
+				if made != once[writes] || deleted != once[slices.Contains(stands, family) && !writes] {
+					t.Errorf("under the overlay %v and over %v the write makes %s %d times and deletes it %d times", overlay, held, chain.Name, made, deleted)
 				}
 			}
 		}
@@ -206,10 +202,9 @@ func TestGuardWritesOnceMoreOverAListThatRepeatsChains(t *testing.T) {
 	}
 }
 
-// chainsLab is a guardLab's exit under an overlay in both families. Its guard's
-// table is its socket's own where owned holds, and else one any program can
-// write, as on a kernel without the owner flag. written counts the transactions
-// the guard sends and withdrawn the withdrawals of the exit.
+// chainsLab is a guardLab's exit under an overlay in both families. written
+// counts the transactions the guard sends and withdrawn the withdrawals of the
+// exit.
 type chainsLab struct {
 	tr                 *Translator
 	guard              *sourceGuard
@@ -217,7 +212,7 @@ type chainsLab struct {
 	written, withdrawn int
 }
 
-func newChainsLab(t *testing.T, owned bool) *chainsLab {
+func newChainsLab(t *testing.T) *chainsLab {
 	t.Helper()
 	lab := &chainsLab{overlay: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("3fff::/20")}}
 	lab.tr, _ = guardLab(t, "ranet0", func(rt *Runtime) {
@@ -225,15 +220,6 @@ func newChainsLab(t *testing.T, owned bool) *chainsLab {
 		rt.Withdraw = func() { lab.withdrawn++ }
 	})
 	lab.guard = lab.tr.be.(*natTables).guard
-	if !owned {
-		lab.guard.owner, lab.guard.started = false, false
-		if err := lab.guard.conn.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, guardTable)}); err != nil {
-			t.Fatal(err)
-		}
-		if err := lab.tr.reconcile(); err != nil {
-			t.Fatal(err)
-		}
-	}
 	batch := lab.guard.batch
 	lab.guard.batch = func(requests []nftables.Request) error {
 		lab.written++
@@ -304,119 +290,19 @@ func (l *chainsLab) stands(t *testing.T, turn string) {
 	}
 }
 
-// A list of the chains that another program's transaction crosses can lack one.
-// The guard of an owned table asks for none, so it takes out in one write the
-// chains its rules no longer hold. That of an unowned one leaves the chain a list
-// lacks, reads it back as unexpected, and takes it out at the next turn.
-func TestGuardTakesItsChainsOutPastAListThatLacksOne(t *testing.T) {
+// The guard takes out in one write the chains its rules no longer hold
+func TestGuardTakesItsChainsOutInOneWrite(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the netlink network needs root in an empty namespace")
 	}
-	for _, owned := range []bool{true, false} {
-		for turn, again := range map[string]string{narrowPass: samePass, stopPass: stopPass} {
-			t.Run(fmt.Sprintf("%s, owned %t", turn, owned), func(t *testing.T) {
-				lab := newChainsLab(t, owned)
-				chains, lists := lab.guard.chains, 0
-				lab.guard.chains = func(conn *nftables.Conn) ([]string, error) {
-					lists++
-					held, err := chains(conn)
-					if lists > 1 {
-						return held, err
-					}
-					return slices.DeleteFunc(held, func(name string) bool { return name == guardAnswers(egress.FamilyIPv4).Name }), err
-				}
-				err := lab.turn(turn)
-				wantLists, wantWritten := 0, 1
-				if !owned {
-					status := lab.tr.Status()
-					if (err != nil) != (turn == stopPass) || status.Ready4 || status.Ready6 || lists != 1 || lab.written != 1 {
-						t.Fatalf("over a list without the chain it answered %v and left the exit ready %t and %t past %d lists and %d writes", err, status.Ready4, status.Ready6, lists, lab.written)
-					}
-					wantLists, wantWritten = 2, 2
-					err = lab.turn(again)
-				}
-				if err != nil || lists != wantLists || lab.written != wantWritten || lab.withdrawn != 0 {
-					t.Errorf("it answered %v past %d lists and %d writes, want %d and %d, and withdrew the exit %d times", err, lists, lab.written, wantLists, wantWritten, lab.withdrawn)
-				}
-				lab.stands(t, again)
-			})
-		}
-	}
-}
-
-// Where another program takes a chain of an unowned table behind the guard's
-// list, the kernel refuses the delete and the write with it. The guard lists and
-// writes once more in the same turn, and no third time.
-func TestGuardWritesAgainWhereAChainWentBehindItsList(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the netlink network needs root in an empty namespace")
-	}
-	answers := guardAnswers(egress.FamilyIPv4)
-	for name, gone := range map[string][]nftables.Request{
-		"the chain": {guardChains[1].Flush(unix.NFPROTO_INET), answers.Delete(unix.NFPROTO_INET)},
-		"the table": {nftables.DeleteTable(unix.NFPROTO_INET, guardTable)},
-	} {
-		for _, turn := range []string{narrowPass, stopPass} {
-			for _, still := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s at %s, still listed %t", name, turn, still), func(t *testing.T) {
-					lab := newChainsLab(t, false)
-					other, err := nftables.Dial()
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer other.Close()
-					chains, lists := lab.guard.chains, 0
-					lab.guard.chains = func(conn *nftables.Conn) ([]string, error) {
-						held, err := chains(conn)
-						if lists++; lists == 1 {
-							err = errors.Join(err, other.Batch(gone))
-						} else if still {
-							held = append(held, answers.Name)
-						}
-						return held, err
-					}
-					err = lab.turn(turn)
-					if lists != 2 || lab.written != 2 || lab.withdrawn != 0 {
-						t.Errorf("it took %d lists and %d writes and withdrew the exit %d times, want 2, 2 and none", lists, lab.written, lab.withdrawn)
-					}
-					if still {
-						if !errors.Is(err, unix.ENOENT) {
-							t.Errorf("over two lists with the chain that went it answered %v, want %v", err, unix.ENOENT)
-						}
-						return
-					}
-					if err != nil {
-						t.Error(err)
-					}
-					lab.stands(t, turn)
-				})
+	for _, turn := range []string{narrowPass, stopPass} {
+		t.Run(turn, func(t *testing.T) {
+			lab := newChainsLab(t)
+			if err := lab.turn(turn); err != nil || lab.written != 1 || lab.withdrawn != 0 {
+				t.Errorf("it answered %v past %d writes and withdrew the exit %d times, want one write and no withdrawal", err, lab.written, lab.withdrawn)
 			}
-		}
-	}
-}
-
-// Where the list after that refusal fails, a stop still names the refusal beside it
-func TestGuardNamesTheRefusalWhereItsSecondListFails(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the netlink network needs root in an empty namespace")
-	}
-	lab := newChainsLab(t, false)
-	other, err := nftables.Dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	chains, lists := lab.guard.chains, 0
-	lab.guard.chains = func(conn *nftables.Conn) ([]string, error) {
-		if lists++; lists > 1 {
-			return nil, unix.ENOBUFS
-		}
-		held, err := chains(conn)
-		return held, errors.Join(err, other.Batch([]nftables.Request{guardChains[1].Flush(unix.NFPROTO_INET), guardAnswers(egress.FamilyIPv4).Delete(unix.NFPROTO_INET)}))
-	}
-	err = lab.turn(stopPass)
-	if why := lab.tr.Status().Unready; lists != 2 || lab.written != 1 || !errors.Is(err, unix.ENOENT) || !errors.Is(err, unix.ENOBUFS) || !strings.Contains(why, "the host refused the stopped rules") {
-		t.Errorf("past %d lists and %d writes the stop answered %v and the exit is not ready for %q, want both errors past 2 lists and one write, and the refusal named", lists, lab.written, err, why)
+			lab.stands(t, turn)
+		})
 	}
 }
 
@@ -424,11 +310,11 @@ func TestGuardNamesTheRefusalWhereItsSecondListFails(t *testing.T) {
 // translator's own chains as written, leaves them and their counters, so it reports
 // no refused packet an earlier pass reported. A later pass that writes those chains
 // anew counts from zero again, though it cannot read them back.
-func TestOwnedGuardStartsOverBesideTheRefusalsAPassReported(t *testing.T) {
+func TestGuardStartsOverBesideTheRefusalsAPassReported(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the netlink network needs root in an empty namespace")
 	}
-	lab, bus, run := newChainsLab(t, true), events.New(), nftRun(t)
+	lab, bus, run := newChainsLab(t), events.New(), nftRun(t)
 	lab.tr.rt.Events = bus
 	limit := regexp.MustCompile(`(?m)^\s*(.*ct count over.* counter )packets 0 bytes 0( .*) # handle (\d+)$`)
 	// refuse puts three packets in the counter of the limit's line, which holds none
@@ -477,18 +363,18 @@ func TestOwnedGuardStartsOverBesideTheRefusalsAPassReported(t *testing.T) {
 	reported("the pass after the one that writes the chains anew", "ipv4 3", "ipv4 3")
 }
 
-// Past a write whose outcome is unknown an owned table holds that write's chains
-// or those before it. The guard then starts over the table at its next write,
-// which neither names a chain that went nor leaves one. A pass that writes the
-// translator's own table alone first takes the guard's as that write left it.
-func TestOwnedGuardStartsOverPastAWriteOfUnknownOutcome(t *testing.T) {
+// Past a write whose outcome is unknown the guard's table holds that write's
+// chains or those before it. The guard then starts over the table at its next
+// write, which neither names a chain that went nor leaves one. A pass that writes
+// the translator's own table alone first takes the guard's as that write left it.
+func TestGuardStartsOverPastAWriteOfUnknownOutcome(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the netlink network needs root in an empty namespace")
 	}
 	for _, committed := range []bool{false, true} {
 		for _, turns := range [][]string{{stopPass}, {samePass, stopPass}, {narrowPass, stopPass}, {barePass, stopPass}} {
 			t.Run(fmt.Sprintf("committed %t, then %q", committed, turns), func(t *testing.T) {
-				lab := newChainsLab(t, true)
+				lab := newChainsLab(t)
 				lab.lose(t, committed)
 				for _, turn := range turns {
 					if err := lab.turn(turn); err != nil {
@@ -520,9 +406,6 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 			t.Cleanup(func() { _ = be.Close() })
 			n := be.(*natTables)
 			rules := newTranslator(egress.Egress{}, rt, be).desired()
-			if err := n.guard.learnOwner(); err != nil {
-				t.Fatal(err)
-			}
 			actual := n.guard.batch
 			calls := 0
 			n.guard.batch = func(requests []nftables.Request) error {
@@ -546,8 +429,8 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 				if err == nil || n.guard.started {
 					t.Fatalf("uncommitted guard write admitted the translator: %v", err)
 				}
-				if held := ownTables(t); len(held) != 0 {
-					t.Errorf("after an uncommitted guard write the host holds %v, want nothing", held)
+				if held := ownTables(t); !slices.Equal(held, []string{guardTable}) {
+					t.Errorf("after an uncommitted guard write the host holds %v, want the guard's table alone", held)
 				}
 				if err := be.Apply(rules, false); err != nil {
 					t.Fatalf("guard did not recover on retry: %v", err)
@@ -589,9 +472,6 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 			t.Cleanup(func() { _ = be.Close() })
 			n := be.(*natTables)
 			rules := newTranslator(egress.Egress{}, rt, be).desired()
-			if err := n.guard.learnOwner(); err != nil {
-				t.Fatal(err)
-			}
 			actual := n.guard.batch
 			writes := 0
 			n.guard.batch = func(requests []nftables.Request) error {
@@ -623,16 +503,11 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 			if err := be.Apply(rules, false); err != nil {
 				t.Fatalf("guard retry did not admit translation: %v", err)
 			}
-			wantReads, wantWrites := 2, 1
-			switch {
-			case !n.guard.owner:
-				// nothing tells this table from another writer's, so the
-				// retry writes it again unread
-				wantReads, wantWrites = 1, 2
-			case changed:
+			wantWrites := 1
+			if changed {
 				wantWrites++
 			}
-			if !n.guard.started || reads != wantReads || writes != wantWrites {
+			if !n.guard.started || reads != 2 || writes != wantWrites {
 				t.Fatalf("guard started %t, read %d times, wrote %d times", n.guard.started, reads, writes)
 			}
 			if fault, err := n.guard.Read(rules); err != nil || fault != "" {
@@ -646,131 +521,6 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 				t.Fatal("translator rules were not installed")
 			}
 		})
-	}
-}
-
-func TestGuardDoesNotReplaceUnownedTable(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the netlink network needs root in an empty namespace")
-	}
-	netnstest.EnterEmpty(t)
-	conn, err := nftables.Dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	requests, err := guardBatch([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, everyTranslation(), false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Batch(requests); err != nil {
-		t.Fatal(err)
-	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
-	be, err := newBackend(egress.Egress{}, rt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = be.Close() })
-	n := be.(*natTables)
-	if err := n.guard.learnOwner(); err != nil {
-		t.Fatal(err)
-	}
-	if !n.guard.owner {
-		t.Skip("the kernel has no owner flag, so an earlier guard's table is without it too")
-	}
-	rules := newTranslator(egress.Egress{}, rt, be).desired()
-	if err := be.Apply(rules, false); err == nil || n.guard.started {
-		t.Fatalf("unowned guard table admitted translation: %v", err)
-	}
-	tables, err := nftables.Tables(conn, guardTable)
-	if err != nil || tables[unix.NFPROTO_INET] != 0 {
-		t.Fatalf("unowned guard table changed: %v (%v)", tables, err)
-	}
-}
-
-// An unowned table from a crashed exit is replaced, and a clean close
-// removes its replacement without touching the translator's main table, whether
-// or not either holds the answers chains.
-func TestUnownedGuardReplacesStaleTableAndCloses(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("the netlink network needs root in an empty namespace")
-	}
-	for _, c := range []struct {
-		name          string
-		stale, answer bool
-	}{{"neither", false, false}, {"a new one with", false, true}, {"a stale one with", true, false}, {"both with", true, true}} {
-		t.Run(c.name+" answers", func(t *testing.T) { replacesStaleGuard(t, c.stale, c.answer) })
-	}
-}
-
-// replacesStaleGuard starts an exit over a crashed one's unowned guard and
-// closes it, each under an overlay where stale and answer hold
-func replacesStaleGuard(t *testing.T, stale, answer bool) {
-	netnstest.EnterEmpty(t)
-	under := func(overlay bool) Runtime {
-		rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard,
-			MeshAddresses: []netip.Addr{ownMesh[0].Addr(), ownMesh[1].Addr()}}
-		if overlay {
-			rt.Overlay = func() []netip.Prefix {
-				return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("3fff::/20")}
-			}
-		}
-		return rt
-	}
-	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
-	conn, err := nftables.Dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	left, err := guardBatch(families, newTranslator(egress.Egress{}, under(stale), &fakeBackend{}).desired(), false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Batch(left); err != nil {
-		t.Fatal(err)
-	}
-	if chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, guardTable); err != nil || len(chains) != map[bool]int{false: 2, true: 4}[stale] {
-		t.Fatalf("the crashed exit left the chains %v (%v)", chains, err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	rt := under(answer)
-	be, err := newBackend(egress.Egress{}, rt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := false
-	t.Cleanup(func() {
-		if !closed {
-			_ = be.Close()
-		}
-	})
-	n := be.(*natTables)
-	n.guard.owner, n.guard.learned = false, true
-	rules := newTranslator(egress.Egress{}, rt, be).desired()
-	if err := be.Apply(rules, false); err != nil {
-		t.Fatal(err)
-	}
-	if fault, err := n.guard.Read(rules); err != nil || fault != "" {
-		t.Fatalf("replaced source guard reads back with fault %q (%v)", fault, err)
-	}
-	if err := be.Close(); err != nil {
-		t.Fatal(err)
-	}
-	closed = true
-	reader, err := nftables.Dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	tables, err := nftables.Tables(reader, guardTable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, present := tables[unix.NFPROTO_INET]; present {
-		t.Fatal("unowned source guard survived clean close")
 	}
 }
 

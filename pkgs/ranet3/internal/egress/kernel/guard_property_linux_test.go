@@ -111,7 +111,7 @@ func TestGuardJudgesEachPacketAsItsModel(t *testing.T) {
 		if hegel.Draw(ht, hegel.Booleans()) {
 			rules, overlay = tr.stopped(), nil
 		}
-		batch, err := guardBatch([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, rules, true, nil)
+		batch, err := guardBatch([]uint8{egress.FamilyIPv4, egress.FamilyIPv6}, rules, nil)
 		if err != nil {
 			ht.Fatal(err)
 		}

@@ -1455,7 +1455,7 @@ func TestNftablesLearnsNothingOfTheLabelFromAProbeRefusedAtItsTable(t *testing.T
 		Body: nftables.PutAttrBE32(netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, nftables.Table), unix.NFTA_TABLE_FLAGS, owned)}
 	if err := owner.Batch([]nftables.Request{made}); err != nil {
 		_ = owner.Close()
-		t.Skipf("the kernel refused a table its maker owns, as one before 5.12 does: %v", err)
+		t.Fatal(err)
 	}
 	tr := newTranslator(cfg, rt, be)
 	if err := be.Apply(tr.desired(), false); err == nil {

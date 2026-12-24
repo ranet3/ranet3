@@ -574,12 +574,12 @@ var errUnlearned = errors.New("egress: learn whether the kernel takes a connecti
 
 // refused is whether err, an Apply's, is the host's refusal of the write's
 // transaction. nftables.Conn.Batch reports that refusal as an
-// nftables.Refused. A failure before the write was sent is none, those of the
-// probes of the label and of the owner flag among them. An answer read off the
-// socket in place of the acknowledgments, as an overflow gives, is none either.
+// nftables.Refused. A failure before the write was sent is none, that of the
+// label's probe among them. An answer read off the socket in place of the
+// acknowledgments, as an overflow gives, is none either.
 func (n *natTables) refused(err error) bool {
 	_, ok := errors.AsType[*nftables.Refused](err)
-	return ok && !errors.Is(err, errUnlearned) && !errors.Is(err, errOwnerUnlearned)
+	return ok && !errors.Is(err, errUnlearned)
 }
 
 // labelRefused is the cause of the label's refusal, as one built without

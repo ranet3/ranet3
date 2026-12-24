@@ -1085,14 +1085,10 @@ The guard remains installed when the translator stops, then without `answers4`
 and `answers6` and with the drop back in each line that sends to them, so a
 stopped exit answers in no tracked connection from such an address by another
 link. It must read back, on the guard's own socket, before the family is ready.
-Before the first write the node asks the kernel whether it takes the owner-table
-flag, in a transaction on `inet ranet3guardprobe` that the kernel refuses either
-way, so that table never exists. The node asks until it has read an answer once.
-Until then nothing is written and the exit is not ready, and a table another
-program holds under that name keeps the kernel from answering. Another socket's
-`flush ruleset` leaves this table in place, and the kernel deletes it as the
-node closes its socket. A network namespace has room for 1 exit: a second one
-stays not ready while the first runs.
+That socket owns the table, so another socket's `flush ruleset` leaves this
+table in place, and the kernel deletes it as the node closes its socket. A
+network namespace has room for 1 exit: a second one stays not ready while the
+first runs.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
 [the antispoof filter](antispoof.md#where-it-runs) and
