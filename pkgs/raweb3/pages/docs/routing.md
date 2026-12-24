@@ -1715,7 +1715,13 @@ before it reaches the ordinary rules and the switch. The stop then
   finds the [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes
   them once it has built the node, before it builds the antispoof filter, even
   if a later part refuses the start. It and a start without `cap.table` delete
-  [the switch's rules](#the-switchs-rules-after-a-killed-run) too.
+  [the switch's rules](#the-switchs-rules-after-a-killed-run) too. A node with
+  no `cap.table` whose start could not delete the chains tries again while it
+  runs, after 1 s and then after twice the last wait, 30 s at most. Until a try
+  succeeds [`ranet3 exit list`](control-socket.md#changing-the-exit) says that a
+  kill switch may still refuse the traffic, with the last error. Where a try
+  could not read the table, whether a switch is there is not known, and the
+  error says so.
 - A start that a refusal, as beside another program's rule at a sourced
   priority, or `SIGINT` or `SIGTERM` ends before its build completes runs no
   pass, so it writes no chain. It leaves those an earlier instance left, with
@@ -2058,7 +2064,8 @@ starts without a pass.
 - Where a 5450 cannot be deleted, the 5445 of its family stay too, since without
   them it would also refuse this node's own prefixes and the carve-outs. That
   happens beside another program's rule that Linux would delete in its place.
-  [The log](#watching-it) names each rule that stays.
+  [The log](#watching-it) names each rule that stays. No later try deletes it,
+  since those of a node without `cap.table` end once the chains are gone.
 - Without `cap.table` the file names no protocol, so such a start looks for the
   rules under the default 155 alone. Those a run wrote under another protocol
   stay.
@@ -3353,8 +3360,10 @@ The switch's lifetime:
   Mac's unbound traffic is refused until RANet3 starts again. A start followed
   by `ranet3 down` deletes them, and so does a start that has built the node and
   finds the [`down` flag](control-socket.md#taking-a-node-off-the-mesh) or has
-  no `cap.table`, the holds at its configuration's prefixes. A hold at a prefix
-  the next configuration no longer holds stays, as
+  no `cap.table`, the holds at its configuration's prefixes. A node with no
+  `cap.table` whose start could not tries again as
+  [on Linux](#the-kill-switch-on-linux). A hold at a prefix the next
+  configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
 - With RANet3 stopped, the operator deletes each with `route -n delete`, such as
   `route -n delete -net 128.0.0.0/1` and `route -n delete -inet6 -net 8000::/1`.
@@ -3565,6 +3574,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel's kill switch does not read back as written`                                                                                                          | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
 | `kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted`    | warn  | a start, a reload or a [change of exit](#how-a-change-goes-in) asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`    |
+| `kernel no longer holds a kill switch an earlier instance may have left`                                                                                      | info  | with no `cap.table`, a later try deleted the switch, on macOS and the holds, or found none, with `where`. A try that fails warns as above that it could not delete the switch only where its `err` is new                                                                                                       |
 | `kernel is leaving the kill switch there alone, since`, followed by the cause                                                                                 | warn  | a daemon that may not take over or delete [the switch that stands](#the-kill-switchs-owner-on-linux) leaves it whole, with `where` and `fix`, once until it asks for the switch itself and takes it                                                                                                             |
 | `kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone`                                           | warn  | a stop, `ranet3 down` or `ranet3 disable reconciler` left rules at 5445 or 5450 of its `cap.table.proto`, with `rules` and `fix`, the commands for the chains that stand and then for those rules, once, its retries included, until the reconciler runs again or the daemon stops                              |
 | `kernel could not list the rules of a kill switch that its stop may leave`                                                                                    | warn  | the same stop could not list the rules, with `err` and `fix`, how to find and delete them, once in the same way                                                                                                                                                                                                 |
@@ -3592,8 +3602,9 @@ that names a lookup, `kernel.forward` each line about a skipped link, with its
 `entry`, `link`, `reason` and `skipped`, `kernel.exit` each line about a family
 the tun holds no overlay address of, with its `family` and `addressed`,
 `kernel.fallback` each change of the switch's state, with `state` and `was`,
-each `holding`, `passing`, `not holding` or `off`, and `kernel.path` each line
-about the path, with `state`, `segment`, `verdict` and `installed`, as
+each `holding`, `passing`, `not holding` or `off`, or with no `cap.table`
+`deletion failed`, with `err`, and `off`, and `kernel.path` each line about the
+path, with `state`, `segment`, `verdict` and `installed`, as
 [debugging](development/debug.md#events) says.
 
 [Metrics](metrics.md#series) lists the series of Babel and of the reconciler,
