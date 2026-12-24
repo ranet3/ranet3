@@ -2536,6 +2536,81 @@ func (f unreadFilter) Apply(ctx context.Context, cfg egress.Border) error {
 	return errors.Join(f.BorderFilter.Apply(ctx, cfg), errors.New("the host read nothing back"))
 }
 
+// saysUnread is whether logged holds the failure of a request unreadFilter answered. It looks for the two parts of it by
+// themselves, since the filter's own error stands between them where its pass outlasts the request.
+func saysUnread(logged string) bool {
+	return strings.Contains(logged, "config: antispoof readback failed, node stopped: ") && strings.Contains(logged, "the host read nothing back")
+}
+
+// Behind a reload's table a filter request its host did not read back stops the node while it still serves the file before. The
+// stop then treats the kill switch as the reconciler's table asks, which is the reload's. From uplink to none it keeps the
+// chains the pass of that table wrote and warns of them. From none to uplink that pass has deleted them already, so this half
+// holds that the reconciler ends on the reload's table and that no chain comes back. That the stop itself deletes chains such
+// a table does not ask for is held in internal/kernel, by TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor. The next
+// start reads the reload's file and runs the switch as that asks, and its SIGTERM leaves nothing.
+func TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks(t *testing.T) {
+	const none, uplink = "none", "uplink"
+	chains := map[string]int{none: 3, uplink: 0}
+	states := map[string]kernel.FallbackState{none: kernel.FallbackHolding, uplink: ""}
+	for _, test := range []struct{ serves, reloads string }{{none, uplink}, {uplink, none}} {
+		t.Run(test.serves+" to "+test.reloads, func(t *testing.T) {
+			ownNamespace(t, func(t *testing.T) {
+				logged := warnLog(t)
+				f := writeDaemon(t, strings.Replace(leafCaps, none, test.serves, 1))
+				file, err := os.ReadFile(f.opts.configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				was := before(t)
+				var parts daemonParts
+				code := admitted(t, f, parts.stages(), &parts.bus, states[test.serves])
+				if got := switchChains(t); len(got) != chains[test.serves] {
+					t.Fatalf("the daemon that serves fallback = %q runs the kill switch's chains %q, want %d", test.serves, got, chains[test.serves])
+				}
+				passed := make(chan struct{})
+				answer := sync.OnceFunc(func() { close(passed) })
+				defer answer()
+				parts.node.Load().SetBorder(unreadFilter{BorderFilter: parts.border.Load(), held: func() { <-passed }})
+				// exempt has the reload ask the filter, which a change of the fallback alone does not
+				reload := strings.Replace(string(file), "fallback: "+test.serves, "fallback: "+test.reloads, 1) + exempt
+				if err := os.WriteFile(f.opts.configPath, []byte(reload), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				signalSelf(t, syscall.SIGHUP)
+				waitTill(t, "the pass of the reload's table", func() bool { return len(switchChains(t)) == chains[test.reloads] })
+				written := switchChains(t)
+				answer()
+				if got := exited(t, code); got != 1 {
+					t.Errorf("the daemon whose filter request went unread exited %d, want 1", got)
+				}
+				if !saysUnread(logged.String()) {
+					t.Errorf("the stop logged no unread request:\n%s", logged.String())
+				}
+				if mode := parts.routes.Load().Table().Mode(); mode == nil || mode.Refuses() != (test.reloads == none) {
+					t.Errorf("the reconciler ended on the table with cap.exit %+v, want the reload's fallback = %q", mode, test.reloads)
+				}
+				if got := switchChains(t); !slices.Equal(got, written) {
+					t.Errorf("the stop left the kill switch's chains %q, want %q as the pass of the reload's table did", got, written)
+				}
+				if warned := strings.Contains(logged.String(), `level=WARN msg="kernel is leaving its kill switch after the mesh failed"`); warned != (test.reloads == none) {
+					t.Errorf("a warning of a kill switch left is %t, want %t:\n%s", warned, !warned, logged.String())
+				}
+
+				var again atomic.Pointer[events.Bus]
+				code = admitted(t, f, watched(&again), &again, states[test.reloads])
+				if got := switchChains(t); !slices.Equal(got, written) {
+					t.Errorf("the next start runs the kill switch's chains %q, want %q taken over", got, written)
+				}
+				signalSelf(t, syscall.SIGTERM)
+				if got := exited(t, code); got != 0 {
+					t.Errorf("the next start exited %d after SIGTERM", got)
+				}
+				leftNothing(t, f, was)
+			})
+		})
+	}
+}
+
 // heldLog runs held behind the first write that holds line
 type heldLog struct {
 	*lockedLog
@@ -2625,7 +2700,7 @@ func TestDaemonAskedToStopBesideAnUnreadFilterRequest(t *testing.T) {
 				}
 				signalSelf(t, syscall.SIGHUP)
 				if test.held == running {
-					waitTill(t, "the failure", func() bool { return strings.Contains(logged.String(), "node stopped: the host read nothing back") })
+					waitTill(t, "the failure", func() bool { return saysUnread(logged.String()) })
 				} else {
 					waitClosed(t, test.held, reached)
 				}
