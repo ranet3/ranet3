@@ -413,13 +413,15 @@ func TestRefusedReloadNamesTheTableItCostANodeWithoutAnExit(t *testing.T) {
 			written := capturedLog(t)
 			p.follow(t)
 			p.reload(t, publishEqual)
+			// The loop can read the last report as soon as the reload has ended, so that one is from before a start already.
+			p.outdate()
 			stays := loseTable(t, p, tc.change, tc.late, refused)
 			p.decided(t, p.settle(stays, func(r *kernel.ExitReport) { r.Outdated = true }))
 			row := func(lost bool) bool {
 				late := p.c.lateReload.Load()
 				return late != nil && late.State == control.ReloadRefused && late.Path == p.path && strings.Contains(late.Error, refused.Error()) && strings.HasSuffix(late.Error, again) == lost
 			}
-			if !tc.late && !row(false) {
+			if !row(false) {
 				t.Errorf("behind a report from before a start the status keeps %+v, want the refusal alone", p.c.lateReload.Load())
 			}
 			p.settle(stays, aheadOff)
