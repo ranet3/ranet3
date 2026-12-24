@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-24
 order: 45
 ---
 
@@ -1344,12 +1344,14 @@ before it reaches the switch.
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
   start or a reload whose file asks for no switch deletes those an earlier
-  instance left. A start that comes up
-  [down](control-socket.md#taking-a-node-off-the-mesh) deletes them before it
-  builds the antispoof filter.
-- Any other start that a refusal or `SIGINT` or `SIGTERM` ends before its build
-  completes runs no pass, so it writes no chain and leaves those an earlier
-  instance left, with the rules and routes of its protocol.
+  instance left. A start that finds the
+  [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes them once
+  it has built the node, before it builds the antispoof filter, even if a later
+  part refuses the start.
+- A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
+  completes runs no pass, so it writes no chain. It leaves those an earlier
+  instance left, with the rules and routes of its protocol, unless it found the
+  `down` flag and got as far as deleting them.
 - The stop a failed tun or
   [an unread antispoof request](reloading.md#prepublication-failures) causes
   withdraws the rules, routes and addresses, 5445 and mode 3's steered defaults
@@ -2619,10 +2621,10 @@ The switch's lifetime:
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
   among them, and the utun goes with the process and its routes with it, so the
   Mac's unbound traffic is refused until RANet3 starts again. A start followed
-  by `ranet3 down` deletes them, and so does a start that comes up
-  [down](control-socket.md#taking-a-node-off-the-mesh) or has no `cap.table`,
-  the holds at its configuration's prefixes. A hold at a prefix the next
-  configuration no longer holds stays, as
+  by `ranet3 down` deletes them, and so does a start that has built the node and
+  finds the [`down` flag](control-socket.md#taking-a-node-off-the-mesh) or has
+  no `cap.table`, the holds at its configuration's prefixes. A hold at a prefix
+  the next configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
 - With RANet3 stopped, the operator deletes each with `route -n delete`, such as
   `route -n delete -net 128.0.0.0/1` and `route -n delete -inet6 -net 8000::/1`.
