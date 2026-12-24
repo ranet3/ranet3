@@ -79,12 +79,11 @@ in
         # telling the peers, which time them out. A session whose Delete waits
         # behind a lost request takes a stop or a down, and no other close, up
         # to 2 + 5 seconds, and a stop that had to wait for a verb 2 alone. A
-        # dial it cancels takes up to 2 more. A reload under way, or a confirmed
-        # one that resumes, adds 5 for each request it still makes to the
-        # antispoof filter. The stop also waits for the reconciler's pass under
-        # way and its last withdrawal, which nothing bounds, and then for the
-        # filter's, where each run of pfctl can take 10. These can outlast the
-        # 30 seconds.
+        # dial it cancels takes up to 2 more. A reload under way adds 5 for each
+        # request it still makes to the antispoof filter. The stop also waits
+        # for the reconciler's pass under way and its last withdrawal, which
+        # nothing bounds, and then for the filter's, where each run of pfctl can
+        # take 10. These can outlast the 30 seconds.
         ExitTimeOut = 30;
       };
     };
