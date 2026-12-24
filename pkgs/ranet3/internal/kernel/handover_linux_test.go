@@ -2089,6 +2089,200 @@ func TestTableLeftBeforeTheLoopTakesItIsNotJudged(t *testing.T) {
 	downAfter(t, halt, ordinary, handoverOverlay, movedOverlay)
 }
 
+// waiting is a running reconciler whose loop is held in a pass while two tables wait: the keyless one of an applied reload,
+// which moves the overlay and is owed no answer, and a first key behind it, which is owed one
+type waiting struct {
+	r        *Reconciler
+	ordinary *fakeKernel
+	keyed    Table
+	answer   <-chan error
+	hold     *heldPass
+	// halt stops the reconciler and fails the test where the key was answered twice
+	halt func()
+}
+
+// applied is the address the applied reload's table assigns, and earlier the one of the table in force as both wait
+const (
+	earlier = "2001:db8:c1::1/128"
+	applied = "2001:db8:c2::1/128"
+)
+
+// keyOverlay is the overlay of the first key of waiting
+var keyOverlay = []schema.Prefix{schema.MustPrefix("fd5e:db8:30::/48")}
+
+func appliedAheadOfAKey(t *testing.T) *waiting {
+	t.Helper()
+	r, ordinary, _, stop := sourcedTransactionHarness(t)
+	w := &waiting{r: r, ordinary: ordinary, keyed: r.Table()}
+	w.halt = sync.OnceFunc(func() {
+		stop()
+		if n := len(w.answer); n != 0 {
+			t.Errorf("the key has %d answers left after the stop, want none", n)
+		}
+	})
+	t.Cleanup(w.halt)
+	if err := handed(t, r, "the removal that sets the test up", keylessOf(w.keyed, earlier), handoverOverlay, nil); err != nil || !assigns(r, earlier) {
+		t.Fatalf("the removal was answered %v and left %+v in force", err, r.Table())
+	}
+	w.hold = holdPass(t, r, func() bool { return true })
+	networkWake(t, r)
+	w.hold.reached(t)
+	if answer, err := r.SetTable(keylessOf(w.keyed, applied), movedOverlay, nil); answer != nil || err != nil {
+		t.Fatalf("the applied reload's table got a channel %t and error %v, want neither", answer != nil, err)
+	}
+	answer, err := r.SetTable(w.keyed, keyOverlay, nil)
+	if answer == nil || err != nil {
+		t.Fatalf("the first key got a channel %t and error %v, want a channel and no error", answer != nil, err)
+	}
+	w.answer = answer
+	return w
+}
+
+// inForce fails t unless the applied reload's table is in force and on the tun, and a stop leaves the down set of its overlay
+func (w *waiting) inForce(t *testing.T) {
+	t.Helper()
+	if !assigns(w.r, applied) || w.r.Table().Sourced != nil {
+		t.Errorf("the table in force is %+v, want the applied reload's", w.r.Table())
+	}
+	passOnce(t, w.r)
+	if held, err := w.r.plat.Addrs(); err != nil || w.r.Enabled() != slices.Contains(held, netip.MustParsePrefix(applied)) {
+		t.Errorf("the tun of a reconciler enabled %t holds %v with %v", w.r.Enabled(), held, err)
+	}
+	downAfter(t, w.halt, w.ordinary, movedOverlay, append(slices.Clone(handoverOverlay), keyOverlay...))
+}
+
+// A table an applied reload brought comes into force though a newer one, owed an answer, replaced it in the queue and ends
+// refused, failed or left. It does so ahead of that answer, behind which the node serves it.
+func TestAppliedTableOutlivesANewerOneThatEndsRefused(t *testing.T) {
+	refusal := errors.New("the key was refused for the test")
+	occupied := func(_ *testing.T, w *waiting) { w.r.plat.(*sourcedTransactionPlatform).failOccupancy.Store(&refusal) }
+	fails := func(_ *testing.T, w *waiting) {
+		fail := func() error {
+			if w.r.activeReload != nil && w.r.reloadPrevious != nil {
+				return refusal
+			}
+			return nil
+		}
+		w.r.plat.(*sourcedTransactionPlatform).failStand.Store(&fail)
+	}
+	left := func(t *testing.T, w *waiting) {
+		if !w.r.LeaveTable(w.answer) {
+			t.Error("the key could not be left")
+		}
+	}
+	disabled := func(then func(*testing.T, *waiting)) func(*testing.T, *waiting) {
+		return func(t *testing.T, w *waiting) {
+			if err := w.r.setEnabled(false); err != nil {
+				t.Errorf("the disable answered %v", err)
+			}
+			then(t, w)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		// ahead runs while both tables wait, and during in the pass that judges the key
+		ahead, during func(*testing.T, *waiting)
+		want          error
+	}{
+		{name: "refused before its pass", ahead: occupied, want: refusal},
+		{name: "refused before its pass, the reconciler disabled", ahead: disabled(occupied), want: refusal},
+		{name: "failed in its pass", ahead: fails, want: refusal},
+		{name: "failed in its pass, the reconciler disabled", ahead: disabled(fails), want: refusal},
+		{name: "left while it waits", ahead: left, want: ErrTableLeft},
+		{name: "left during its pass", during: left, want: ErrTableLeft},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := appliedAheadOfAKey(t)
+			if test.ahead != nil {
+				test.ahead(t, w)
+			}
+			if test.during != nil {
+				judged := judging(t, w.r)
+				close(w.hold.release)
+				judged.reached(t)
+				test.during(t, w)
+				close(judged.release)
+			} else {
+				close(w.hold.release)
+			}
+			if err := answered(t, "the key", w.answer); !errors.Is(err, test.want) || errors.Is(err, ErrUnrestored) {
+				t.Errorf("the key was answered %v, want %v and no failed restoration", err, test.want)
+			}
+			w.inForce(t)
+		})
+	}
+}
+
+// A newer table that is confirmed replaces the applied one, and so does one that is owed no answer, which the applied one is
+// not taken ahead of
+func TestAppliedTableGivesWayToANewerOneInForce(t *testing.T) {
+	t.Run("a key confirmed", func(t *testing.T) {
+		w := appliedAheadOfAKey(t)
+		close(w.hold.release)
+		if err := answered(t, "the key", w.answer); err != nil || !reflect.DeepEqual(w.r.Table(), w.keyed) {
+			t.Errorf("the key was answered %v and left %+v in force, want it confirmed", err, w.r.Table())
+		}
+		passOnce(t, w.r)
+		downAfter(t, w.halt, w.ordinary, keyOverlay, append(slices.Clone(handoverOverlay), movedOverlay...))
+	})
+	t.Run("a table owed no answer", func(t *testing.T) {
+		const latest = "2001:db8:c3::1/128"
+		w := appliedAheadOfAKey(t)
+		if answer, err := w.r.SetTable(keylessOf(w.keyed, latest), handoverOverlay, nil); answer != nil || err != nil {
+			t.Fatalf("the latest table got a channel %t and error %v, want neither", answer != nil, err)
+		}
+		if err := answered(t, "the key", w.answer); err == nil || !strings.Contains(err.Error(), "superseded") {
+			t.Errorf("the key was answered %v, want superseded", err)
+		}
+		taken := false
+		listing := func() { taken = taken || slices.Contains(w.r.addresses, netip.MustParsePrefix(applied)) }
+		w.r.plat.(*sourcedTransactionPlatform).listing.Store(&listing)
+		close(w.hold.release)
+		waitFor(t, func() bool { return assigns(w.r, latest) })
+		passOnce(t, w.r)
+		downAfter(t, w.halt, w.ordinary, handoverOverlay, append(slices.Clone(movedOverlay), keyOverlay...))
+		if taken {
+			t.Error("a pass ran under the applied reload's table, which the latest one had replaced")
+		}
+	})
+}
+
+// A third table behind the applied one and a key is owed an answer too. The key is answered as superseded, and the applied
+// table comes into force where the third is refused.
+func TestAppliedTableOutlivesTwoNewerOnes(t *testing.T) {
+	w := appliedAheadOfAKey(t)
+	third := w.keyed
+	third.Reconcile *= 2
+	answer, err := w.r.SetTable(third, handoverOverlay, nil)
+	if answer == nil || err != nil {
+		t.Fatalf("the third table got a channel %t and error %v, want a channel and no error", answer != nil, err)
+	}
+	if err := answered(t, "the key", w.answer); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Errorf("the key was answered %v, want superseded", err)
+	}
+	refusal := errors.New("the third table was refused for the test")
+	w.r.plat.(*sourcedTransactionPlatform).failOccupancy.Store(&refusal)
+	close(w.hold.release)
+	if err := answered(t, "the third table", answer); !errors.Is(err, refusal) {
+		t.Errorf("the third table was answered %v, want %v", err, refusal)
+	}
+	w.inForce(t)
+}
+
+// A stop with both tables waiting answers the key once and leaves the down set of the applied reload's overlay, though its
+// table never had a pass
+func TestStopTakesTheAppliedTableAheadOfAKey(t *testing.T) {
+	w := appliedAheadOfAKey(t)
+	// without its wake the loop reads only its stop once the held pass has ended
+	received(t, "the wake of both tables", w.r.reload)
+	w.r.plat.(*sourcedTransactionPlatform).cancel()
+	close(w.hold.release)
+	if err := answered(t, "the key at the stop", w.answer); !errors.Is(err, ErrStopping) {
+		t.Errorf("the key at the stop was answered %v, want ErrStopping", err)
+	}
+	downAfter(t, w.halt, w.ordinary, movedOverlay, append(slices.Clone(handoverOverlay), keyOverlay...))
+}
+
 // A capability its node leaves during its pass is put back as one whose pass failed, whatever that pass answers, so the stop
 // leaves the down set of the overlay the node still serves. One the loop confirmed before its node left stands: the node is
 // told so, and the stop leaves the down set of the overlay that capability brought.
