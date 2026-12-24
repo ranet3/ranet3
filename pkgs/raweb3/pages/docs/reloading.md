@@ -228,10 +228,9 @@ new `overlay` even where a later step failed, until the reconciler takes the old
 table back. A pass already putting it back can still succeed, which gives the
 old `overlay`. If it fails, or the reconciler stops before judging the old
 table, the new `overlay` stands. Where the node left the reload's own table, the
-previous `overlay` stands. It can predate even the last applied reload if that
-reload waited for no pass and its table was superseded before the reconciler
-took it. Nothing pending survives a restart. The next start reads the file as it
-is then.
+`overlay` of the last applied reload stands, even if the reconciler had yet to
+take that reload's table. Nothing pending survives a restart. The next start
+reads the file as it is then.
 
 When a reload that outlasted either wait ends, the daemon logs
 `reload of <path> that outlasted its wait for the reconciler is applied` at
