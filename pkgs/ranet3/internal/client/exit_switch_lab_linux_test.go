@@ -190,7 +190,7 @@ func (m *switchMove) wait(t *testing.T, lab *pathLab, traffic *exitTraffic, writ
 	})
 	time.Sleep(50 * time.Millisecond)
 	refuses("ahead of the report on the switch")
-	m.released = traffic.drained()
+	m.released = traffic.drained(t)
 	lab.reports.release()
 }
 
@@ -214,7 +214,7 @@ func (m *switchMove) arrives(t *testing.T, traffic *exitTraffic) {
 	t.Helper()
 	m.published = time.Since(traffic.start)
 	traffic.arrive(t, m.to, m.published)
-	m.over = traffic.drained()
+	m.over = traffic.drained(t)
 }
 
 // statesOfSwitch are exitStates and b with fallback = "uplink"
@@ -260,7 +260,7 @@ func TestTUNExitMovesWithoutTheSwitch(t *testing.T) {
 				m.turned = now()
 				lab.passed(t, to)
 				if !from.asksSwitch() {
-					m.sealed = traffic.drained()
+					m.sealed = traffic.drained(t)
 				}
 				if m.waits {
 					m.wait(t, lab, traffic, written, true)
@@ -304,7 +304,7 @@ func TestTUNExitStartsWithoutTheSwitch(t *testing.T) {
 				start()
 				m.turned = now()
 				lab.passed(t, state)
-				m.sealed = traffic.drained()
+				m.sealed = traffic.drained(t)
 				lab.awaitDefault(t)
 				m.wait(t, lab, traffic, written, alone)
 				waitFor(t, convergeBudget, "the start to be verified", lab.published)
@@ -374,10 +374,10 @@ func TestTUNSwitchDeletedBehindASettledExit(t *testing.T) {
 				}
 				return held.Held
 			})
-			g.back = traffic.drained()
+			g.back = traffic.drained(t)
 			waitFor(t, convergeBudget, "the switch to be verified", lab.published)
 			traffic.arrive(t, states[name], now())
-			g.over = traffic.drained()
+			g.over = traffic.drained(t)
 			gaps[name] = append(gaps[name], g)
 		}
 	}
