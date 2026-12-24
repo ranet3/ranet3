@@ -152,15 +152,16 @@ func (s *Session) questionHeld(outstanding, held bool) SeenNotAsked {
 	return ""
 }
 
-// askedWithin reports whether the last question first went out within seenAskInterval
+// askedWithin reports whether the last question first went out within seenAskInterval, with no change of the host's network since
+// a change leaves its answer worthless for the path now, so waiting would only keep this end without one
 func (s *Session) askedWithin() bool {
 	s.seenMu.Lock()
 	defer s.seenMu.Unlock()
-	return !s.seenAsked.IsZero() && time.Since(s.seenAsked) < seenAskInterval
+	return !s.seenAsked.IsZero() && s.askedGen == s.hub.Network() && time.Since(s.seenAsked) < seenAskInterval
 }
 
 // Run reports the claim before the first send, which can block.
-// The interval starts at firstOut, possibly on a retry, and expires at equality.
+// The interval starts at firstOut, possibly on a retry, and expires at equality or with a change of the host's network.
 func (s *Session) startQuestion(told func(SeenAsk)) (*pendingRequest, error) {
 	question := []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_SEEN_ADDRESS})}}
 	answered := make(chan struct{})
@@ -172,14 +173,14 @@ func (s *Session) startQuestion(told func(SeenAsk)) (*pendingRequest, error) {
 	return pending, nil
 }
 
-// markAsked charges the interval from at, the first send of a question that went out
-func (s *Session) markAsked(at time.Time) {
+// markAsked charges the interval from at, the first send of a question that went out, on the network the hub counted as hubGen then
+func (s *Session) markAsked(at time.Time, hubGen uint64) {
 	s.seenMu.Lock()
 	defer s.seenMu.Unlock()
-	s.seenAsked = at
+	s.seenAsked, s.askedGen = at, hubGen
 }
 
-// The hub's network count must still match that of the first successful send.
+// The hub's network count must still match the one read before the first successful send.
 // A network change can share the send's timestamp, so timestamps alone cannot establish freshness.
 func (s *Session) noteSeen(question *pendingRequest, inner []RawPayload, endpoint transport.Endpoint, arrived time.Time) {
 	if question.firstOut.IsZero() {
@@ -221,7 +222,7 @@ func (s *Session) noteSeen(question *pendingRequest, inner []RawPayload, endpoin
 	}
 	s.seenMu.Unlock()
 	if stale {
-		slog.Debug("ike dropped an answer to a question sent before the host's network changed", "peer", s.mux.Endpoint(), "address", seen)
+		slog.Debug("ike dropped an answer to a question whose send began before the host's network changed", "peer", s.mux.Endpoint(), "address", seen)
 		return
 	}
 	s.emit("ike.seen", slog.String("address", seen.String()), slog.String("local", localText), slog.String("nat", nat.String()))
