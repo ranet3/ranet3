@@ -900,6 +900,7 @@ func TestWrongCookieOnAReplacedIKESAEndsThatOneAlone(t *testing.T) {
 
 // after a change of the network the peer may see another address of this end's, so what was named before counts for nothing
 // the end that answered checks the next fresh request's address, and the end that dialed follows nobody until it finds again that no NAT is in front of it
+// so that request opens a doubt there, and the end that dialed asks at the address it keeps
 func TestNetworkChangeEndsACheck(t *testing.T) {
 	for _, dialed := range []bool{true, false} {
 		again := func(r *roaming, at time.Duration) {
@@ -907,7 +908,9 @@ func TestNetworkChangeEndsACheck(t *testing.T) {
 			r.sent()
 			r.request("away")
 			if dialed {
-				r.sent()
+				r.sent(fmt.Sprintf("%v home INFORMATIONAL 3", at))
+				r.recorded("doubted home away")
+				r.stored("home")
 				return
 			}
 			r.checks(fmt.Sprintf("%v away INFORMATIONAL 3", at), "away")
