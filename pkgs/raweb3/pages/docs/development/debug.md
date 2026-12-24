@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-23
+updated: 2026-12-24
 order: 30
 ---
 
@@ -1193,9 +1193,9 @@ For a pending reload the node sets the status first, then emits the deferred
 this event carries `state`. For this request only a later successful completion
 can supply `applied`.
 
-If shutdown leaves the proposed table unjudged, the outcome records the stop in
-`err` without a `stage` or a `trust.refused` event for the stop. Both `err` and
-the refusal in status carry the same
+If shutdown leaves the proposed table of a pending reload unjudged, the outcome
+records the stop in `err` without a `stage` or a `trust.refused` event for the
+stop. Both `err` and the refusal in status carry the same
 [stop reason and any accompanying errors](../reloading.md#a-pending-reload).
 
 On success, `applied` lists the blocks the reload changed in place, separated by
