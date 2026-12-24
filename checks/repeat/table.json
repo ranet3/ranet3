@@ -1,0 +1,42 @@
+{
+  "package": "cmd/ranet3",
+  "tests": ["TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks"],
+  "root": true,
+  "told": "slow wait: |event: \\S+ dial\\.failed | within 10s\\b|was not delivered",
+  "arms": {
+    "plain": {
+      "commit": "HEAD^",
+      "tree": "01abe245770100c270f5b7371e3a41ca814ade75",
+      "race": false,
+      "lines": {
+        "^--- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "the run in a network namespace of its own passed:$": 2,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 2
+      }
+    },
+    "race": {
+      "commit": "HEAD^",
+      "tree": "01abe245770100c270f5b7371e3a41ca814ade75",
+      "race": true,
+      "lines": {
+        "^--- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^    --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/none_to_uplink \\(": 1,
+        "^            --- PASS: TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks/uplink_to_none \\(": 1,
+        "the run in a network namespace of its own passed:$": 2,
+        "the body runs in net:\\[[0-9]+\\], a new network namespace": 2
+      }
+    }
+  },
+  "jobs": [
+    { "name": "plain-4", "arm": "plain", "processes": 200, "at_once": 4 },
+    { "name": "plain-8", "arm": "plain", "processes": 200, "at_once": 8 },
+    { "name": "race-4", "arm": "race", "processes": 200, "at_once": 4 },
+    { "name": "race-8", "arm": "race", "processes": 200, "at_once": 8 }
+  ]
+}
