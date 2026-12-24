@@ -150,7 +150,7 @@ func sendKinds(kinds []exitKind, e *exitTraffic, stop *atomic.Bool) error {
 	return nil
 }
 
-// drained is the time as it is called, and returns once what sendTagged had sent by then is through the tun
+// drained is the time as it is called, and returns once what the sender had sent by then is through the tun
 func (e *exitTraffic) drained() time.Duration {
 	at, from := time.Since(e.start), e.bursts.Load()
 	for deadline := time.Now().Add(time.Second); e.bursts.Load() < from+2 && time.Now().Before(deadline); {
@@ -281,7 +281,7 @@ func (lab *pathLab) throughEachMove(t *testing.T, states []exitState, reaches fu
 			lab.foreign(t, "replace")
 			lab.wake()
 		}
-		m.asked = now()
+		m.asked = traffic.drained()
 		ask(to, m.waits)
 		m.turned = now()
 		if held {
@@ -612,7 +612,7 @@ func chainMoves(t *testing.T, how string) {
 			verb(leaf.client.Down)
 			m.was = down
 		}
-		m.asked = now()
+		m.asked = traffic.drained()
 		steers := leaf.client.Mesh.Steering()
 		lab.reloadTo(t, m.between)
 		m.first = now()
@@ -628,7 +628,7 @@ func chainMoves(t *testing.T, how string) {
 			}
 			lab.reports.show()
 		}
-		m.second = now()
+		m.second = traffic.drained()
 		lab.reloadTo(t, m.want)
 		m.turned = now()
 		lab.passed(t, m.want)
@@ -638,8 +638,8 @@ func chainMoves(t *testing.T, how string) {
 		}
 		m.released = traffic.drained()
 		if how == "held" && !m.want.needs {
-			// the other route holds nothing that the second one asks for
-			m.released = m.turned
+			// the other route holds nothing that the second one asks for, so the tun can follow it before the request returns
+			m.released = m.second
 		}
 		if how == "held" {
 			lab.foreign(t, "del")
@@ -770,7 +770,8 @@ func TestTUNExitLeftWithItsTrafficOnTheWay(t *testing.T) {
 			lab.reloadTo(t, a)
 			waitFor(t, convergeBudget, "a to be published", lab.published)
 			traffic.arrive(t, a, now())
-			c := change{asked: now()}
+			// a datagram sent later than that is on its way as the change is asked for, however long the sender stalls behind it
+			c := change{asked: traffic.drained()}
 			lab.reloadTo(t, off)
 			for _, ask := range behind {
 				verb(ask)
@@ -844,7 +845,8 @@ func TestTUNExitLeftWithItsTrafficHeldUp(t *testing.T) {
 		m := change{since: now()}
 		traffic.arrive(t, a, now())
 		tc("change", "root", "plug", "block")
-		time.Sleep(50 * time.Millisecond)
+		// the held queue then holds one burst at least
+		traffic.drained()
 		lab.reloadTo(t, off)
 		if way.refused {
 			for _, ask := range []func(context.Context) (control.Result, error){c.Down, c.Up} {
@@ -865,7 +867,8 @@ func TestTUNExitLeftWithItsTrafficHeldUp(t *testing.T) {
 		if held := tc("show"); strings.Contains(held, " 0p ") {
 			t.Fatalf("the kernel holds nothing: %s", held)
 		}
-		m.released = now()
+		// what was sent by then waits in the held queue
+		m.released = traffic.drained()
 		tc(way.ends[0], way.ends[1:]...)
 		waitFor(t, convergeBudget, "the tun to follow the mesh", lab.published)
 		traffic.arrive(t, off, now())
