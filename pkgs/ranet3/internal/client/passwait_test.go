@@ -143,7 +143,7 @@ func pendingReloadOf(t *testing.T, prepare func(*Client, *reconcilerStandIn, *co
 	// the answer the reload outlasts its wait for is held back, so a reload that waits for it never returns
 	within(t, "the reload to answer pending once its wait has ended", func() { result, err = c.Reload(context.Background()) })
 	const reason = "the reload outlasted its wait for the reconciler"
-	detail := "The reload of " + path + " was pending when its wait ended. Check ranet3 status for the recorded outcome."
+	detail := "The reload of " + path + " was pending when its wait ended. Check ranet3 status --long for the recorded outcome."
 	if err != nil || len(result.Acted) != 0 || len(result.Missed) != 1 || result.Missed[0].Entry != path ||
 		result.Missed[0].Reason != reason || result.Detail != detail {
 		t.Fatalf("the reload answered %+v and %v, want %q missed for %q with detail %q", result, err, path, reason, detail)
@@ -219,13 +219,17 @@ func TestReloadThatOutlastsItsWaitEndsWithTheReconcilersAnswer(t *testing.T) {
 			t.Errorf("the confirmed reload stores cap.table reconcile %s and announces %d prefixes", stored, held.c.speaker.Stats().Originated)
 		}
 	})
-	// the reconciler puts its own table back before it refuses, or says in its refusal that it could not
-	for name, refusal := range map[string]error{
-		"the reconciler refuses with its table back":     errors.New("kernel: the pass could not stand the table"),
-		"the reconciler refuses with its table not back": errors.New("kernel: sourced reload failed and owned kernel state could not be restored: write the mirror: no buffer space available"),
+	// the reconciler puts its own table back before it refuses, or says in its refusal that it could not, whose record then
+	// stays until a table the reconciler judges
+	for name, test := range map[string]struct {
+		refusal error
+		kept    bool
+	}{
+		"the reconciler refuses with its table back":     {refusal: errors.New("kernel: the pass could not stand the table")},
+		"the reconciler refuses with its table not back": {refusal: fmt.Errorf("%w: write the mirror: no buffer space available", kernel.ErrUnrestored), kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			held := pendingReloadOf(t, nil)
+			held, refusal := pendingReloadOf(t, nil), test.refusal
 			answerReload(t, held.c, held.answer, refusal)
 			attrs, pending := nextReload(t, held.c, held.following)
 			if pending || attrs["err"] != refusal.Error() || attrs["stage"] != "retable" || attrs["applied"] != "" {
@@ -244,8 +248,8 @@ func TestReloadThatOutlastsItsWaitEndsWithTheReconcilersAnswer(t *testing.T) {
 			if got := held.reconciler.handed(); got != 2 || held.c.config().Cap.Table.Reconcile != schema.Duration(time.Minute) {
 				t.Errorf("the same reload once more handed the reconciler %d tables in all and stores reconcile %s", got, held.c.config().Cap.Table.Reconcile)
 			}
-			if status := held.c.Status().Reload; status != nil {
-				t.Errorf("the status still shows %+v after a reload that ended within its wait", status)
+			if status := held.c.Status().Reload; (status != nil) != test.kept {
+				t.Errorf("after a reload that ended within its wait and whose table was owed no answer the status shows %+v, want the refused one %t", status, test.kept)
 			}
 		})
 	}
@@ -394,7 +398,7 @@ func TestPendingReloadRefusedPastItsTableHandsTheTableBack(t *testing.T) {
 				default:
 				}
 				want := "control: the reload of " + held.path + " asked at " + stamp(before.Since) + " " + reason +
-					", so this node cannot reload again until ranet3 status shows how that reload ended"
+					", so this node cannot reload again until ranet3 status --long shows how that reload ended"
 				if refused == nil || refused.Error() != want {
 					t.Errorf("reload after receipt while %s returned %v, want %q", before.State, refused, want)
 				}
@@ -478,7 +482,7 @@ func (held *heldReload) checkBlockedVerbs(t *testing.T, reason string) {
 	refusedFor := func(what string, err error, verb string) {
 		t.Helper()
 		want := "control: the reload of " + held.path + " asked at " + stamp(before.Since) + " " + reason +
-			", so this node cannot " + verb + " until ranet3 status shows how that reload ended"
+			", so this node cannot " + verb + " until ranet3 status --long shows how that reload ended"
 		if err == nil || err.Error() != want {
 			t.Errorf("%s while %s returned %v, want %q", what, before.State, err, want)
 		}
@@ -982,6 +986,54 @@ func untilClosed(t testing.TB, following <-chan control.Delivery) (out []control
 		case <-end:
 			t.Fatal("timed out waiting for the stop to close the subscription")
 		}
+	}
+}
+
+// answeredWait is a wait that has ended, whose answer comes in as a select looks for that end
+type answeredWait struct {
+	context.Context
+	answer func()
+}
+
+func (w answeredWait) Done() <-chan struct{} {
+	w.answer()
+	return w.Context.Done()
+}
+
+// an answer that is there as the wait ends is taken, the one for the reload's cap.table and the one for the cap.table before
+// it. Each wait here brings both up at once, of which a lone select takes either.
+func TestAnswerThatIsThereAsTheWaitEndsIsTaken(t *testing.T) {
+	const waits = 64
+	over, end := context.WithCancel(context.Background())
+	end()
+	refusal := errors.New("the pass failed")
+	c, _, reconciler, _ := reloadOf(t, func(cfg *config.Config) { cfg.Cap.Table = &kernel.Table{} })
+	for name, take := range map[string]func(wait context.Context, answer chan error) (left bool, err error){
+		"the reload's cap.table": func(wait context.Context, answer chan error) (bool, error) { return awaitPass(wait, answer) },
+		"the cap.table before it": func(wait context.Context, answer chan error) (bool, error) {
+			reconciler.answers = append(reconciler.answers, answer)
+			c.reloadMu.Lock()
+			defer c.reloadMu.Unlock()
+			run := &reloadRun{oldView: c.serving.Load(), cfg: c.config(), wait: wait}
+			_, err := c.retableBack(run)
+			return run.back != nil, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			missed := 0
+			for range waits {
+				answer := make(chan error, 1)
+				left, err := take(answeredWait{Context: over, answer: func() { answer <- refusal }}, answer)
+				if left {
+					missed++
+				} else if err != refusal {
+					t.Fatalf("the wait answered %v, want %v", err, refusal)
+				}
+			}
+			if missed != 0 {
+				t.Errorf("%d of %d waits left an answer that was there as they ended", missed, waits)
+			}
+		})
 	}
 }
 

@@ -16,11 +16,11 @@ import (
 	"ranet3.com/pkgs/ranet3/transport"
 )
 
-func followPeer(t *testing.T, dialed bool, nat NAT, announced bool) *collisionPeer {
+func followPeer(t *testing.T, dialed bool, nat NAT) *collisionPeer {
 	t.Helper()
 	p, _ := chainPeer(t, time.Now())
 	p.session = newSession(p.session.mux, nil, p.old, RekeyTiming{}, p.session.suites, true, nil)
-	p.session.dialed, p.session.announced = dialed, announced
+	p.session.dialed, p.session.announced = dialed, true
 	p.session.nat = nat
 	runSession(t, p.session)
 	synctest.Wait()
@@ -81,7 +81,7 @@ func TestOnlyAnEndThatFollowsMovesToAPeersNewAddress(t *testing.T) {
 		{"end that answered, with no NAT known", false, NATUnknown, true},
 	} {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
-			p := followPeer(t, test.dialed, test.nat, true)
+			p := followPeer(t, test.dialed, test.nat)
 			stored := p.session.Mux().Endpoint().AddrPort()
 			moved := listenPeer(t)
 			movedRequest(p, moved, 0)
@@ -99,9 +99,36 @@ func TestOnlyAnEndThatFollowsMovesToAPeersNewAddress(t *testing.T) {
 	}
 }
 
+// the record of sends is about the endpoint, so an answer sent to the new address of a peer that moved ends an outage only at an end that follows there
+func TestAnswerToAMovedPeerCountsOnlyAtAnEndThatFollows(t *testing.T) {
+	for _, follows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stays", true: "follows"}[follows], bubble.Run(func(t *testing.T) {
+			p, _ := chainPeer(t, time.Now())
+			events := &recorder{}
+			s := newSession(p.session.mux, nil, p.old, RekeyTiming{}, p.session.suites, true, nil)
+			p.session = s
+			s.dialed, s.nat, s.events, s.sendFailures = true, NATBehind, events.record, 1
+			if follows {
+				s.nat = NATNone
+			}
+			runSession(t, s)
+			synctest.Wait()
+			movedRequest(p, listenPeer(t), 0)
+			synctest.Wait()
+			failures, recovered := 1, 0
+			if follows {
+				failures, recovered = 0, 1
+			}
+			if got := recordedKind(events, "ike.send.recovered"); s.sendFailures != failures || got != recovered {
+				t.Errorf("behind the answer at the new address %d failed sends are recorded and %d recoveries, want %d and %d", s.sendFailures, got, failures, recovered)
+			}
+		}))
+	}
+}
+
 func TestEndThatStaysAnswersAQuestionWithItsSource(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
-		p := followPeer(t, true, NATBehind, true)
+		p := followPeer(t, true, NATBehind)
 		stored := p.session.Mux().Endpoint().AddrPort()
 		moved := listenPeer(t)
 		kept := p.conn
@@ -123,9 +150,11 @@ func TestDialerFollowsAgainOnlyOnceAnAnswerSaysNoNAT(t *testing.T) {
 	for _, announced := range []bool{true, false} {
 		name := map[bool]string{true: "peer that answers", false: "peer that does not"}[announced]
 		t.Run(name, bubble.Run(func(t *testing.T) {
-			p := followPeer(t, true, NATNone, announced)
+			p := newHubFollowPeer(t, true, announced)
 			s := p.session
-			s.NetworkChanged()
+			runSession(t, s)
+			synctest.Wait()
+			s.hub.NetworkChanged()
 			moved := listenPeer(t)
 			movedRequest(p, moved, 0)
 			if !sendsTo(p, p.conn, moved) {
@@ -165,7 +194,8 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 		s.nat = NATNone
 		wantEvents := []string{"ike.endpoint.moved", "ike.answer", "ike.seen"}
 		var events []string
-		s.events = func(_, _ identity.Identity, kind string, _ ...slog.Attr) {
+		var firstOut time.Time
+		s.events = func(_, _ identity.Identity, kind string, attrs ...slog.Attr) {
 			if slices.Contains(wantEvents, kind) {
 				events = append(events, kind)
 			}
@@ -173,14 +203,17 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 			case "ike.endpoint.moved":
 				time.Sleep(moveDelay)
 			case "ike.answer":
+				for _, attr := range attrs {
+					if attr.Key == "first_out" {
+						firstOut, _ = time.Parse(time.RFC3339Nano, attr.Value.String())
+					}
+				}
 				time.Sleep(answerDelay)
 			}
 		}
 		runSession(t, s)
-		wantAnswer(t, s, Answer{})
 
 		old := s.Mux().Endpoint().AddrPort()
-		_, next := s.Seen()
 		sent := time.Now()
 		asked := s.AskSeen(t.Context())
 		if !asked.Started() {
@@ -200,7 +233,7 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 			t.Fatal("no answer arrived")
 		}
 
-		wantAnswer(t, s, Answer{FirstOut: sent, Arrived: arrived})
+		synctest.Wait()
 		want := SeenAddress{Address: local, Local: local, At: arrived}
 		if nat, got := s.SeenState(); nat != NATNone || got != want {
 			t.Errorf("SeenState() = %v, %+v, want %v, %+v", nat, got, NATNone, want)
@@ -211,13 +244,8 @@ func TestSeenAnswerArrivalPrecedesRecording(t *testing.T) {
 		if !slices.Equal(events, wantEvents) {
 			t.Errorf("events %q, want %q", events, wantEvents)
 		}
-		select {
-		case _, ok := <-next:
-			if ok {
-				t.Error("the seen channel received a value instead of closing")
-			}
-		default:
-			t.Error("the seen channel stayed open")
+		if !firstOut.Equal(sent) {
+			t.Errorf("the answer's event has the question first out at %s, want %s", firstOut, sent)
 		}
 	})(t)
 }
@@ -231,7 +259,7 @@ func TestDialerFollowsAnAnswerUsingThePriorNAT(t *testing.T) {
 		{NATBehind, NATNone, false},
 	} {
 		t.Run(test.before.String()+" to "+test.after.String(), bubble.Run(func(t *testing.T) {
-			p := followPeer(t, true, test.before, true)
+			p := followPeer(t, true, test.before)
 			s := p.session
 			old, moved := p.conn, listenPeer(t)
 			at, other := old, moved
@@ -296,7 +324,7 @@ func checkFollowDestination(p *collisionPeer, at, other *transport.MemoryConn) {
 	}
 }
 
-func TestMovedRequestBeforeSessionSweep(t *testing.T) {
+func TestMovedRequestRightAfterANetworkChange(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		dialed bool
@@ -319,7 +347,7 @@ func TestMovedRequestBeforeSessionSweep(t *testing.T) {
 			movedRequest(p, moved, 0)
 			synctest.Wait()
 			if got := s.NAT(); got != NATUnknown {
-				t.Errorf("NAT before the sweep = %v, want unknown", got)
+				t.Errorf("NAT after the change = %v, want unknown", got)
 			}
 			if got := len(moves.events()); got != tc.moves {
 				t.Errorf("got %d ike.endpoint.moved events, want %d", got, tc.moves)
@@ -351,7 +379,6 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 		local := addrOf(p.addr)
 		answer := func(what string, from *transport.MemoryConn, change bool) {
 			t.Helper()
-			sent := time.Now()
 			asked := s.AskSeen(t.Context())
 			if !asked.Started() {
 				t.Fatalf("%s did not start, reason %q", what, asked.NotAsked)
@@ -382,7 +409,6 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 			default:
 				t.Fatalf("%s did not complete", what)
 			}
-			wantAnswer(t, s, Answer{FirstOut: sent, Arrived: arrived})
 			want := []string{"ike.answer"}
 			if !change {
 				want = append(want, "ike.seen")
@@ -397,40 +423,18 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 		}
 
 		answer("initial question", old, false)
-		before, next := s.Seen()
-		if next == nil || before.Address != local {
-			t.Fatal("the initial answer left no local observation or notification channel")
-		}
+		_, before := s.SeenState()
 
 		idleFor(seenAskInterval, s)
 		answer("question sent before the hub changed", moved, true)
 		if nat, got := s.SeenState(); nat != NATUnknown || got != before || s.NAT() != NATUnknown {
 			t.Errorf("after the stale answer SeenState() = %v, %+v and NAT() = %v, want unknown and %+v", nat, got, s.NAT(), before)
 		}
-		if got, ch := s.Seen(); got != before || ch != next {
-			t.Fatal("the stale answer replaced the observation or its notification channel")
-		}
-		select {
-		case <-next:
-			t.Fatal("the stale answer notified the observer")
-		default:
-		}
 		checkFollowDestination(p, old, moved)
 
 		idleFor(seenAskInterval, s)
 		answer("question sent after the hub changed", moved, false)
-		select {
-		case _, ok := <-next:
-			if ok {
-				t.Fatal("the fresh answer sent a value instead of closing the notification channel")
-			}
-		default:
-			t.Fatal("the fresh answer did not notify the observer")
-		}
-		fresh, notify := s.Seen()
-		if notify == nil || notify == next {
-			t.Fatal("the fresh answer did not replace the notification channel")
-		}
+		_, fresh := s.SeenState()
 		checkFollowDestination(p, old, moved)
 
 		events = nil
@@ -452,15 +456,7 @@ func TestDialerUsesFreshAnswerOnlyForLaterMoves(t *testing.T) {
 			t.Errorf("after the request on the changed network got events %q, want none", events)
 		}
 		if nat, got := s.SeenState(); nat != NATUnknown || got != fresh || s.NAT() != NATUnknown {
-			t.Errorf("before the sweep SeenState() = %v, %+v and NAT() = %v, want unknown and %+v", nat, got, s.NAT(), fresh)
-		}
-		if got, ch := s.Seen(); got != fresh || ch != notify {
-			t.Fatal("the request before the sweep replaced the observation or its notification channel")
-		}
-		select {
-		case <-notify:
-			t.Fatal("the request before the sweep notified the observer")
-		default:
+			t.Errorf("after the request on the changed network SeenState() = %v, %+v and NAT() = %v, want unknown and %+v", nat, got, s.NAT(), fresh)
 		}
 		checkFollowDestination(p, moved, old)
 	})(t)

@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-19
+updated: 2026-12-23
 order: 35
 ---
 
@@ -236,10 +236,7 @@ handshake reads an ID.
   octets under Ed25519 and 2442, 3331 and 4649 under ML-DSA-44, -65 and -87. The
   notification is 8 octets, 10 more for Ed25519 and 16 more for each ML-DSA set,
   so 18 for the default list and 66 for all four. 2 aliases of 4096 octets fit
-  an ML-DSA-65 or ML-DSA-87 node only without an `ip4` endpoint. The Vendor ID
-  leaves 27 fewer octets for all aliases combined. After an upgrade, RANet3
-  refuses to start or reload with a configuration that exceeds the new limit,
-  even if it fit before. Shorten the affected aliases before upgrading.
+  an ML-DSA-65 or ML-DSA-87 node only without an `ip4` endpoint.
 - At load, the file is refused for a key or value that does not parse, an empty
   one, a control character or a line or paragraph separator in a domain name or
   an email address, a character outside ASCII in a domain name, an email address

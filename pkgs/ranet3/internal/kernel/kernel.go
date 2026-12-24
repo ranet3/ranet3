@@ -1198,8 +1198,8 @@ func (r *Reconciler) DerivedRules() []DumpedRule {
 
 // SetEnabled waits for a sourced enable, which preserves the previous
 // stop's hold policy unless the loop claims success, and for the last
-// withdrawal of a failed mesh, where a disable answers with an error unless
-// that withdrawal took the kill switch and failed nothing (leftBehind).
+// withdrawal of a failed mesh, where a disable answers with an error if that
+// withdrawal failed, left a kill switch or could not tell (leftBehind).
 // The client serializes SetEnabled and DropHold under one lock.
 func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 	if !on || r.Table().Sourced == nil {
@@ -1250,8 +1250,9 @@ func (r *Reconciler) SetEnabled(ctx context.Context, on bool) error {
 }
 
 // leftBehind is nil unless a failed mesh ended Run, whose last withdrawal it
-// then waits for. The caller has stored its disable, which that withdrawal
-// either read and followed or read too late, and left says which.
+// then waits for. An end that is there as the wait ends stands. The caller has
+// stored its disable, which that withdrawal either read and followed or read
+// too late, and left says which.
 func (r *Reconciler) leftBehind(ctx context.Context) error {
 	r.ending.Lock()
 	failed := r.failed
@@ -1261,13 +1262,17 @@ func (r *Reconciler) leftBehind(ctx context.Context) error {
 	}
 	select {
 	case <-failed:
-		if r.left == nil {
-			return nil
-		}
-		return fmt.Errorf("kernel: this node is stopping after a failure: %w", r.left)
 	case <-ctx.Done():
-		return fmt.Errorf("kernel: this node is stopping after a failure and its kill switch may still stand: %w", context.Cause(ctx))
+		select {
+		case <-failed:
+		default:
+			return fmt.Errorf("kernel: this node is stopping after a failure and its kill switch may still stand: %w", context.Cause(ctx))
+		}
 	}
+	if r.left == nil {
+		return nil
+	}
+	return fmt.Errorf("kernel: this node is stopping after a failure: %w", r.left)
 }
 
 // wakeLoop can rely on a queued wake because the loop reads current state.
@@ -1330,6 +1335,10 @@ type accepted struct {
 	announced []netip.Prefix
 	addresses []netip.Prefix
 	done      chan error
+	// first is the change this one, owed an answer, superseded in the queue
+	// while that one was owed none. The loop takes it ahead of this one, since
+	// the node already serves it. ending guards it.
+	first *accepted
 	// outcome makes withdrawal and confirmation mutually exclusive.
 	outcome atomic.Int32
 }
@@ -1399,14 +1408,26 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 		r.owed.Store(nil)
 	}
 	previous := r.next.Swap(handed)
-	if previous != nil && previous.done != nil {
-		previous.done <- fmt.Errorf("kernel: a newer cap.table superseded this reload")
+	if previous != nil {
+		applied := previous
+		if previous.done != nil {
+			applied = previous.first
+			previous.done <- fmt.Errorf("kernel: a newer cap.table superseded this reload")
+		}
+		// A change owed no answer replaces an applied one for good.
+		if done != nil {
+			handed.first = applied
+		}
 	}
+	r.wakeReload()
+	return done, nil
+}
+
+func (r *Reconciler) wakeReload() {
 	select {
 	case r.reload <- struct{}{}:
 	default:
 	}
-	return done, nil
 }
 
 // ErrStopping is SetTable's refusal once Run has begun its last withdrawal, which reads the capability it took before then
@@ -1433,10 +1454,7 @@ func (r *Reconciler) SegmentsChanged() {
 	if !r.Table().steers() {
 		return
 	}
-	select {
-	case r.reload <- struct{}{}:
-	default:
-	}
+	r.wakeReload()
 }
 
 // EndpointsChanged wakes the loop for a pass where Runtime.Underlay or Sends may answer otherwise than for the last pass
@@ -1451,10 +1469,18 @@ func (r *Reconciler) EndpointsChanged() {
 	}
 }
 
+// adopt takes the queued change, or the applied one that change superseded,
+// whose pass then runs before the change left queued is taken.
 func (r *Reconciler) adopt() bool {
 	// SetTable must see a sourced key under judgment as soon as it leaves the queue.
 	r.ending.Lock()
 	next := r.next.Swap(nil)
+	if next != nil && next.first != nil {
+		queued := next
+		next, queued.first = queued.first, nil
+		r.next.Store(queued)
+		r.wakeReload()
+	}
 	r.judging = next != nil && next.table.Sourced != nil
 	r.ending.Unlock()
 	if next == nil {
@@ -1525,7 +1551,10 @@ func (r *Reconciler) adopt() bool {
 		}
 		return false
 	}
-	// A new kill switch must stand before its table takes effect.
+	// A new kill switch must stand before its table takes effect. Only darwin
+	// writes one here and only linux removes a key above, so no refusal here
+	// follows a removal that it would have to undo. No change owed an answer
+	// is queued behind this one either, since only linux takes a key.
 	if err := r.standSwitch(next.table); err != nil {
 		if !r.notTaken(next, err) {
 			r.unstood = err
@@ -1680,7 +1709,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		switch {
 		case !r.enabled.Load():
 			// Even while stopped, the down set can change on reload or need repair
-			// after another writer removes a route.
+			// after another writer deletes a rule of it.
 			started := time.Now()
 			r.routePass = Stats{Stopped: true}
 			var err error
@@ -1854,11 +1883,14 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		r.answerTable(r.judgedReload, ErrStopping)
 		r.activeReload, r.judgedReload = nil, nil
 	}
-	if pending := r.next.Load(); pending != nil && pending.done != nil {
-		r.next.Store(nil)
+	pending := r.next.Load()
+	owed := pending != nil && pending.done != nil
+	if owed {
+		r.next.Store(pending.first)
+	}
+	r.adopt()
+	if owed {
 		r.answerTable(pending, ErrStopping)
-	} else {
-		r.adopt()
 	}
 	var withdrawErr error
 	if r.holdOwed {

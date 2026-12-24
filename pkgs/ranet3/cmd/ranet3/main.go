@@ -584,9 +584,11 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	// the signal context still stops both, just in that order.
 	meshCtx, stopMesh := context.WithCancel(context.Background())
 	defer stopMesh()
+	announced := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		announceStop(d.node.BeginStop, d.bus)
+		close(announced)
 		withdrawals.Wait()
 		stopMesh()
 	}()
@@ -636,6 +638,8 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 		exits.Wait()
 	}, func() { stopBorder(context.Cause(ctx)) })
+	// a mesh that closed itself can leave a reload to record its end, which no withdrawal above waits for
+	<-announced
 	if failed.Load() {
 		return 1
 	}
@@ -681,7 +685,8 @@ func stopInOrder(cancel context.CancelFunc, wait, stopBorder func()) {
 }
 
 // stopFor ends the run's context for a cause once refuse has set the node
-// refusing up, reload and redial, so none starts as the stop withdraws
+// refusing up, reload, redial and a start of the reconciler, so none starts as
+// the stop withdraws
 func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseFunc {
 	return func(cause error) {
 		refuse()
@@ -689,11 +694,11 @@ func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseF
 	}
 }
 
-// announceStop has the node refuse up, reload and redial and wait out the
-// one running before daemon.stopping tells the stream, so a caller that reads
-// it meets the refusal. The subscriptions end as the stop starts rather than
-// at exit, so every stream writes its closing line while the process still has
-// seconds to run.
+// announceStop has the node refuse up, reload, redial and a start of the
+// reconciler and wait out the one running before daemon.stopping tells the
+// stream, so a caller that reads it meets the refusal. The subscriptions end
+// as the stop starts rather than at exit, so every stream writes its closing
+// line while the process still has seconds to run.
 func announceStop(beginStop func(), bus *events.Bus) {
 	beginStop()
 	bus.Emit("daemon.stopping", "")

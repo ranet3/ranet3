@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-21
+updated: 2026-12-24
 order: 20
 ---
 
@@ -17,7 +17,7 @@ sections below give the details.
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RFC 7296 section 2.23, RFC 9242 section 3.2                                               | IKE starts on UDP port 500 and moves to 4500 behind a NAT, in the first `IKE_INTERMEDIATE` where one runs                                                                                                                 | IKE and ESP share `link.port` from the first message                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1 port per node, with no transition to track                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | RFC 7296 section 2.23                                                                     | NAT detection hashes the real source address and port                                                                                                                                                                     | The source hash covers a random address, so it never matches                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | The peer always encapsulates ESP in UDP                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| RFC 7296 section 2.23                                                                     | Follow any validated packet when not behind a NAT, and none behind one                                                                                                                                                    | A session can follow certain authenticated IKE messages even behind a NAT. It never follows ESP packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A server behind a forwarding router can keep a peer that moves. Under the RFC's rule the server would lose the peer until the peer dialed again. A dialing end loses little, since a packet from the peer's new address rarely gets through a NAT on the dialing end's side. The node dials again if the session fails. The initiator's handshake answers come before the IKE SA exists, and a dial sends to the endpoint it dials. Support for following validated ESP packets is scheduled. See [Endpoint updates](#endpoint-updates)                                                                        |
+| RFC 7296 section 2.23                                                                     | Follow any validated packet when not behind a NAT, and none behind one                                                                                                                                                    | The end the peer dialed follows certain authenticated IKE messages even behind a NAT. The dialing end follows them only while its `NAT` is `none`. Neither follows ESP packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | A server behind a forwarding router keeps a peer that moves, which the RFC's rule would lose until the peer dialed again. A dialing end behind a NAT loses little by staying, since that NAT rarely lets in a packet from the peer's new address. One whose `NAT` is `unknown` may be behind one, so it stays too and can lose a peer that moves for an hour or more. The initiator's handshake answers come before the IKE SA exists, and a dial sends to the endpoint it dials. Support for following validated ESP packets is scheduled. See [Endpoint updates](#endpoint-updates)                          |
 | RFC 7296 section 2.23                                                                     | A host not behind a NAT "SHOULD send all packets (including retransmission packets) to the IP address and port in the validated packet" and "SHOULD store this as the new address and port combination for the SA"        | In the initiator's wait after `IKE_AUTH`, answers go to each request's source, but its own request, whether a Delete or an error notification, and its retransmissions keep the dialed endpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Every path out of the wait ends in the mux's close. If the old NAT mapping is gone, a request that leaves the wait open is answered but this end's request is lost, so the peer keeps its IKE SA until its own liveness check ends it. A captured request delivered first from another address takes the answer there and, if it ends the wait, leaves the true peer's copy unanswered. After `IKE_AUTH` is refused, its unauthenticated key holder can aim one answer per fresh request at a spoofed source for the wait's two sends, about 6 seconds, with at most 8 extra octets of IKE message per request |
 | RFC 7296 section 2.11                                                                     | Answer from the address and port the request reached                                                                                                                                                                      | The kernel's choice once that address is gone or has no route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | No answer otherwise, see Answer addresses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | RFC 7296 section 2.25.1                                                                   | Complete both colliding Child SA rekeys and keep 1                                                                                                                                                                        | The peer's rekey is answered `TEMPORARY_FAILURE`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 1 Child SA per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -313,13 +313,11 @@ no Vendor ID, and the
 [`SUPPORTED_AUTH_METHODS` allowance](../configuration-reference.md#capcryptoike)
 holds on that path. Between ends that negotiated fragmentation, the request and
 that answer carry the Vendor ID even where they are small enough to go whole. An
-answer that refuses the authentication or the Child SA carries none. Reserving
-space for the 4-octet header and 23 octets of data reduces the alias allowance
-by 27 octets. On upgrade, RANet3 can refuse to start or reload if a previously
-valid configuration exceeds the new limit. See the
-[upgrade rule for `auth.aliases`](../configuration-reference.md#authaliases). A
-peer that does not negotiate fragmentation is never asked, so the ability needs
-IKE fragmentation at both ends. A node that dials always offers it, sending
+answer that refuses the authentication or the Child SA carries none. The
+[limits of `auth.aliases`](../configuration-reference.md#authaliases) keep room
+for the payload's 27 octets, 4 of header and 23 of data. A peer that does not
+negotiate fragmentation is never asked, so the ability needs IKE fragmentation
+at both ends. A node that dials always offers it, sending
 `IKEV2_FRAGMENTATION_SUPPORTED` in its `IKE_SA_INIT` request, and no setting
 turns the offer off. A node that answers accepts it, returning the notification,
 exactly where the request offered it. A session asks only where both ends sent
@@ -365,19 +363,21 @@ trigger another question. Run `ranet3 debug nat` to ask again.
 
 ## Endpoint updates
 
-A session in `Run` moves the stored peer endpoint to the address and port of an
-IKE message whose integrity protection validates and that is new, unless it came
-on a replaced IKE SA kept past this end's Delete or is a request on a replaced
-IKE SA that kept an answer for the peer's resends and arrived 2 minutes or more
-after this end replaced that SA, as [Rekeying](#rekeying) gives. A new message
-is a request at the Message ID the session expects next, or the answer to the
-one request this node has outstanding, which the answer then settles. A
-fragmented message moves it once whole, to where the fragment that completed it
-came from. A replayed request, an answer that matches no outstanding request and
-a message that does not validate move nothing. In the handshake, the responder
-moves to where the `IKE_AUTH` request came from once it validates. The answers
-the initiator reads move nothing, since the IKE SA they set up does not exist
-yet, and a dial sends each of its requests to the endpoint it dials.
+In `Run`, a session the peer opened follows its peer, and one this node dialed
+does only while its `NAT` is `none`, as given below. A session that follows
+moves the stored peer endpoint to the address and port of an IKE message whose
+integrity protection validates and that is new, unless it came on a replaced IKE
+SA kept past this end's Delete or is a request on a replaced IKE SA that kept an
+answer for the peer's resends and arrived 2 minutes or more after this end
+replaced that SA, as [Rekeying](#rekeying) gives. A new message is a request at
+the Message ID the session expects next, or the answer to the one request this
+node has outstanding, which the answer then settles. A fragmented message moves
+it once whole, to where the fragment that completed it came from. A replayed
+request, an answer that matches no outstanding request and a message that does
+not validate move nothing. In the handshake, the responder moves to where the
+`IKE_AUTH` request came from once it validates. The answers the initiator reads
+move nothing, since the IKE SA they set up does not exist yet, and a dial sends
+each of its requests to the endpoint it dials.
 [RFC 7296 section 2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23)
 asks a host that is not behind a NAT to follow "a packet whose integrity
 protection validates", which takes in ESP packets as well, and says "A host
@@ -393,9 +393,7 @@ knows it is not behind a NAT (`none`). With `behind` or `unknown`, it keeps the
 peer endpoint and answers each request at its source. A later
 [accepted observation](#the-address-a-peer-sees) that sets `NAT` to `none` lets
 the dialing end follow subsequent messages. The dialing end decides whether to
-follow the answer's source before accepting any observation it carries. Incoming
-authenticated ESP traffic can keep the session alive even if a request on the
-current IKE SA, such as a liveness check or a rekey, goes unanswered. If the
+follow the answer's source before accepting any observation it carries. If the
 session times out under [the IKE limits](limits.md#ike), the node dials again.
 If a Delete for an IKE SA replaced by a rekey goes unanswered, only that
 exchange ends. The session continues over the new IKE SA. See
@@ -411,6 +409,35 @@ every session. The dialing end can follow again only after an
 peer did not announce support for the question, the dialing end keeps its peer
 endpoint for the rest of the session. The session view's `NAT` column shows the
 result for this node in each session.
+
+Where the dialing end keeps the endpoint of a peer that has moved, its ESP
+packets and its own requests go to the old address and are lost. It still
+answers the peer's requests at their source, so the peer's liveness checks
+succeed and the peer does not dial. While the peer's ESP packets arrive, the
+dialing end's own check does not fall due either. What it sends to the peer over
+that session then stays lost until the session ends, as a rule because the Child
+SA is not rekeyed. At
+[the defaults](../configuration-reference.md#capcryptorekey) each end's rekey
+falls due 54 to 55 minutes after the Child SA was made. If the dialing end's
+falls due first, it goes unanswered, and the dialing end refuses the peer's
+meanwhile. A RANet3 peer then deletes the IKE SA once the Child SA reaches its
+lifetime of 1 hour. With a peer that starts no rekey, the dialing end's own
+fails after about 9 minutes, as [the IKE limits](limits.md#ike) give, up to 64
+minutes after the Child SA was made. The dialing end dials again after the
+reconnect delay of 10 seconds. If the peer's rekey falls due first, it succeeds
+and the interval begins again, so the loss can last for several of them.
+
+A dialing end that is behind no NAT can lose a peer this way too, since a change
+of its own network leaves its `NAT` at `unknown`. To end the loss sooner, run
+[`ranet3 redial <peer>`](../control-socket.md#acting-on-a-running-node) on the
+dialing end, which closes the session and dials the peer's
+[endpoint](../trust.md#endpoint) at once. That helps where the endpoint in the
+trust document gives the peer's new address, as a hostname can. Where it does
+not, the dial fails, and nothing passes either way until the peer dials this
+node.
+
+Where a NAT lets nothing in from the peer's new address, the dialing end hears
+nothing, and its check ends the session after 72 to 82 seconds of silence.
 
 If the session can follow, someone who captures a request or an answer and
 resends it from another address before the original arrives can move the

@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-22
+updated: 2026-12-24
 order: 45
 ---
 
@@ -918,9 +918,15 @@ left after withdrawal. The lookups of main go before the refusals and the filter
 goes last.
 
 The reconciler checks each offer. A queued table can be superseded or refused
-before adoption. The queue is internal to the kernel reconciler. The daemon
-serializes reloads. See [A pending reload](reloading.md#a-pending-reload) for
-which offers need an answer and when the daemon refuses another `ranet3 reload`.
+before adoption. An applied reload's table that needed no answer can still be
+queued when a newer reload offers one that needs an answer. The reconciler then
+adopts the applied table and runs a pass for it before it checks the newer one,
+so the applied table stays in force if the newer one is refused or left. That
+pass counts in the newer reload's wait. A newer table that needs no answer
+replaces every queued one. The queue is internal to the kernel reconciler. The
+daemon serializes reloads. See [A pending reload](reloading.md#a-pending-reload)
+for which offers need an answer and when the daemon refuses another
+`ranet3 reload`.
 
 For a queued table that needs an answer, the reconciler checks again against the
 table now in force before saving kernel state or checking occupancy. Another
@@ -1013,9 +1019,14 @@ See [A pending reload](reloading.md#a-pending-reload) for what can still be
 outstanding when a wait ends and [kernel routes](design/limits.md#kernel-routes)
 for what can prevent withdrawal.
 
-If `reborder` or the tun MTU change fails after the reconciler accepted a table,
-the daemon offers the previous table once as a new change, even during shutdown.
-After confirmed key removal this is a request to add the key. Only confirmation
+After the reconciler accepted a table, the antispoof filter can still refuse its
+next request before it takes it, and the device can refuse the new tun MTU. The
+daemon then offers the previous table once as a new change, even during
+shutdown. It offers none where the filter took that request and its readback
+failed, or where a filter request ahead of the previous table fails. The
+reconciler then keeps the reload's table, as
+[prepublication failures](reloading.md#prepublication-failures) gives. After
+confirmed key removal the offer is a request to add the key. Only confirmation
 puts the key back in force. If the reconciler refuses, the table still has no
 key. The reload refusal includes that failure if the daemon receives it.
 
@@ -1344,12 +1355,14 @@ before it reaches the switch.
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
   start or a reload whose file asks for no switch deletes those an earlier
-  instance left. A start that comes up
-  [down](control-socket.md#taking-a-node-off-the-mesh) deletes them before it
-  builds the antispoof filter.
-- Any other start that a refusal or `SIGINT` or `SIGTERM` ends before its build
-  completes runs no pass, so it writes no chain and leaves those an earlier
-  instance left, with the rules and routes of its protocol.
+  instance left. A start that finds the
+  [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes them once
+  it has built the node, before it builds the antispoof filter, even if a later
+  part refuses the start.
+- A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
+  completes runs no pass, so it writes no chain. It leaves those an earlier
+  instance left, with the rules and routes of its protocol, unless it found the
+  `down` flag and got as far as deleting them.
 - The stop a failed tun or
   [an unread antispoof request](reloading.md#prepublication-failures) causes
   withdraws the rules, routes and addresses, 5445 and mode 3's steered defaults
@@ -2619,10 +2632,10 @@ The switch's lifetime:
   holds stay, a hold beneath a route of the mesh's at a `/32` or `/128` prefix
   among them, and the utun goes with the process and its routes with it, so the
   Mac's unbound traffic is refused until RANet3 starts again. A start followed
-  by `ranet3 down` deletes them, and so does a start that comes up
-  [down](control-socket.md#taking-a-node-off-the-mesh) or has no `cap.table`,
-  the holds at its configuration's prefixes. A hold at a prefix the next
-  configuration no longer holds stays, as
+  by `ranet3 down` deletes them, and so does a start that has built the node and
+  finds the [`down` flag](control-socket.md#taking-a-node-off-the-mesh) or has
+  no `cap.table`, the holds at its configuration's prefixes. A hold at a prefix
+  the next configuration no longer holds stays, as
   [limits](design/limits.md#the-kill-switch-on-macos) gives.
 - With RANet3 stopped, the operator deletes each with `route -n delete`, such as
   `route -n delete -net 128.0.0.0/1` and `route -n delete -inet6 -net 8000::/1`.

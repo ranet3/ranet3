@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -909,6 +910,134 @@ func TestDownBehindAFailedMeshAnswersWithWhatItsStopLeft(t *testing.T) {
 	}
 	if _, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false); !errors.Is(err, left) {
 		t.Errorf("a disable answered %v, want %v", err, left)
+	}
+}
+
+// failedMesh is a reconciler whose starts wait out their caller's wait. Once failed is set, each stop asks stopping and waits
+// for the last withdrawal, which ends as ended closes, for as long as its caller does
+type failedMesh struct {
+	failed                   atomic.Bool
+	started, stopping, ended chan struct{}
+}
+
+func (m *failedMesh) enable(wait context.Context, on bool) error {
+	switch {
+	case on:
+		m.started <- struct{}{}
+		<-wait.Done()
+		return fmt.Errorf("the start was withdrawn: %w", context.Cause(wait))
+	case !m.failed.Load():
+		return nil
+	}
+	m.stopping <- struct{}{}
+	select {
+	case <-m.ended:
+		return nil
+	case <-wait.Done():
+		return fmt.Errorf("the kill switch may still stand: %w", context.Cause(wait))
+	}
+}
+
+func failedMeshNode(t *testing.T) (*Client, *failedMesh) {
+	t.Helper()
+	c, _, _ := downable(t, t.TempDir())
+	mesh := &failedMesh{started: make(chan struct{}, 1), stopping: make(chan struct{}, 1), ended: make(chan struct{})}
+	c.SetReconciler(Reconciler{Enable: mesh.enable, DropHold: func() {}})
+	return c, mesh
+}
+
+// an up that the stop of a failed mesh overtakes marks the node down again and waits for the last withdrawal, so it does not
+// say that a switch may stand which that withdrawal takes, and the stop goes on behind it
+func TestUpOvertakenByTheStopOfAFailedMeshWaitsForTheLastWithdrawal(t *testing.T) {
+	c, mesh := failedMeshNode(t)
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	endlessWait(c)
+	raised, begun := make(chan error, 1), make(chan struct{})
+	go func() {
+		_, err := c.Up(context.Background())
+		raised <- err
+	}()
+	awaited(t, "the up's start", mesh.started)
+	mesh.failed.Store(true)
+	go func() {
+		c.BeginStop()
+		close(begun)
+	}()
+	awaited(t, "the up to stop the reconciler again", mesh.stopping)
+	close(mesh.ended)
+	if err := awaited(t, "the answer of the up the stop overtook", raised); !errors.Is(err, errYielded) || strings.Contains(err.Error(), "may still stand") {
+		t.Errorf("the up the stop overtook answered %v, want %v alone", err, errYielded)
+	}
+	awaited(t, "the stop behind the up", begun)
+	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() {
+		t.Errorf("the up the stop overtook left the node down %t and its flag %v", c.IsDown(), err)
+	}
+}
+
+// an up whose start waits for no pass is refused where the daemon begins to stop during that start: the node is down again
+// and its flag stays for the next start
+func TestUpOvertakenByAStopWithoutAPassKeepsTheFlag(t *testing.T) {
+	c, _, _ := downable(t, t.TempDir())
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var calls []bool
+	c.SetReconciler(Reconciler{DropHold: func() {}, Enable: func(_ context.Context, on bool) error {
+		calls = append(calls, on)
+		if on {
+			c.MarkStopping()
+		}
+		return nil
+	}})
+	calls = nil
+	if result, err := c.Up(context.Background()); err == nil || !strings.Contains(err.Error(), "this node is stopping, so it cannot go up") {
+		t.Errorf("the up the stop overtook answered %+v and %v, want the refusal of a node that is stopping", result, err)
+	}
+	if _, err := os.Stat(flagOf(c)); err != nil || !c.IsDown() || !slices.Equal(calls, []bool{true, false}) {
+		t.Errorf("the up the stop overtook left the node down %t, its flag %v and the reconciler told %v, want it down with its flag and the start taken back", c.IsDown(), err, calls)
+	}
+}
+
+// a verb that waits for the last withdrawal of a failed mesh gives up as its caller leaves, and the node's locks are free
+// again: a down, a disable of the reconciler, a repeat of it and an up on its way back
+func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {
+	disable := func(ctx context.Context, c *Client) error {
+		_, err := c.SetSubsystem(ctx, control.SubsystemReconciler, false)
+		return err
+	}
+	down := func(ctx context.Context, c *Client) error { _, err := c.Down(ctx); return err }
+	for verb, test := range map[string]struct {
+		before, ask func(context.Context, *Client) error
+	}{
+		"down":             {ask: down},
+		"disable":          {ask: disable},
+		"a second disable": {before: disable, ask: disable},
+		"up":               {before: down, ask: func(ctx context.Context, c *Client) error { _, err := c.Up(ctx); return err }},
+	} {
+		t.Run(verb, func(t *testing.T) {
+			c, mesh := failedMeshNode(t)
+			t.Cleanup(func() { close(mesh.ended) })
+			if test.before != nil {
+				if err := test.before(context.Background(), c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spentWait(c)
+			mesh.failed.Store(true)
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			answered := make(chan error, 1)
+			go func() { answered <- test.ask(ctx, c) }()
+			awaited(t, "the "+verb+" to ask for the stop", mesh.stopping)
+			leave()
+			if err := awaited(t, "the answer of the "+verb+" whose caller left", answered); !errors.Is(err, context.Canceled) {
+				t.Errorf("the %s whose caller left answered %v, want %v", verb, err, context.Canceled)
+			}
+			within(t, "the status behind the "+verb, func() { c.Status() })
+			within(t, "the stop behind the "+verb, c.BeginStop)
+		})
 	}
 }
 

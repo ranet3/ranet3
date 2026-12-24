@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-20
+updated: 2026-12-24
 order: 100
 ---
 
@@ -372,18 +372,16 @@ from the reading last acted on, every session is asked to prove its path at
 once, as `ranet3 debug probe` asks it, and resets its NAT status to `unknown`.
 If this node asks its peer which source address and port it sees, an
 [accepted observation](design/protocol-deviations.md#the-address-a-peer-sees)
-can tell this node whether it is behind a NAT. Incoming authenticated ESP
-traffic can keep the session alive even if the peer leaves the question
-unanswered. Every dialer that is waiting out its reconnect delay, or the wait
-after a dial the host had no route for, dials again. A change of links alone
-probes no session and wakes no dialer. On Linux it wakes the reconciler when
-`cap.exit` or [`cap.table.sourced`](routing.md#sourced-routing-on-linux) is
-active. Either change is recorded as a `network.changed` event naming what
-moved. A dialer that finds its session healthy stands down as it does after any
-wake, and so does one behind a
-[`preferred`](control-socket.md#requests-and-answers) session its own dial would
-not replace. A change the host shows nowhere, such as a captive portal that lets
-nothing through, needs `ranet3 redial --all` instead.
+can tell this node whether it is behind a NAT. Every dialer that is waiting out
+its reconnect delay, or the wait after a dial the host had no route for, dials
+again. A change of links alone probes no session and wakes no dialer. On Linux
+it wakes the reconciler when `cap.exit` or
+[`cap.table.sourced`](routing.md#sourced-routing-on-linux) is active. Either
+change is recorded as a `network.changed` event naming what moved. A dialer that
+finds its session healthy stands down as it does after any wake, and so does one
+behind a [`preferred`](control-socket.md#requests-and-answers) session its own
+dial would not replace. A change the host shows nowhere, such as a captive
+portal that lets nothing through, needs `ranet3 redial --all` instead.
 
 The watch also reads the host every 30 seconds whether or not a notification
 came, and acts only where the reading moved, which finds a change whose

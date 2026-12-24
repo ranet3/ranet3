@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-21
+updated: 2026-12-24
 order: 10
 ---
 
@@ -198,16 +198,16 @@ holds the filter on both overlays until the reconciler has answered for the
 table. With no `cap.table.sourced` in either table the reconciler owes no
 answer, so the filter takes the new overlay alone once the table is handed over.
 The reconciler adopts that table later. One that brings the kill switch in waits
-until the switch stands, and a newer table handed over first takes its place.
-This goes for every such move and for the way back from one, unless an earlier
-reload left the reconciler's table apart from the served file. Then the limit
-above applies: the filter lets go of no overlay and keeps the one the move
-leaves as well. Until the reconciler adopts it, the none sets count an address
-the move brought into the overlay as inside it while the kernel's routes are
-still the earlier table's. The sets admit nothing the file moved to does not
-admit. Holding both overlays there would hold them for good, since no answer
-comes. This reopens with the limit above, once the reconciler answers a table
-without the key within a bound.
+until the switch stands, and a newer table that needs no answer takes its place
+if it is handed over first. This goes for every such move and for the way back
+from one, unless an earlier reload left the reconciler's table apart from the
+served file. Then the limit above applies: the filter lets go of no overlay and
+keeps the one the move leaves as well. Until the reconciler adopts it, the none
+sets count an address the move brought into the overlay as inside it while the
+kernel's routes are still the earlier table's. The sets admit nothing the file
+moved to does not admit. Holding both overlays there would hold them for good,
+since no answer comes. This reopens with the limit above, once the reconciler
+answers a table without the key within a bound.
 
 **An address of a carve-out that no node announces belongs to the interface.**
 Inside a [carve-out](../antispoof.md#carve-outs) the mesh keeps only the
@@ -774,15 +774,16 @@ rule at a priority below 32765, or at 32765 added before the stop wrote the down
 set, still answers what 32764 leaves before the refusal does, and one added at
 32765 after it answers no destination the refusal covers. The command
 `ranet3 disable reconciler` asks to withdraw the down set too, even one already
-in place. Each later stop asks the same until the reconciler starts again. The
-command does not wait for withdrawal. Where [withdrawal fails](#kernel-routes),
-rules can still stand. A reboot clears the down set, so from the boot until the
-next start an overlay destination leaves by the host's routes, main's default
-among them. A prefix a carve-out equals has no pair, and a carve-out's link lost
-after the network watch's last read before a stop of the daemon leaves its
-prefix to the host's routes, main's default among them, until the next start,
-while a prefix that a link coming up after the stop covers by a shorter network
-stays refused until then, as
+in place. Each later stop asks the same until the reconciler starts again. See
+[`disable reconciler`](../control-socket.md#acting-on-a-running-node) for what
+the command waits for. Where [withdrawal fails](#kernel-routes), rules can still
+stand. A reboot clears the down set, so from the boot until the next start an
+overlay destination leaves by the host's routes, main's default among them. A
+prefix a carve-out equals has no pair, and a carve-out's link lost after the
+network watch's last read before a stop of the daemon leaves its prefix to the
+host's routes, main's default among them, until the next start, while a prefix
+that a link coming up after the stop covers by a shorter network stays refused
+until then, as
 [the overlay while a node is down](../routing.md#the-overlay-while-a-node-is-down)
 gives. After a stop of the daemon no pass runs, so a rule of the down set
 another writer deletes, as systemd-networkd does where
@@ -1281,11 +1282,9 @@ An `IKE_AUTH` request in fragments carries the Vendor ID of
 octets of payload header and 23 of data. The alias row's budgets leave room for
 those 27 octets. A request between ends without negotiated fragmentation carries
 no Vendor ID. Between ends that negotiated it, a request small enough to go
-whole carries the Vendor ID too. The Vendor ID reduces the total allowance for
-aliases by 27 octets. After an upgrade, RANet3 can reject a previously valid
-configuration at startup or reload. See
-[`auth.aliases`](../configuration-reference.md#authaliases) for the upgrade
-rule.
+whole carries the Vendor ID too.
+[`auth.aliases`](../configuration-reference.md#authaliases) gives what a start
+and a reload count against those budgets.
 
 The 30 seconds between a session's questions run from the first send of its last
 question that left the host, so a question whose first attempt the host refused
@@ -1906,10 +1905,10 @@ without enlarging the reservation. Above 16 pairs the reconciler skips missing
 5403 peer rules. [Routing](../routing.md#sourced-routing-on-linux) gives the
 conditions for keeping one already in place.
 
-For N destinations and P pairs the admission estimate is `1 + 2 * N + 4 * P`
-IPv6 rules including guards, 97 at the limits. The estimate leaves out extra
-5401 rules for forwarded traffic where distinct routes of main qualify for the
-same pair. The installed count can exceed 97.
+For N destinations and P pairs the reconciler writes up to `1 + 2 * N + 4 * P`
+IPv6 rules including guards, 97 at the limits. Extra 5401 rules for forwarded
+traffic come on top where distinct routes of main qualify for the same pair, so
+the installed count can exceed 97.
 
 A [reload](../reloading.md) can hand over even an unchanged `cap.table`. Excess
 slots, destinations or pairs can cause immediate refusal.

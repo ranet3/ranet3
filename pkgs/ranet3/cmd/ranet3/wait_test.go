@@ -81,6 +81,14 @@ func running(fn any) bool {
 	return slices.ContainsFunc(goroutines(), func(g string) bool { return strings.Contains(g, stackName(fn)) })
 }
 
+// waitsIn reports whether a goroutine waits for a channel in the function fn itself, not in what fn calls
+func waitsIn(fn any) bool {
+	return slices.ContainsFunc(goroutines(), func(g string) bool {
+		status, frames, _ := strings.Cut(g, "\n")
+		return strings.Contains(status, " [chan receive") && strings.HasPrefix(frames, stackName(fn)+"(")
+	})
+}
+
 // offering reports whether a handover's goroutine is blocked in its offer of a connection it accepted, the select between a
 // turn's receive and the socket's close
 func offering() bool {

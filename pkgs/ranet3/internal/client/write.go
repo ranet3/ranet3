@@ -109,8 +109,11 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 			return control.Result{}, err
 		}
 	}
-	wait := context.Background()
+	wait := ctx
 	if on && name == control.SubsystemReconciler && !c.running[name] {
+		if err := c.refuseWhileStopping("enable the reconciler"); err != nil {
+			return control.Result{}, err
+		}
 		if err := c.refuseWhilePending("enable the reconciler"); err != nil {
 			return control.Result{}, err
 		}
@@ -172,7 +175,8 @@ func (c *Client) subsystemRuns(name control.Subsystem) error {
 }
 
 // applySubsystem leaves the responder to read running per handshake.
-// wait limits the caller's wait for a sourced start. Stops ignore it.
+// wait limits the caller's wait for a sourced start, and for the last
+// withdrawal of a failed mesh, all that a stop of the reconciler waits for.
 func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on bool) error {
 	switch name {
 	case control.SubsystemReconciler:
@@ -356,7 +360,7 @@ func (c *Client) Reload(ctx context.Context) (result control.Result, err error) 
 	if err := c.reloadFrom(*path, origin, asked); errors.Is(err, errReloadPending) {
 		return control.Result{
 			Missed: []control.Missed{{Entry: *path, Reason: "the reload outlasted its wait for the reconciler"}},
-			Detail: "The reload of " + *path + " was pending when its wait ended. Check ranet3 status for the recorded outcome.",
+			Detail: "The reload of " + *path + " was pending when its wait ended. Check ranet3 status --long for the recorded outcome.",
 		}, nil
 	} else if err != nil {
 		return control.Result{}, err

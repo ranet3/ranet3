@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-21
+updated: 2026-12-24
 order: 30
 ---
 
@@ -1193,9 +1193,9 @@ For a pending reload the node sets the status first, then emits the deferred
 this event carries `state`. For this request only a later successful completion
 can supply `applied`.
 
-If shutdown leaves the proposed table unjudged, the outcome records the stop in
-`err` without a `stage` or a `trust.refused` event for the stop. Both `err` and
-the refusal in status carry the same
+If shutdown leaves the proposed table of a pending reload unjudged, the outcome
+records the stop in `err` without a `stage` or a `trust.refused` event for the
+stop. Both `err` and the refusal in status carry the same
 [stop reason and any accompanying errors](../reloading.md#a-pending-reload).
 
 On success, `applied` lists the blocks the reload changed in place, separated by
@@ -1324,10 +1324,14 @@ delivery. A `node.up` carries `cause=request`. A repeated `down` or `up` records
 no move.
 
 A failed flag write, check or repair puts `err` on `control.verb`. A directory
-sync warning goes to the log. The `down` command requests withdrawal only on a
-transition with a reconciler. For both `down` and `disable reconciler`, neither
-the command nor its `control.verb` reports a later withdrawal failure. Check the
-`Kernel:` note for the last pass's error and `ranet3 status --long` or
+sync warning goes to the log. With a reconciler, the `down` command requests
+withdrawal on a transition, and on a repeat once the daemon has begun to stop.
+Where the daemon stops after a failure of the mesh, `down` and
+`disable reconciler` can wait for the last withdrawal and fail, as
+[taking a node off the mesh](../control-socket.md#taking-a-node-off-the-mesh)
+describes, and that error is the `err` of their `control.verb`. Otherwise
+neither the command nor its `control.verb` reports a later withdrawal failure.
+Check the `Kernel:` note for the last pass's error and `ranet3 status --long` or
 `kernel.err` in status JSON for details.
 
 A `control.verb` carries the caller's uid and pid where known. Its `peer`

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -282,6 +283,43 @@ func TestRoutesHoldALANTheOverlayMovedTowardLeavesOutside(t *testing.T) {
 	}
 	if got, want := held(), []string{"1 [[203.0.113.128/25 3fff::/20]]", "0 []"}; !slices.Equal(got, want) {
 		t.Fatalf("letting go of the second overlay recorded %q, want %q", got, want)
+	}
+}
+
+// snapshotWaits reports whether a Snapshot of the source waits for noneMu
+func snapshotWaits() bool {
+	stacks := make([]byte, 1<<20)
+	n := runtime.Stack(stacks, true)
+	for goroutine := range strings.SplitSeq(string(stacks[:n]), "\n\n") {
+		if strings.Contains(goroutine, "[sync.Mutex.Lock") && strings.Contains(goroutine, "(*routeSource).Snapshot") {
+			return true
+		}
+	}
+	return false
+}
+
+// A Snapshot reads the overlays in the hold of noneMu that reads the none
+// sets, so one that waits for it across a reload holds back a LAN that an
+// overlay of the reload leaves outside
+func TestSnapshotReadsTheOverlaysBesideTheNoneSets(t *testing.T) {
+	table := netstack.NewRouteTable()
+	lan := netip.MustParsePrefix("203.0.113.16/28")
+	orderLearn(table, lan)
+	f := orderFilter(t, table, &fakeBorder{}, nil)
+	src := f.Routes(table)
+	handed := make(chan []sadr.Route[*netstack.Peer], 1)
+	f.noneMu.Lock()
+	go func() { handed <- src.Snapshot() }()
+	for deadline := time.Now().Add(orderWake); !snapshotWaits(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			f.noneMu.Unlock()
+			t.Fatal("the snapshot did not come to wait for the none sets")
+		}
+	}
+	f.config.Store(&egress.Border{Overlay: orderOverlay, Toward: [][]schema.Prefix{{schema.MustPrefix("203.0.113.128/25"), schema.MustPrefix("3fff::/20")}}})
+	f.noneMu.Unlock()
+	if got := <-handed; !hands(got, lan, true) {
+		t.Fatalf("the source hands %v, want a hold at %s, which an overlay the filter holds leaves outside and the none sets hold", got, lan)
 	}
 }
 

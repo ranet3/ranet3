@@ -29,9 +29,21 @@ func (r *reader) writeCommands() []*cobra.Command {
 	commands := []*cobra.Command{
 		r.subsystemCommand("disable", "Disable a subsystem", `The subsystem stays stopped until it is enabled again or the node
 restarts, and a reload does not start it. A node refuses the command for
-a subsystem it does not run.`, false),
+a subsystem it does not run.
+
+A disable of the reconciler can cut short the pass wait of a reload,
+an up or an enable. It waits for no pass and does not report a later
+withdrawal failure. The exception is a daemon that stops after a
+failure of the mesh. A disable that finds the reconciler's last
+withdrawal begun waits for it, and fails if that withdrawal failed or
+left the kill switch, or if the command's wait ends first.
+
+The daemon can drop the reply while work continues.
+
+See "A pending reload" on the reloading page for pass waits.`, false),
 		r.subsystemCommand("enable", "Enable a subsystem", `This starts a disabled subsystem. The node must be up and configured
-to run that subsystem.
+to run that subsystem. A node that is stopping does not start the
+reconciler.
 
 Under cap.table.sourced, starting the reconciler requires a
 successful pass. If the pass fails or the start is withdrawn,
@@ -49,11 +61,17 @@ See "A pending reload" on the reloading page for the pass wait.`, true),
 reboots until ranet3 up. If the node cannot write the flag before
 leaving the mesh, it stays up.
 
-The node stops dialing, answering and speaking Babel. The daemon,
-its tun, the control socket and the metrics stay. On the move from
-up to down, the node asks its reconciler, if any, to withdraw its
-routes, rules, addresses and kill switch. Withdrawal is asynchronous.
-The command does not report a later withdrawal failure.
+On leaving the mesh the node closes every session, trying to send an
+IKE Delete for each, and stops dialing, answering and speaking Babel.
+The daemon, its tun, the control socket and the metrics stay. On the
+move from up to down, and on a repeated down once the daemon has begun
+to stop, the node asks its reconciler, if any, to withdraw its routes,
+rules, addresses and kill switch. The command waits for no pass and
+does not report a later withdrawal failure. The exception is a daemon
+that stops after a failure of the mesh. A down that finds the
+reconciler's last withdrawal begun waits for it, and fails if that
+withdrawal failed or left the kill switch, or if the command's wait
+ends first.
 
 On Linux with cap.table, see "The overlay while a node is down" on
 the routing page for the down set the reconciler leaves unless
@@ -73,8 +91,10 @@ Disabled subsystems stay disabled. If up starts the reconciler, its
 next pass handles the addresses, rules, routes and kill switch. Under
 cap.table.sourced, up waits for that pass. If the pass fails or
 the start is withdrawn, up fails. The daemon marks the node down
-again and asks the reconciler to stop. An unfinished pass can still
-write to the kernel. Route withdrawal and cleanup may still be due.
+again and asks the reconciler to stop, which waits as a down does
+where the daemon stops after a failure of the mesh. An unfinished
+pass can still write to the kernel. Route withdrawal and cleanup may
+still be due.
 
 If up cannot remove the down flag after a committed start, the node
 stays down. On success the node resumes Babel, answering and dialing

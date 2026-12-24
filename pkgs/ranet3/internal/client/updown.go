@@ -142,6 +142,10 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	applyErr := c.applyInstalledLocked(wait)
 	c.runningMu.Unlock()
 	if applyErr == nil {
+		// a start that waits for no pass succeeds even where the daemon began to stop during it
+		applyErr = c.refuseWhileStopping("go up")
+	}
+	if applyErr == nil {
 		// a flag somebody removed during the pass is gone, which is all up asks of it
 		if err := os.Remove(flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			applyErr = fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
@@ -152,7 +156,8 @@ func (c *Client) up(ctx context.Context, asked time.Time) (result control.Result
 	if applyErr != nil {
 		c.downSince.Store(since)
 		c.runningMu.Lock()
-		stopErr := c.applyInstalledLocked(wait)
+		// the start's wait may have ended, so the caller's own limits the wait for the last withdrawal, as a down's does
+		stopErr := c.applyInstalledLocked(ctx)
 		c.runningMu.Unlock()
 		c.leave()
 		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
@@ -181,7 +186,7 @@ func (c *Client) IsDown() bool { return c.downSince.Load() != nil }
 // an up node holds what its file and the stopped set say
 // the filter stays, since a down node's kernel still forwards and its services still trust mesh sources
 // on a start, wait limits how long the caller waits for the reconciler's pass
-// the pass can outlast that wait, and a stop ignores it
+// the pass can outlast that wait, and a stop uses it only to wait for the last withdrawal of a failed mesh
 // c.runningMu is held
 func (c *Client) applyInstalledLocked(wait context.Context) error {
 	up := c.downSince.Load() == nil

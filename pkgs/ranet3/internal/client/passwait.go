@@ -74,19 +74,19 @@ func (c *Client) lockAhead() {
 	c.waitMu.Unlock()
 }
 
-// awaitPass prefers an answer ready on entry. If cancellation wins later,
-// left means the caller took no answer, even if one is now ready.
+// awaitPass takes an answer that is there as the wait ends. left means that
+// none was.
 func awaitPass(wait context.Context, answer <-chan error) (left bool, err error) {
 	select {
 	case err := <-answer:
 		return false, err
-	default:
-	}
-	select {
-	case err := <-answer:
-		return false, err
 	case <-wait.Done():
-		return true, nil
+		select {
+		case err := <-answer:
+			return false, err
+		default:
+			return true, nil
+		}
 	}
 }
 
@@ -114,7 +114,7 @@ func (c *Client) refuseWhilePending(verb string) error {
 	if c.pending.refusal != nil {
 		reason = "was refused and still waits for the reconciler's decision on the cap.table before the reload to be recorded"
 	}
-	return fmt.Errorf("control: the reload of %s asked at %s %s, so this node cannot %s until ranet3 status shows how that reload ended",
+	return fmt.Errorf("control: the reload of %s asked at %s %s, so this node cannot %s until ranet3 status --long shows how that reload ended",
 		c.pending.run.path, stamp(c.pending.run.asked), reason, verb)
 }
 

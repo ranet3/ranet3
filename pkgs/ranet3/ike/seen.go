@@ -81,14 +81,7 @@ func (s *Session) announcedIn(inner []RawPayload) bool {
 // Without mutual announcement, a question gets an INFORMATIONAL response without an observation.
 func (s *Session) Announced() bool { return s.announced }
 
-// Seen returns the last accepted observation, or the zero SeenAddress before the first, and a channel that closes on the next accepted observation
-func (s *Session) Seen() (SeenAddress, <-chan struct{}) {
-	s.seenMu.Lock()
-	defer s.seenMu.Unlock()
-	return s.seen, s.seenNext
-}
-
-// SeenState reads the NAT and the last accepted observation together
+// SeenState reads the NAT and the last accepted observation together, the zero SeenAddress before the first
 // a network change leaves the NAT unknown and the observation in place
 func (s *Session) SeenState() (NAT, SeenAddress) {
 	s.seenMu.Lock()
@@ -166,21 +159,11 @@ func (s *Session) askedWithin() bool {
 	return !s.seenAsked.IsZero() && time.Since(s.seenAsked) < seenAskInterval
 }
 
-// The IKE_SA_INIT hashes describe only the original path (RFC 7296 section 2.23).
-// A network change invalidates the NAT comparison but preserves the last accepted observation.
-func (s *Session) NetworkChanged() {
-	s.seenMu.Lock()
-	defer s.seenMu.Unlock()
-	s.seenGen++
-	s.nat = NATUnknown
-}
-
 // Run reports the claim before the first send, which can block.
 // The interval starts at firstOut, possibly on a retry, and expires at equality.
 func (s *Session) startQuestion(told func(SeenAsk)) (*pendingRequest, error) {
 	question := []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_SEEN_ADDRESS})}}
 	answered := make(chan struct{})
-	// With fragmentation negotiated, this small request fits the floor and needs no path lookup before the claim.
 	pending, err := s.startRequest(&localRequest{exchange: INFORMATIONAL, inner: question, result: make(chan requestResult, 1), dpd: true, seen: true,
 		answered: answered, wentOut: s.markAsked, claimed: func() { told(SeenAsk{Answered: answered}) }, floor: true})
 	if err != nil {
@@ -196,7 +179,7 @@ func (s *Session) markAsked(at time.Time) {
 	s.seenAsked = at
 }
 
-// The session and hub generations must still match those of the first successful send.
+// The hub's network count must still match that of the first successful send.
 // A network change can share the send's timestamp, so timestamps alone cannot establish freshness.
 func (s *Session) noteSeen(question *pendingRequest, inner []RawPayload, endpoint transport.Endpoint, arrived time.Time) {
 	if question.firstOut.IsZero() {
@@ -231,21 +214,17 @@ func (s *Session) noteSeen(question *pendingRequest, inner []RawPayload, endpoin
 		}
 	}
 	s.seenMu.Lock()
-	stale := question.seenGen != s.seenGen || question.hubGen != s.hub.Network()
-	taken := s.seenNext
+	stale := question.hubGen != s.hub.Network()
 	if !stale {
 		s.seen = SeenAddress{Address: seen, Local: local, At: arrived}
 		s.nat, s.natGen = nat, question.hubGen
-		s.seenNext = make(chan struct{})
 	}
 	s.seenMu.Unlock()
 	if stale {
 		slog.Debug("ike dropped an answer to a question sent before the host's network changed", "peer", s.mux.Endpoint(), "address", seen)
 		return
 	}
-	// the event goes before the channel closes, so whoever waits on it finds the answer recorded
 	s.emit("ike.seen", slog.String("address", seen.String()), slog.String("local", localText), slog.String("nat", nat.String()))
-	close(taken)
 }
 
 // seenAnswer answers a question inner carries with the source of the datagram that carried it, and is empty where inner asks none or the peer did not announce the ability

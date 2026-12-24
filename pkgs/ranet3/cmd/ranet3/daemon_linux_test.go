@@ -2551,6 +2551,20 @@ func (l heldLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// heldRecord runs held ahead of each record of message, outside the lock of the handler that writes it
+type heldRecord struct {
+	slog.Handler
+	message string
+	held    func()
+}
+
+func (h heldRecord) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == h.message {
+		h.held()
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
 // A SIGTERM beside a filter request its host did not read back takes the kill switch as the stop somebody asked for, whichever
 // of the two came first, until the daemon has begun to stop for the failure, behind which the switch stays. The exit status is
 // 0 only where the signal came first.
@@ -2749,6 +2763,147 @@ func TestDaemonDownBesideAFailedMeshReleasesTheKillSwitchOrSaysItStands(t *testi
 			})
 		}
 	}
+}
+
+// An up without a key that a failure of the mesh overtakes during its start of the reconciler is refused, though that start
+// waits for no pass. The down's flag stays, so the next start comes up down and runs no kill switch.
+func TestUpOvertakenByAFailedMeshWithNoKey(t *testing.T) {
+	ownNamespace(t, func(t *testing.T) {
+		warnLog(t)
+		f := writeDaemon(t, leafCaps)
+		was := before(t)
+		var parts daemonParts
+		code := admitted(t, f, parts.stages(), &parts.bus, kernel.FallbackHolding)
+		if status, answer := ask(t, f.opts.controlPath, http.MethodPost, control.PathDown, &control.Request{}); status != http.StatusOK {
+			t.Fatalf("down answered %d %q", status, answer)
+		}
+		waitTill(t, "the down's withdrawal", func() bool { return len(switchChains(t)) == 0 })
+		reached, release := make(chan struct{}), make(chan struct{})
+		reconciler := client.ReconcilerOf(parts.routes.Load())
+		enable := reconciler.Enable
+		reconciler.Enable = func(ctx context.Context, on bool) error {
+			if on {
+				close(reached)
+				<-release
+			}
+			return enable(ctx, on)
+		}
+		node := parts.node.Load()
+		node.SetReconciler(reconciler)
+		replied := make(chan error, 1)
+		go func() {
+			_, err := node.Up(context.Background())
+			replied <- err
+		}()
+		waitClosed(t, "the up's start of the reconciler", reached)
+		if err := netnstest.DelLink(daemonTUN); err != nil {
+			t.Fatal(err)
+		}
+		waitTill(t, "the stop for the failure behind the up", func() bool {
+			return slices.ContainsFunc(goroutines(), func(g string) bool {
+				status, _, _ := strings.Cut(g, "\n")
+				return strings.Contains(status, "[sync.Mutex.Lock") && strings.Contains(g, stackName((*client.Client).BeginStop))
+			})
+		})
+		close(release)
+		if err := <-replied; err == nil || !strings.Contains(err.Error(), "this node is stopping, so it cannot go up") {
+			t.Errorf("the up the failure overtook answered %v, want the refusal of a node that is stopping", err)
+		}
+		if got := exited(t, code); got != 1 {
+			t.Errorf("the daemon whose mesh failed exited %d, want 1", got)
+		}
+		if _, err := os.Stat(filepath.Join(f.opts.stateDir, "down")); err != nil {
+			t.Errorf("the up the failure overtook did not keep the down's flag: %v", err)
+		}
+		var again atomic.Pointer[events.Bus]
+		code = runAsync(f, watched(&again))
+		waitTill(t, "the next start", func() bool { return recorded(&again, "daemon.started") != 0 })
+		if downs, chains := recorded(&again, "node.down"), switchChains(t); downs != 1 || len(chains) != 0 {
+			t.Errorf("the next start recorded %d downs and runs the kill switch's chains %q, want the flag's down and none", downs, chains)
+		}
+		signalSelf(t, syscall.SIGTERM)
+		if got := exited(t, code); got != 0 {
+			t.Errorf("the next start exited %d after SIGTERM", got)
+		}
+		leftNothing(t, f, was)
+	})
+}
+
+// A pending reload that resumes and stops the node on its last filter request has its end recorded, and the stop announced,
+// before the daemon exits. The reconciler, the exit and the antispoof filter wait for neither.
+func TestDaemonExitsBehindTheEndOfThePendingReloadThatStoppedIt(t *testing.T) {
+	const refused = "reload that outlasted its wait for the reconciler is refused"
+	ownNamespace(t, func(t *testing.T) {
+		logged := &lockedLog{}
+		reached, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer release()
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(heldRecord{Handler: slog.NewTextHandler(logged, nil), message: refused, held: func() { close(reached); <-resume }}))
+		f := writeDaemon(t, exitCaps)
+		file, err := os.ReadFile(f.opts.configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		was := before(t)
+		var parts daemonParts
+		code := runAsync(f, parts.stages())
+		waitTill(t, "the start", func() bool { return recorded(&parts.bus, "daemon.started") != 0 })
+		node := parts.node.Load()
+		answer := make(chan error, 1)
+		reconciler := client.ReconcilerOf(parts.routes.Load())
+		hand := reconciler.Table
+		reconciler.Table = func(table kernel.Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
+			if _, err := hand(table, overlay, announced); err != nil {
+				return nil, err
+			}
+			// the reconciler owes a table without a sourced key no answer, so this one is the test's
+			return answer, nil
+		}
+		node.SetReconciler(reconciler)
+		// an exit's node takes no reload that moves its mesh addresses, so the sweep moves cap.table
+		moved := strings.Replace(string(file), "addresses: [", "reconcile: 45s\n    addresses: [", 1) + exempt
+		if err := os.WriteFile(f.opts.configPath, []byte(moved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signalSelf(t, syscall.SIGHUP)
+		reloads := func() []control.Event {
+			return parts.bus.Load().Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.reload" }, 0)
+		}
+		waitWithin(t, "the reload's first event", 2*control.PassWait, func() bool { return len(reloads()) != 0 })
+		if first := reloads()[0]; first.Attrs["state"] != control.ReloadPending {
+			t.Fatalf("the reload was recorded as %v, want it pending:\n%s", first.Attrs, logged.String())
+		}
+		node.SetBorder(unreadFilter{BorderFilter: parts.border.Load(), held: func() {}})
+		answer <- nil
+		waitClosed(t, "the reload's end", reached)
+		waitTill(t, "the withdrawals while the reload's end is held", func() bool {
+			return !slices.ContainsFunc([]string{"kernel reconciler withdrawn", "egress translator withdrawn", "antispoof filter is leaving its chains after the mesh failed"},
+				func(line string) bool { return !strings.Contains(logged.String(), line) })
+		})
+		waitTill(t, "the daemon to return or to wait for the reload's end", func() bool { return len(code) != 0 || waitsIn((*daemon).run) })
+		if len(code) != 0 {
+			t.Error("the daemon returned while the end of the reload that stopped it was held")
+		}
+		release()
+		if got := exited(t, code); got != 1 {
+			t.Errorf("the daemon that stopped itself exited %d, want 1", got)
+		}
+		if ends, stops := len(reloads()), recorded(&parts.bus, "daemon.stopping"); ends != 2 || stops != 1 || !strings.Contains(logged.String(), refused) {
+			t.Errorf("the daemon returned with %d of the reload's 2 events and %d stops recorded:\n%s", ends, stops, logged.String())
+		}
+		if reload := node.Status().Reload; reload == nil || reload.State != control.ReloadRefused || !strings.Contains(reload.Error, "the host read nothing back") {
+			t.Errorf("the status shows the reload as %+v, want it refused for the unread request", reload)
+		}
+		var again atomic.Pointer[events.Bus]
+		code = runAsync(f, watched(&again))
+		waitTill(t, "the next start", func() bool { return recorded(&again, "daemon.started") != 0 })
+		signalSelf(t, syscall.SIGTERM)
+		if got := exited(t, code); got != 0 {
+			t.Errorf("the next start exited %d after SIGTERM", got)
+		}
+		leftNothing(t, f, was)
+	})
 }
 
 // waitClosed waits for reached to close, failing t after daemonSettle

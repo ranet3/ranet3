@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-21
+updated: 2026-12-24
 order: 70
 ---
 
@@ -144,8 +144,7 @@ wait's timeout error reads
 A `down` or `disable reconciler`, even a repeat, can cut a pass wait short
 without gaining priority for the lock. The daemon's stop can also cut it short.
 Ending the wait alone leaves the table with the reconciler. On either wait a
-reload takes an answer already available when it starts waiting. An answer
-arriving as the wait ends can also win.
+reload takes an answer that is there as the wait ends.
 
 On a running node a socket reload needs a configured path, and `up` and `down`
 need a state directory. The node makes the following checks under the lock.
@@ -157,9 +156,9 @@ need a state directory. The node makes the following checks under the lock.
   for time left, even if the reconciler is disabled.
 - For `enable` it checks that the subsystem is configured, then refuses if the
   node is down, even for an enabled subsystem. On a node that is up, only a
-  request to start a disabled reconciler checks for an outstanding reload and
-  then for time left. Other subsystems skip both checks. An already enabled
-  subsystem reports success.
+  request to start a disabled reconciler checks for shutdown, then for an
+  outstanding reload and then for time left. Other subsystems skip these checks.
+  An already enabled subsystem reports success.
 
 If no time remains at the check, the node says earlier commands held it too long
 and starts nothing, even without a sourced key. A reload refused at any of these
@@ -209,9 +208,13 @@ The refusal preserves any extra context or error received with the notice,
 including a failure to restore the previous policy.
 
 If a step fails after confirmation but before publication, the daemon keeps the
-previous configuration selected and asks for its table back. The reconciler can
-refuse that request too. If the daemon ends this wait without taking the answer
-and records `restoring`, the reload is already refused. The refusal includes
+previous configuration selected. It asks for the previous table back unless the
+filter took its request behind the new table and the readback failed, or a
+filter request ahead of the previous table fails, as
+[prepublication failures](#prepublication-failures) gives. The reconciler can
+refuse the previous table too. If the daemon ends this wait without taking the
+answer and records `restoring`, the reload is already refused. The refusal
+includes
 `config: the daemon has not recorded a result for restoring the previous cap.table`.
 The daemon keeps the original refusal even if restoration succeeds and adds any
 error it gets putting the table, filter or tun MTU back.
@@ -228,10 +231,11 @@ new `overlay` even where a later step failed, until the reconciler takes the old
 table back. A pass already putting it back can still succeed, which gives the
 old `overlay`. If it fails, or the reconciler stops before judging the old
 table, the new `overlay` stands. Where the node left the reload's own table, the
-previous `overlay` stands. It can predate even the last applied reload if that
-reload waited for no pass and its table was superseded before the reconciler
-took it. Nothing pending survives a restart. The next start reads the file as it
-is then.
+`overlay` of the file the node serves stands, even if the reconciler had yet to
+take that file's table. Where a reload refused since that file was applied left
+[its confirmed table](#an-overlay-that-moves-under-captable) with the
+reconciler, that table's `overlay` stands instead. Nothing pending survives a
+restart. The next start reads the file as it is then.
 
 When a reload that outlasted either wait ends, the daemon logs
 `reload of <path> that outlasted its wait for the reconciler is applied` at
@@ -242,10 +246,11 @@ the `Reload` row of `ranet3 status` and the JSON. See also [events](#events).
 
 The check for an outstanding reload refuses the request, including another
 `ranet3 reload`, in both `pending` and `restoring`. The error names the file,
-the UTC request time and the blocked action and directs you to `ranet3 status`.
-For `pending` it says the daemon still has to record the reconciler's decision
-on the proposed table. For `restoring` it says the reload was refused and the
-daemon still has to record the decision on the previous table.
+the UTC request time and the blocked action and directs you to
+`ranet3 status --long`. For `pending` it says the daemon still has to record the
+reconciler's decision on the proposed table. For `restoring` it says the reload
+was refused and the daemon still has to record the decision on the previous
+table.
 
 For `up` and `enable`, only a start of the reconciler with `cap.table.sourced`
 in force waits for a pass. The reconciler refuses such a start until its first
@@ -266,10 +271,11 @@ the daemon still lists the reconciler as disabled. Once the start commits,
 
 On a down node, `up` checks the down flag and restores it if missing. Only then
 does the daemon provisionally clear the down state. Earlier refusals leave the
-node down without asking the reconciler to stop. If admission fails or the
-daemon cannot remove the flag, `up` fails. The daemon marks the node down again
-with the original timestamp and asks the reconciler, if configured, to stop.
-This holds even if the start succeeded before flag removal failed. See
+node down without asking the reconciler to stop. If admission fails, the daemon
+begins to stop before it has removed the flag, or it cannot remove the flag,
+`up` fails. The daemon marks the node down again with the original timestamp and
+asks the reconciler, if configured, to stop. This holds even if the start itself
+succeeded. See
 [Taking a node off the mesh](control-socket.md#taking-a-node-off-the-mesh).
 
 After either command fails, an unfinished pass can still write to the kernel.
@@ -478,8 +484,8 @@ apart from the file the node serves. A way back that fails at the table or at
 the filter, or whose table goes unanswered, counts the same where the overlay
 did not move, with no second overlay for the filter to hold, and so does a
 filter that refuses to go back behind a table the reconciler refused. So does a
-way back that ends at its first request because the filter refused it: the
-reconciler then keeps the reload's table, and the filter stays as the reload
+way back that ends because the filter refused a request ahead of the old table:
+the reconciler then keeps the reload's table, and the filter stays as the reload
 left it. A way back that fails at the tun MTU alone does not count, as
 [prepublication failures](#prepublication-failures) gives. The node keeps
 serving. The state ends once the reconciler has confirmed a later reload's
@@ -592,8 +598,11 @@ count 10 seconds from their own request, as
 that is refused for lack of time and has to be asked again. A reload brings that
 about where it holds the node for longer, which the waits alone allow for about
 15 seconds, or 25 where the device refuses the tun MTU. On a node that is up,
-`up` answers that it is whenever it gets the node. While a reload is pending,
-the next reload and an `up` from down are refused at once.
+`up` answers that it is whenever it gets the node. A reload, an `up` from down
+or a start of a disabled reconciler that gets the node while an earlier reload
+is still `pending` or `restoring` is refused. One sent while the daemon finishes
+a confirmed reload, whose row can still read `pending`, waits for the node and
+can then start.
 
 ## `cap.babel`
 
@@ -902,18 +911,23 @@ after a refused tun MTU, the one that follows a table that
 the table can ask for the very border the filter held before the reload, and a
 failed readback of it stops the node all the same, since the host proved none of
 it. After such a request the daemon moves the table no further, so the table
-stays where the filter's kept request expects it.
+stays where the filter's kept request expects it. The node is then stopping: a
+further reload, an `up`, a `redial` and a start of a disabled reconciler are
+refused, one that waited behind this reload among them, while `down` and
+`disable` still act.
 
 The `daemon.reload` event carries the error in `err` and the step that failed in
-`stage`, `retable`, `reborder` or `tun mtu`. A request the filter refuses before
-it takes it does not close the client. Ahead of the table it ends the reload
-with nothing handed to the reconciler. Behind the table, the daemon asks for the
-previous table back and, once the reconciler has taken it, has the filter follow
-under the old file's border. Overlays an earlier reload left the filter on go
-only where the reconciler confirmed that table. Where the reconciler does not
-take the table, the filter stays as its last request left it, on both overlays
-under the old file's rules. A border the reload leaves unchanged asks the filter
-nothing, unless an earlier reload left the reconciler's table
+`stage`, `retable`, `reborder` or `tun mtu`. The event at the end of `restoring`
+has `retable back` there, as [debug events](development/debug.md#events) gives.
+A request the filter refuses before it takes it does not close the client. Ahead
+of the table it ends the reload with nothing handed to the reconciler. Behind
+the table, the daemon asks for the previous table back and, once the reconciler
+has taken it, has the filter follow under the old file's border. Overlays an
+earlier reload left the filter on go only where the reconciler confirmed that
+table. Where the reconciler does not take the table, the filter stays as its
+last request left it, on both overlays under the old file's rules. A border the
+reload leaves unchanged asks the filter nothing, unless an earlier reload left
+the reconciler's table
 [apart from the served file](#an-overlay-that-moves-under-captable).
 
 Where the device refuses the new tun MTU, the daemon tries to put the prior MTU
@@ -933,14 +947,15 @@ and the row goes from `pending` to `refused`. In each of the 3 the filter then
 runs the old file's rules, which the node still serves, with both overlays held
 where the overlay moved, as
 [an overlay that moves under `cap.table`](#an-overlay-that-moves-under-captable)
-gives. Where the filter refuses the first request of the way back before it
-takes it, the way back ends there, as a reload does ahead of its table. The
-daemon does not ask for the previous table, the reconciler keeps the reload's,
-the filter stays as the reload left it, and the error says the old policy could
-not be restored. A node the way back stopped starts again from the file on disk.
-A start sets the tun MTU as it opens the device. Where the device refuses it
-there too, the start fails, and the service manager keeps trying until the file
-or the host changes.
+gives. Where the way back asks the filter ahead of the old table and the filter
+refuses that request before it takes it, the way back ends there, as a reload
+does ahead of its table. The daemon does not ask for the previous table, the
+reconciler keeps the reload's, the filter stays as the reload left it, and the
+error says the old policy could not be restored. A node the way back stopped
+starts again from the file on disk. A start sets the tun MTU as it opens the
+device. Where the device refuses it there too, the start fails, and
+[the service manager](service.md#restarts-and-the-network) decides whether to
+try again.
 
 A reload refused inside its waits whose way back failed stays in `ranet3 status`
 as a `Reload` row reading `refused`, with the refusal in its note. The node then
@@ -956,8 +971,8 @@ the row stays until the next reload starts, and past that start too while an
 earlier reload's table is still apart from the served file's.
 
 If the daemon handed the reconciler a table, see
-[restoration](routing.md#sourced-routing-on-linux) for the return to the prior
-table on either failure and [A pending reload](#a-pending-reload) for what the
+[restoration](routing.md#sourced-routing-on-linux) for when the daemon asks for
+the prior table back and [A pending reload](#a-pending-reload) for what the
 refusal includes if that return is still outstanding.
 
 ### Checks on the file

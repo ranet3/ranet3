@@ -47,8 +47,7 @@ type localRequest struct {
 	wentOut func(time.Time)
 	// claimed, where set, runs once the request holds its Message ID and before its first send, which may block on the socket, and never where the request does not start
 	claimed func()
-	// The floor shortcut needs negotiated fragmentation and a sealed request that fits the family floor.
-	// The fallback can block on a path lookup before claimed runs.
+	// floor marks a request that fits its family's floor whole under every cipher, so claimed runs before any path lookup, which may block
 	floor bool
 	// lateFrom, where set, is when the peer may have dropped the state the request needs, so a send from then on may reach a peer without it
 	lateFrom time.Time
@@ -67,13 +66,6 @@ type requestResult struct {
 	late bool
 }
 
-// Answer pairs the first send of a request of this end's with the arrival of its authenticated response
-// copies of a request share its Message ID, so the response does not tell which copy reached the peer
-type Answer struct {
-	FirstOut time.Time // the first attempt of which at least one datagram went out without a local error, as it handed its first datagram to the transport
-	Arrived  time.Time // when Run matched the response
-}
-
 type pendingRequest struct {
 	localRequest
 	transmission
@@ -82,11 +74,11 @@ type pendingRequest struct {
 	attempts int
 	// sent counts transmissions. attempts drives the backoff and stops
 	// growing at maxRetransmits, so it cannot also bound the exchange.
-	sent     int
+	sent int
+	// firstOut is the first attempt of which at least one datagram went out without a local error, as it handed its first datagram to the transport
 	firstOut time.Time
-	// retransmissions keep the session and hub generations read before the first successful send
-	seenGen uint64
-	hubGen  uint64
+	// hubGen is the hub's network count read before the first successful send, which retransmissions keep
+	hubGen uint64
 	// lastSent marks the latest attempt before retransmit looks up the path or after a probe cuts the request again, even if the send fails locally
 	lastSent time.Time
 	deadline time.Time
@@ -1282,21 +1274,13 @@ func (p *pendingRequest) beginSend(s *Session, send func([]byte) error) func([]b
 	var sentAt time.Time
 	return func(datagram []byte) error {
 		first := p.firstOut.IsZero()
-		var seenGen, hubGen uint64
-		if first && p.seen {
-			s.seenMu.Lock()
-			seenGen, hubGen = s.seenGen, s.hub.Network()
-			s.seenMu.Unlock()
-		}
+		hubGen := s.hub.Network()
 		if sentAt.IsZero() {
 			sentAt = time.Now()
 		}
 		err := send(datagram)
 		if err == nil && first {
-			p.firstOut = sentAt
-			if p.seen {
-				p.seenGen, p.hubGen = seenGen, hubGen
-			}
+			p.firstOut, p.hubGen = sentAt, hubGen
 			if p.wentOut != nil {
 				p.wentOut(p.firstOut)
 			}
@@ -1490,12 +1474,6 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 		s.emit("ike.endpoint.moved", slog.String("endpoint", source.String()), slog.String("packet", packet))
 	}
 	if matching != nil {
-		// stored before the wake, since a reader woken first would read the answer before and may get no later wake
-		s.lastAnswer.Store(&Answer{FirstOut: matching.firstOut, Arrived: arrived})
-		select {
-		case s.answers <- struct{}{}:
-		default:
-		}
 		s.emit("ike.answer", slog.String("exchange", exchangeName(matching.exchange)), slog.Uint64("message_id", uint64(matching.msgID)),
 			slog.String("first_out", matching.firstOut.Format(time.RFC3339Nano)))
 	}
@@ -1580,9 +1558,9 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	}
 	s.answeredOn(ctx)
 	// a failed reply keeps the session, since the peer retransmits and is answered from the reply kept above
-	// a kept IKE SA's reply goes to the request's source, which need not be the endpoint the record of sends is about, so it neither ends an outage of sends there nor starts one
+	// the reply goes to the request's source, which need not be the endpoint the record of sends is about on a kept IKE SA or at an end that stays, so there it neither ends an outage of sends nor starts one
 	err = s.sendTo(sent.datagrams, source)
-	if !kept {
+	if !kept && !s.moved(source) {
 		s.noteSend(err)
 	}
 	return !kept

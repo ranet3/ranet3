@@ -7,10 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -100,5 +106,51 @@ func TestNATIsAnActionThatTakesAPost(t *testing.T) {
 	bare := served(t, fakeSource{})
 	if answer := post(t, bare.URL+PathDebugNAT, `{"all":true}`); answer.StatusCode != http.StatusNotImplemented {
 		t.Errorf("debug nat on a source without sessions was answered %s", answer.Status)
+	}
+}
+
+// a reason without a text would leave the Answered column without its reason, so each constant of ike's SeenNotAsked has one, and no text is left without its reason
+// ike is type checked without its imports, which leaves the values of its own constants whole
+func TestEveryReasonForAnUnaskedQuestionHasAText(t *testing.T) {
+	paths, err := filepath.Glob("../ike/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := token.NewFileSet()
+	var parsed []*ast.File
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, file)
+	}
+	config := types.Config{Error: func(error) {}}
+	pkg, _ := config.Check("ike", files, parsed, nil)
+	reasons := map[string]bool{}
+	for _, name := range pkg.Scope().Names() {
+		c, ok := pkg.Scope().Lookup(name).(*types.Const)
+		if !ok {
+			continue
+		}
+		if named, ok := c.Type().(*types.Named); ok && named.Obj().Name() == "SeenNotAsked" {
+			reasons[constant.StringVal(c.Val())] = true
+		}
+	}
+	if len(reasons) == 0 {
+		t.Fatal("ike holds no constant of type SeenNotAsked")
+	}
+	for reason := range reasons {
+		if notAskedAs[reason] == "" {
+			t.Errorf("the reason %q has no text", reason)
+		}
+	}
+	for reason := range notAskedAs {
+		if !reasons[reason] {
+			t.Errorf("the text of %q belongs to no reason of ike", reason)
+		}
 	}
 }
