@@ -258,13 +258,17 @@ func (h *Hub) dropPairs(reason string) {
 // NetworkChanged closes every socket connected to one peer after a move of the host's default or one of its addresses
 // a socket keeps the source address it bound, which may be gone or no longer the one its route picks
 // linux goes on sending from an IPv6 source the host lost
-// Count the change before dropping sockets so a handshake can detect it when a socket closes.
+// the count moves before the closes, so nothing learned before the change holds while they run
+// and again after them, so a send that read the last count leaves by no connected socket from before the change
+// what a question sent during the closes learned is void once they end
 func (h *Hub) NetworkChanged() {
 	h.network.Add(1)
 	h.dropPairs(pairNetworkClose)
+	h.network.Add(1)
 }
 
-// Network is how many times NetworkChanged ran, and 0 for a nil hub
+// Network is a count that each NetworkChanged moves, before and after it closes sockets, and 0 for a nil hub
+// a reader compares two readings for equality alone, since one change moves it more than once
 func (h *Hub) Network() uint64 {
 	if h == nil {
 		return 0

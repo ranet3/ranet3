@@ -126,7 +126,7 @@ type Hub struct {
 	// refused: an operator watching that number for a flood should not see it
 	// move because a peer is holding its mapping open.
 	keepalives atomic.Uint64
-	// network counts the NetworkChanged calls, so a handshake that read it as it began tells whether the host's network moved before it ended
+	// network moves with each NetworkChanged, so a handshake that read it as it began tells whether the host's network moved before it ended
 	network atomic.Uint64
 	// reported is nanoseconds since started for each cause, which is read through time.Since
 	// so it comes from the monotonic clock: on the wall clock a step backwards
