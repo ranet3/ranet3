@@ -55,7 +55,7 @@ const (
 	// activeDPDIntervals leaves one interval for the check to become due and one for its answer, as timed in the limits page's IKE section
 	activeDPDIntervals = 2
 
-	// seenAskInterval is the least time between two questions of one session to its peer of where this end's packets come from
+	// seenAskInterval is the least time between two questions of one session to its peer of where this end's packets come from, while the host's network stays the same
 	seenAskInterval = 30 * time.Second
 	// seenAddressVendor is the Vendor ID payload's data an end sends in IKE_AUTH to say it asks and answers SEEN_ADDRESS
 	seenAddressVendor = "ranet3.com seen address"
@@ -154,7 +154,7 @@ const (
 	SeenOutstanding SeenNotAsked = "outstanding"
 	// SeenHeld is a session whose liveness checks are held back
 	SeenHeld SeenNotAsked = "held"
-	// SeenInterval is a session whose last question first went out within seenAskInterval
+	// SeenInterval is a session whose last question first went out within seenAskInterval, with no change of the host's network since
 	SeenInterval SeenNotAsked = "interval"
 	// SeenLate covers cancellation and a deadline reached by the time Run checks the handoff.
 	SeenLate SeenNotAsked = "late"

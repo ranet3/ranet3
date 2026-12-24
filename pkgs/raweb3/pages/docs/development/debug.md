@@ -468,10 +468,11 @@ The duration flags take the
   the reason otherwise. `unannounced` means the two ends did not negotiate the
   ability in `IKE_AUTH`. `outstanding` means a request was outstanding, `held`
   means liveness checks were held back, and `interval` means the last question
-  first went out less than one interval ago. `late` means the call was canceled
-  or reached its deadline before the session started a question. The session can
-  detect either condition after handoff. `ended` means the session ended. A
-  matched response without an
+  first went out less than one interval ago and this node has
+  [noticed](../platforms.md#moving-hosts) no change of the host's network since.
+  `late` means the call was canceled or reached its deadline before the session
+  started a question. The session can detect either condition after handoff.
+  `ended` means the session ended. A matched response without an
   [accepted observation](../design/protocol-deviations.md#the-address-a-peer-sees)
   leaves `seen` unchanged. The session can accept an observation after the wait.
   Both `debug nat` and `ranet3 sessions` show the last accepted observation
