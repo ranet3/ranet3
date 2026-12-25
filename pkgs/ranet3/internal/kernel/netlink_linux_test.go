@@ -514,12 +514,15 @@ func TestNetlinkReloadRenumberingTheOnlyAddressKeepsAnotherWritersRoutes(t *test
 }
 
 // dumpedAddresses is how many addresses a test dumps while another address comes and goes, more than one datagram of a dump holds
-// interruptedDumps is how many dumps it takes
+// interruptedDumps is how many dumps it takes, and at least that many where it counts them from the first interrupted one
+// churnBite is how long it waits for its churn to interrupt that one
 // churnBiteDumps is how many dumps a test takes at most waiting for its churn to interrupt one
-const dumpedAddresses, interruptedDumps, churnBiteDumps = 512, 100, 1000
+const dumpedAddresses, interruptedDumps, churnBite, churnBiteDumps = 512, 100, time.Minute, 1000
 
 // an address dump that another address coming and going keeps interrupting comes back whole, with no reply the kernel flagged, or as
-// netlink.ErrDumpInterrupted, and never as a table that may miss or repeat an entry
+// netlink.ErrDumpInterrupted, and never as a table that may miss or repeat an entry. A dump comes back interrupted only when
+// every ask of it was, and on a loaded machine the churn can come too seldom for that. So the test waits for the first such dump by
+// time and takes interruptedDumps more after it
 func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real netlink path needs root on linux")
@@ -548,9 +551,14 @@ func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 
 	body := make([]byte, unix.SizeofIfAddrmsg)
 	body[0] = unix.AF_INET
-	awaitInterruptedDump(t, conn, unix.RTM_GETADDR, body)
-	refused := 0
-	for range interruptedDumps {
+	refused, whole, after := 0, 0, 0
+	for deadline := time.Now().Add(churnBite); after < interruptedDumps; {
+		switch {
+		case refused > 0:
+			after++
+		case time.Now().After(deadline):
+			t.Fatalf("none of %d dumps in %s was interrupted, so the churn proved nothing", whole, churnBite)
+		}
 		replies, err := conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
 		if errors.Is(err, netlink.ErrDumpInterrupted) {
 			refused++
@@ -571,11 +579,9 @@ func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 		if held != dumpedAddresses {
 			t.Fatalf("a dump that came back whole holds %d of the %d addresses", held, dumpedAddresses)
 		}
+		whole++
 	}
-	if refused == 0 {
-		t.Fatalf("none of %d dumps was interrupted, so the churn proved nothing", interruptedDumps)
-	}
-	t.Logf("%d of %d dumps were interrupted", refused, interruptedDumps)
+	t.Logf("%d of %d dumps were interrupted", refused, refused+whole)
 }
 
 // the reconciler reads the tun's addresses whole every time while another device's addresses keep changing, since its dumps name
