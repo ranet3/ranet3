@@ -258,9 +258,9 @@ func (h *Hub) dropPairs(reason string) {
 // NetworkChanged closes every socket connected to one peer after a move of the host's default or one of its addresses
 // a socket keeps the source address it bound, which may be gone or no longer the one its route picks
 // linux goes on sending from an IPv6 source the host lost
-// the count moves before the closes, so nothing learned before the change holds while they run
+// the count moves before the closes, so whoever reads it while they run goes by no NAT result from before the change
 // and again after them, so a send that read the last count leaves by no connected socket from before the change
-// what a question sent during the closes learned is void once they end
+// the NAT result of a question sent during the closes ends with them, while the address its answer gave stays, and so does an endpoint a session moved to by it
 func (h *Hub) NetworkChanged() {
 	h.network.Add(1)
 	h.dropPairs(pairNetworkClose)
