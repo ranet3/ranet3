@@ -60,12 +60,12 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 }
 
 // A start refused beside another program's sourced rule names a kill switch it saw standing, or one that may still stand since
-// it could not be listed, and the way past the refusal, on a node that is down too
+// it could not be listed, and the way past the refusal with what bars it, on a node that is down too
 func TestRefusedSourcedStartNamesTheKillSwitchThatStands(t *testing.T) {
 	const (
 		refusal = "kernel: foreign sourced occupant"
 		where   = "nftables table inet ranet3"
-		past    = ", which a start without cap.table.sourced takes over or deletes"
+		past    = ", which a start without cap.table.sourced takes over or deletes, or says why it leaves it"
 		named   = refusal + ", and a kill switch stands, " + where + past
 		cause   = "no buffer space available"
 	)

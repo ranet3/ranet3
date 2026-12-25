@@ -36,6 +36,8 @@ type Reconciler struct {
 	// Withdrawal can win while the offer is handed or taken, until confirmation
 	// or retirement for reply. On false, wait for the answer. It can be a refusal.
 	Leave func(<-chan error) bool
+	// SwitchConflict is why its passes leave alone the kill switch the table in force asks for, which a reload's answer names
+	SwitchConflict func() error
 	// SegmentsChanged wakes mode 3 after the local SID table changes
 	SegmentsChanged func()
 	// Network wakes it for a change of the host's network
@@ -64,6 +66,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		DropHold:        routes.DropHold,
 		Table:           routes.SetTable,
 		Leave:           routes.LeaveTable,
+		SwitchConflict:  routes.SwitchConflict,
 		SegmentsChanged: routes.SegmentsChanged,
 		Network:         routes.NetworkChanged,
 		Endpoints:       routes.EndpointsChanged,

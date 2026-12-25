@@ -79,7 +79,7 @@
     },
     {
       "chain": "routed",
-      "spec": "counter drop",
+      "spec": "counter drop, managed by the owner of table ranet3switch",
       "packets": 12,
       "bytes": 720
     }

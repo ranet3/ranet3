@@ -4,6 +4,7 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -44,7 +45,7 @@ func (v *ruleView) list() {
 		v.broken = true
 		return
 	}
-	v.rules, v.broken = rules, false
+	v.rules, v.broken = v.r.ownRules(rules), false
 }
 
 // reread lists the rules again after a write that failed, unless the pass already knows nothing more
@@ -268,7 +269,12 @@ func (r *Reconciler) enterRules(network passNetwork) *ruleView {
 	if v.list(); !v.broken {
 		r.noteDeleted(v.rules)
 	}
-	if v.broken || v.runs() {
+	if !v.broken && v.runs() {
+		return v
+	}
+	// what follows writes rules ahead of the pass's own read of the switch
+	v.staged = r.changeable(v, v.staged)
+	if v.broken {
 		return v
 	}
 	v.staging = true
@@ -316,6 +322,47 @@ func (r *Reconciler) noteDeleted(listed []Rule) {
 		}
 	}
 	r.warnedDeleted.end()
+}
+
+// ownRules is rules but for the switch's while this process does not manage the switch, whose rules then stay as they are, and with
+// them the lookups of main for the uplink's sources where sourcesLeft
+func (r *Reconciler) ownRules(rules []Rule) []Rule {
+	if !r.switchElsewhere {
+		return rules
+	}
+	return slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return isSwitchRule(rule) || r.sourcesLeft && isSourceRule(rule) })
+}
+
+// changeable is ruleSet as the pass may bring the view to it. A pass that would add or delete a rule of the switch reads right ahead
+// of it whether the switch is still this process's, and one that changes none reads nothing. Where the switch is not, or that read
+// fails, neither the set nor the view holds its rules to the pass's end, so the pass leaves each that stands and adds none. Without
+// cap.exit the set lacks 5405 and 5435 too, by which the host answers from the uplink's addresses ahead of a 5450, so those that
+// stand stay with the switch's rules (sourcesLeft).
+func (r *Reconciler) changeable(v *ruleView, ruleSet []Rule) []Rule {
+	manager, ok := r.sw.(switchManager)
+	if !ok {
+		return ruleSet
+	}
+	changes := slices.ContainsFunc(ruleSet, func(rule Rule) bool { return isSwitchRule(rule) && !v.has(rule) }) ||
+		slices.ContainsFunc(v.rules, func(rule Rule) bool { return isSwitchRule(rule) && !slices.Contains(ruleSet, rule) })
+	// the write of the switch may have found it another's since the pass's claim
+	managed := !r.switchElsewhere && manager.managesSwitch()
+	if managed && changes {
+		var err error
+		if managed, err = manager.claimSwitch(false); err == nil && !managed {
+			err = errors.New("the switch stopped being this process's during the pass")
+		}
+		if err != nil {
+			v.errs = append(v.errs, fmt.Errorf("leave the kill switch's rules as they are: %w", err))
+		}
+	}
+	r.switchElsewhere = !managed
+	if !managed && !r.sourcesLeft && r.table.Mode() == nil && slices.ContainsFunc(v.rules, isSourceRule) {
+		rules, _, err := manager.standingSwitchRules()
+		r.sourcesLeft = err != nil || rules != ""
+	}
+	v.rules = r.ownRules(v.rules)
+	return r.ownRules(ruleSet)
 }
 
 // refuses reports whether the configured mode refuses where its exit does not answer, fallback = "none", written or unwritten in
@@ -612,7 +659,7 @@ func (r *Reconciler) releaseRules(v *ruleView, ruleSet []Rule, refusing bool) {
 		v.reread()
 		return
 	}
-	v.rules = reread
+	v.rules = r.ownRules(reread)
 	if missing := slices.DeleteFunc(slices.Clone(ruleSet), func(rule Rule) bool { return stepOf(rule.Priority, refusing) == stepLate || v.has(rule) }); len(missing) > 0 {
 		v.errs = append(v.errs, fmt.Errorf("the rules reread after the release's adds lack %s", ruleNames(missing)))
 		v.failed = true

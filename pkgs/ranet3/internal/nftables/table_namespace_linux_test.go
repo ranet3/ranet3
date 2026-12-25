@@ -323,7 +323,7 @@ func TestNftablesWithdrawalExhaustsGenerationRetries(t *testing.T) {
 		calls++
 		return gen + calls, err
 	}
-	removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, movingGeneration)
+	removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, nil, movingGeneration)
 	if !errors.Is(err, unix.EAGAIN) || removed || calls != 6 {
 		t.Fatalf("generation retry exhaustion answered removed=%v, err=%v after %d reads, want EAGAIN after six", removed, err, calls)
 	}
@@ -337,6 +337,36 @@ func TestNftablesWithdrawalExhaustsGenerationRetries(t *testing.T) {
 	}
 	if removed, err := h.Withdraw(conn, Scope{Chains: []string{chain.Name}}); !removed || err != nil || !tableGone(t, conn) {
 		t.Fatalf("a fresh pass answered removed=%v, err=%v", removed, err)
+	}
+}
+
+// A withdrawal that judges what it deletes outlasts ten listings another
+// program's transactions overtake, judging each anew, and deletes behind the
+// first that none does.
+func TestNftablesJudgedWithdrawalOutlastsAMovingGeneration(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn := dial(t)
+	var h Hold
+	t.Cleanup(h.Release)
+	chain := Chain{Table: Table, Name: "owned", Hook: NoHook}
+	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), chain.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatal(err)
+	}
+	calls, judged := uint32(0), 0
+	moving := func() (uint32, error) {
+		generation, err := conn.Generation()
+		// two reads of the generation go with each listing
+		if calls++; calls <= 20 {
+			generation += calls
+		}
+		return generation, err
+	}
+	judge := func([]string, []Installed) error { judged++; return nil }
+	if removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, judge, moving); !removed || err != nil || judged != 11 || !tableGone(t, conn) {
+		t.Errorf("the withdrawal answered removed=%v, err=%v after %d judgments, want the table gone after eleven", removed, err, judged)
 	}
 }
 
@@ -362,7 +392,7 @@ func TestNftablesLastWithdrawalReportsTheKernelsRefusal(t *testing.T) {
 	}
 	// the kernel has not reached this one, so it refuses a transaction guarded by it, and it reads the same each time
 	ahead := func() (uint32, error) { return generation + 1, nil }
-	if removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, ahead); removed || !errors.Is(err, unix.ERESTART) {
+	if removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, nil, ahead); removed || !errors.Is(err, unix.ERESTART) {
 		t.Errorf("the withdrawal whose delete the kernel refused answered removed=%v, err=%v, want ERESTART", removed, err)
 	}
 	if n, got := counted(t, conn), held(t, conn); n != 1 || !slices.Equal(got, []string{chain.Name}) {
@@ -451,8 +481,8 @@ func TestNftablesWithdrawalOfASetAnotherWriterUsesFails(t *testing.T) {
 	}
 }
 
-// tableOwner and tablePersist are nf_tables' owner and persist flags of a table
-const tableOwner, tablePersist = 0x2, 0x4
+// tablePersist is NFT_TABLE_F_PERSIST
+const tablePersist = 0x4
 
 // orphanedFix, liveOwner and livePersistentOwner end the fault a read notes
 // for a table that outlived its owner under the persist flag, for one a socket

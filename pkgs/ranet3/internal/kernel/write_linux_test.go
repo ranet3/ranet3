@@ -45,13 +45,21 @@ func (f *fakeNetlink) link(uint32, string) (linkInfo, error) { return linkInfo{}
 
 func (f *fakeNetlink) Close() error { return nil }
 
+// managing is the part in the kill switch of a process that manages it, with no socket, for a platform over a recorded
+// conversation whose Rules a test reads whole
+func managing() *SwitchOwner { return &SwitchOwner{held: true} }
+
+// switchless is that of a process on a kernel without nf_tables, for a reconciler over such a platform
+func switchless() *SwitchOwner { return &SwitchOwner{unopened: unix.EPROTONOSUPPORT} }
+
 func writePlatform(t *testing.T) (*netlinkPlatform, *fakeNetlink) {
 	t.Helper()
 	conn := &fakeNetlink{}
 	plat := &netlinkPlatform{
 		table: Table{ID: 200, Proto: DefaultProtocol}, rt: Runtime{Interface: "ranet0"},
-		index: 7,
-		conn:  conn,
+		index:    7,
+		conn:     conn,
+		switched: managing(),
 	}
 	plat.openWatch = func() (addrWatch, error) { return &fakeWatch{}, nil }
 	return plat, conn

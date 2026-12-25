@@ -1000,7 +1000,7 @@ func TestNetlinkReconcileRetryLeavesForeignRouteAndRule(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		foreign := &netlinkPlatform{
 			table: Table{ID: DefaultTable, Proto: DefaultProtocol + 1},
-			rt:    Runtime{Interface: device}, index: owned.index, conn: conn,
+			rt:    Runtime{Interface: device}, index: owned.index, conn: conn, switched: managing(),
 		}
 		rule := Rule{Family: FamilyIPv4, Priority: 7000, action: actionUnreachable}
 		if err := foreign.AddRule(rule); err != nil {

@@ -232,8 +232,8 @@ func deleteLoops(host Host, sock rtSocket, loopback int, keys []netip.Prefix) er
 
 // DeleteFallback deletes the rejects an earlier instance left, and its holds
 // at the keys of overlay, for a start that runs no reconciler to delete them or
-// comes up down
-func DeleteFallback(overlay []schema.Prefix) {
+// comes up down. No rule stands beside them, so the protocol names nothing.
+func DeleteFallback(_ *SwitchOwner, _ uint8, overlay []schema.Prefix) {
 	if err := deleteRejects(runningKernel{}, slices.Concat(rejectKeys, overlayKeys(overlay))); err != nil {
 		warnFallbackLeft(rejectsForm, err)
 	}

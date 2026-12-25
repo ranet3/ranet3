@@ -119,7 +119,9 @@ func (p *netlinkPlatform) ruleMessage(rule Rule) []byte {
 // Rules dumps every policy rule and keeps the ones carrying this reconciler's
 // protocol. A rule with no FRA_PROTOCOL, which the kernel's own three built-in
 // rules give back, is somebody else's by definition: this file never writes
-// one without it.
+// one without it. The kill switch's rules it leaves out unless this process
+// manages the switch, since under one protocol they can be another instance's,
+// which neither a pass nor a stop of this one may take away.
 func (p *netlinkPlatform) Rules() ([]Rule, error) {
 	body := make([]byte, sizeofFibRuleHdr)
 	body[0] = unix.AF_UNSPEC
@@ -131,9 +133,13 @@ func (p *netlinkPlatform) Rules() ([]Rule, error) {
 	if err != nil {
 		return nil, err
 	}
+	manages := p.switched.manages()
 	var out []Rule
 	for _, held := range decoded {
 		if rule, ok := p.ownedRule(held); ok {
+			if !manages && isSwitchRule(rule) {
+				continue
+			}
 			// Reserved sourced priorities are never ordinary rules, even
 			// after key removal: the ordinary decoder cannot distinguish
 			// their foreign unread-selector lookalikes for safe deletion.
@@ -264,8 +270,11 @@ func (p *netlinkPlatform) dumpRules() ([]DumpedRule, error) {
 // errRulesUnread is a rule delete's refusal where the rules ahead of the rule could not be read
 var errRulesUnread = errors.New("the rules ahead of it could not be read")
 
-// DelRule deletes rule once a dump shows no foreign rule its delete matches ahead of it
+// DelRule deletes rule once a dump shows no foreign rule its delete matches ahead of it, and, while this process does not manage the kill
+// switch, none of a switch's anywhere (shadowed)
 // Linux deletes the first rule a delete matches, so that rule would go in place of this one
+// Linux names no rule by identity, so one that comes ahead of rule past the dump can still go in its place, and so can one behind it where
+// rule itself goes past the dump
 // where no dump reads it deletes nothing and returns errRulesUnread
 func (p *netlinkPlatform) DelRule(rule Rule) error {
 	all, err := p.dumpRules()
@@ -273,9 +282,14 @@ func (p *netlinkPlatform) DelRule(rule Rule) error {
 		return fmt.Errorf("kernel: delete rule %s: %w: %w", rule, errRulesUnread, err)
 	}
 	if p.shadowed(all, rule) {
-		return fmt.Errorf("kernel: delete rule %s: a foreign rule the delete matches comes ahead of it", rule)
+		return fmt.Errorf("kernel: delete rule %s: the delete matches a foreign rule ahead of it, or one of a kill switch this process does not manage", rule)
 	}
-	_, err = p.conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, p.ruleMessage(rule))
+	return p.sendRuleDelete(rule)
+}
+
+// sendRuleDelete has Linux delete the first rule a delete of rule matches, which the caller has read a dump for
+func (p *netlinkPlatform) sendRuleDelete(rule Rule) error {
+	_, err := p.conn.execute(unix.RTM_DELRULE, unix.NLM_F_ACK, p.ruleMessage(rule))
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
 		return nil
 	}
@@ -286,16 +300,17 @@ func (p *netlinkPlatform) DelRule(rule Rule) error {
 }
 
 // shadowed reports whether a foreign rule a delete of rule matches comes ahead of rule in all
+// while this process does not manage the kill switch, a rule of the switch counts behind rule too, since it goes where the process that
+// manages it deletes rule first
 // a rule of ours a delete matches is left to the caller, as prune rereads after each delete
 func (p *netlinkPlatform) shadowed(all []DumpedRule, rule Rule) bool {
-	deleted := rule.dumped(p.table.Proto)
+	deleted, manages, passed := rule.dumped(p.table.Proto), p.switched.manages(), false
 	for _, held := range all {
-		if held == deleted {
-			return false
-		}
-		if _, ours := p.ownedRule(held); !ours && deleteMatches(held, deleted) {
+		owned, ours := p.ownedRule(held)
+		if (!ours && !passed || ours && !manages && isSwitchRule(owned)) && deleteMatches(held, deleted) {
 			return true
 		}
+		passed = passed || held == deleted
 	}
 	return false
 }

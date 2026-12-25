@@ -205,7 +205,7 @@ func fallbackFixture() *FallbackTable {
 			{Chain: "routed", Spec: "ct direction reply ct protocol tcp ct original proto-dst @tcpports accept"},
 			{Chain: "routed", Spec: "icmp errors 3/11/12 related outside from4 counter accept", Packets: 2, Bytes: 120},
 			{Chain: "routed", Spec: "icmpv6 errors 1-4 related outside from6 counter accept"},
-			{Chain: "routed", Spec: "counter drop", Packets: 12, Bytes: 720},
+			{Chain: "routed", Spec: "counter drop, managed by the owner of table ranet3switch", Packets: 12, Bytes: 720},
 		},
 		Sets: []FallbackTableSet{
 			{Name: "forwarded"},

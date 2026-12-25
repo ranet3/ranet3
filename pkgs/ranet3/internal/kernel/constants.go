@@ -41,6 +41,8 @@ const (
 	// cuts, both families together (cutHolds): a quarter of the mesh's table at
 	// its limit
 	holdPieceBudget = meshRouteKeys / 4
+	// stopClaims is how often a withdrawal asks who manages the switch before it leaves the switch as it stands
+	stopClaims = 3
 )
 
 // The priorities of the policy rules ranet3 derives, in two blocks, one below

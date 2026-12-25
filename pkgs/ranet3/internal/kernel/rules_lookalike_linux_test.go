@@ -174,7 +174,7 @@ func TestRefusalAddOverALookalikeWritesNoRoute(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := &lookalikeRules{}
-			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
+			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn, switched: managing()}
 			var refusals [][]byte
 			for _, rule := range loRefusals() {
 				refusals = append(refusals, plat.ruleMessage(rule))
@@ -224,7 +224,7 @@ func TestRuleAddOverAStandingRuleIsDoneOnlyForItself(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := &lookalikeRules{matches: true}
-			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn}
+			plat := &netlinkPlatform{table: Table{Proto: DefaultProtocol}, conn: conn, switched: managing()}
 			conn.broad = plat.ruleMessage(broad)
 			held := slices.Clone(conn.broad)
 			if row.unread {

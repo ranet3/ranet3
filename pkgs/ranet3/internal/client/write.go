@@ -365,6 +365,11 @@ func (c *Client) Reload(ctx context.Context) (result control.Result, err error) 
 	} else if err != nil {
 		return control.Result{}, err
 	}
-	return control.Result{Acted: []string{*path},
-		Detail: "Re-read " + *path + " and the trust document it names"}, nil
+	detail := "Re-read " + *path + " and the trust document it names"
+	if conflict := c.reconcilerNow().SwitchConflict; conflict != nil {
+		if err := conflict(); err != nil {
+			detail += ". The kill switch was left alone: " + err.Error()
+		}
+	}
+	return control.Result{Acted: []string{*path}, Detail: detail}, nil
 }

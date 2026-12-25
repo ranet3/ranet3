@@ -61,7 +61,7 @@ Fallback, nftables table inet ranet3 chains fallback, output and routed, postrou
   ct direction reply ct protocol tcp ct original proto-dst @tcpports accept
   icmp errors 3/11/12 related outside from4 counter accept  2 packets, 120 B
   icmpv6 errors 1-4 related outside from6 counter accept    0 packets, 0 B
-  counter drop                                              12 packets, 720 B
+  counter drop, managed by the owner of table ranet3switch  12 packets, 720 B
   set forwarded                                             empty
   set lan4                                                  198.51.100.0/25, 203.0.113.64-203.0.113.70
   set lan6                                                  2001:db8:a::/64

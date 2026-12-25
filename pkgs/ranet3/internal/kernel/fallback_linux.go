@@ -23,6 +23,7 @@ import (
 var (
 	_ switcher      = (*netlinkPlatform)(nil)
 	_ switchWatcher = (*netlinkPlatform)(nil)
+	_ switchManager = (*netlinkPlatform)(nil)
 )
 
 // tableForm is the switch's chains in nftables.Table as a log line and a
@@ -35,8 +36,10 @@ var tableForm = fallbackForm{
 
 func (p *netlinkPlatform) form() fallbackForm { return tableForm }
 
-// fallbackDrop is each chain's last line, whose counters status reads summed
-const fallbackDrop = "counter drop"
+// fallbackDrop is each chain's last line, whose counters status reads summed.
+// Its comment marks a switch whose writer owned switchTable, so where nobody
+// owns that table any more, a start may take the switch over or delete it.
+const fallbackDrop = "counter drop, managed by the owner of table " + switchTable
 
 // fallbackChain is the switch's chain at postrouting, which reads the device a
 // packet leaves by (ip_output in ip_output.c, ip6_output in ip6_output.c)
@@ -461,7 +464,12 @@ func (p *netlinkPlatform) unwatchFallback() error {
 // the table is dormant, the write leaves its flags as they are, so a write the
 // host refuses runs none of the table's chains, and the flag is cleared in a
 // transaction of its own once the switch reads back as written (nftables.Wake).
+// It writes only as the switch's owner and never over an unmarked switch, also
+// where only the read for remake finds that one.
 func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
+	if err := p.switched.writable(); err != nil {
+		return err
+	}
 	conn, err := p.watchFallback()
 	if err != nil {
 		return err
@@ -471,11 +479,15 @@ func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 		return err
 	}
 	dormant := nftables.Dormant(tables, unix.NFPROTO_INET)
+	reads := p.switchReads(conn, s)
 	var stale nftables.Contents
 	if remake {
-		read, err := readFallback(conn, s, tables)
+		read, err := reads.contents(tables)
 		if err != nil {
 			return err
+		}
+		if markOf(read.Chains, read.Rules) == switchOlder {
+			return errUnmarked
 		}
 		stale = read.Stale
 	}
@@ -487,7 +499,7 @@ func (p *netlinkPlatform) writeFallback(s fallbackSets, remake bool) error {
 		return err
 	}
 	return nftables.Wake(conn, unix.NFPROTO_INET, err, func(tables map[uint8]uint32) (string, error) {
-		read, _, err := faultOver(connReads(conn, s), tables)
+		read, _, err := faultOver(reads, tables)
 		return read.fault, err
 	})
 }
@@ -509,7 +521,7 @@ func (p *netlinkPlatform) readFallbackThrough(s fallbackSets, dump func(conn *nf
 	}
 	readback := p.fallback.written
 	p.fallback.written = false
-	reads := connReads(conn, s)
+	reads := p.switchReads(conn, s)
 	tables := func() (map[uint8]uint32, error) { return dump(conn) }
 	read := func(tables map[uint8]uint32) (fallbackRead, bool, error) { return faultOver(reads, tables) }
 	out, found, err := readOrGone(tables, read, !readback)
@@ -561,6 +573,21 @@ func connReads(conn *nftables.Conn, s fallbackSets) fallbackReads {
 		contents:   func(tables map[uint8]uint32) (nftables.Readback, error) { return readFallback(conn, s, tables) },
 		chainFault: func(chain int, held []nftables.Installed) (string, error) { return chainFault(conn, s, chain, held) },
 	}
+}
+
+// switchReads is connReads for the passes, whose reads tell the switch's owner
+// of an older version's chains
+func (p *netlinkPlatform) switchReads(conn *nftables.Conn, s fallbackSets) fallbackReads {
+	reads := connReads(conn, s)
+	contents := reads.contents
+	reads.contents = func(tables map[uint8]uint32) (nftables.Readback, error) {
+		read, err := contents(tables)
+		if err == nil {
+			p.switched.sees(markOf(read.Chains, read.Rules))
+		}
+		return read, err
+	}
+	return reads
 }
 
 // faultOver folds the switch's reads over tables into a fallbackRead, and
@@ -696,15 +723,24 @@ func holdsSwitch(chains []string) bool {
 }
 
 // deleteFallback removes the switch's chains and sets as
-// nftables.Hold.Withdraw does, through the watch's socket, so its own delete
+// nftables.Hold.WithdrawIf does, through the watch's socket, so its own delete
 // wakes nothing, and closes the watch, which the next pass that asks for the
-// switch opens again
+// switch opens again. A switch this process may not take it leaves whole, which
+// is no error.
 func (p *netlinkPlatform) deleteFallback() error {
+	managed, err := p.claimSwitch(false)
+	if err != nil || !managed {
+		return errors.Join(err, p.unwatchFallback())
+	}
 	conn, err := p.watchFallback()
 	if err != nil {
 		return err
 	}
-	_, err = p.fallbackHeld.Withdraw(conn, fallbackScope)
+	_, err = p.fallbackHeld.WithdrawIf(conn, fallbackScope, refuseUnmarked)
+	if conflict, unmarked := errors.AsType[*switchConflict](err); unmarked {
+		p.switched.giveUp(conflict)
+		err = nil
+	}
 	return errors.Join(err, p.unwatchFallback())
 }
 
@@ -721,21 +757,34 @@ func (p *netlinkPlatform) holdsFallback() (bool, error) {
 	return holdsSwitch(chains), nil
 }
 
-// DeleteFallback deletes the switch an earlier instance left, for a start that
-// runs no reconciler to delete it or comes up down, and leaves the table, which
-// such a start never held. A kernel without nf_tables holds none. A
-// start without CAP_NET_ADMIN, which nfnetlink refuses with EPERM, cannot
-// tell whether one is held, and warns as any other refusal. The overlay names
-// darwin's holds and nothing here, where the holds are routes of ranet3's
-// table, which no start without a reconciler touches.
-func DeleteFallback(_ []schema.Prefix) {
-	conn, err := nftables.Dial()
+// DeleteFallback deletes the switch an earlier instance left, its chains and
+// sets and then, only once those are gone, its rules at 5450 and 5445 under
+// proto, for a start that runs no reconciler to delete it or comes up down. It
+// leaves the table, which such a start never held. A switch that owner may not
+// take stays whole, as rules without a chain do, and owner warns of it. A kernel
+// without nf_tables holds none. A start without CAP_NET_ADMIN, which nfnetlink
+// refuses with EPERM, cannot tell whether one is held, and warns as any other
+// refusal. The overlay names darwin's holds and nothing here, where the holds
+// are routes of ranet3's table, which no start without a reconciler touches.
+func DeleteFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) {
+	var plat *netlinkPlatform
+	var alone *switchConflict
+	conn, err := dialNetlink()
 	if err == nil {
-		var never nftables.Hold
-		_, err = never.Withdraw(conn, fallbackScope)
-		_ = conn.Close()
+		defer conn.Close()
+		plat = &netlinkPlatform{table: Table{Proto: proto}, conn: conn}
+		alone, err = plat.rulesAlone()
 	}
+	if err != nil {
+		// the chains go all the same, since they hold the host's traffic whatever rules stand
+		warnFallbackRulesUnlisted(err)
+		plat = nil
+	}
+	gone, err := owner.release(alone)
 	if err != nil && !withoutNFTables(err) {
 		warnFallbackLeft(tableForm, err)
+	}
+	if gone && plat != nil {
+		plat.deleteFallbackRules()
 	}
 }

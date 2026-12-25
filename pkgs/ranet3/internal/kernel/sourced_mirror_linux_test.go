@@ -129,7 +129,7 @@ func sourcedMirrorHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourced
 	t.Helper()
 	plat, fake := writePlatform(t)
 	conn := &sourcedMirrorConn{fakeNetlink: fake}
-	plat.conn = conn
+	plat.conn, plat.switched = conn, switchless()
 	plat.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
 	table := plat.table
 	table.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201}
@@ -353,6 +353,8 @@ func TestSourcedWithdrawalGuardsForeignFirstMatchUntilItLeaves(t *testing.T) {
 	}
 }
 
+// Where a foreign 5399 reads as the tun's own, the sourced withdrawal refuses, and the stop behind it lists the rules and changes none
+// of them, the ordinary 5410 included
 func TestSourcedWithdrawalDoesNotDrop5410BehindForeignIngress(t *testing.T) {
 	r, plat, conn := sourcedMirrorHarness(t)
 	ingress := sourcedIngressRule(r.rt.Interface)
@@ -364,8 +366,24 @@ func TestSourcedWithdrawalDoesNotDrop5410BehindForeignIngress(t *testing.T) {
 	if safe || err == nil || len(conn.sent) != 1 || conn.sent[0].kind != unix.RTM_GETRULE {
 		t.Fatalf("ambiguous 5399 allowed ordinary withdrawal: safe %v, error %v, writes %v", safe, err, conn.sent)
 	}
-	if err := r.withdraw(nil); err == nil || len(conn.sent) != 2 || conn.sent[1].kind != unix.RTM_GETRULE {
-		t.Fatalf("ordinary 5410 changed behind a foreign 5399: %v, writes %v", err, conn.sent)
+	main := Rule{Family: FamilyIPv6, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)}
+	conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(main)})
+	before := slices.Clone(conn.rules)
+	for i := range before {
+		before[i].Data = slices.Clone(before[i].Data)
+	}
+	if err := r.withdraw(nil); err == nil || !strings.Contains(err.Error(), "ambiguous foreign lookalike") {
+		t.Errorf("the stop behind a foreign 5399 was answered %v, want the sourced refusal in it", err)
+	}
+	for _, sent := range conn.sent[1:] {
+		if sent.kind != unix.RTM_GETRULE {
+			t.Errorf("the stop behind a foreign 5399 sent a request of kind %d, want listings of the rules (%d) alone", sent.kind, unix.RTM_GETRULE)
+		}
+	}
+	if !slices.EqualFunc(conn.rules, before, func(got, want netlink.Message) bool {
+		return got.Kind == want.Kind && slices.Equal(got.Data, want.Data)
+	}) {
+		t.Errorf("the stop behind a foreign 5399 left the rules %v, want %v", conn.rules, before)
 	}
 }
 

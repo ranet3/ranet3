@@ -192,6 +192,7 @@ testers.runNixOSTest {
     # the tests that pass in no run here, each with the reason, by binary
     crash = "a lab's crash helper, which runs in the process its lab starts and kills, and skips anywhere else"
     named: dict[str, dict[str, str]] = {
+        "netlink-tests": {"TestSwitchTakenWithoutTheRightNamesIt": "root has CAP_NET_ADMIN, which the test needs refused, so it skips"},
         "egress-tests": {"TestBorderCrashHelper": crash},
         "client-tests": {
             "TestEntryLabCrashHelper": crash,
@@ -203,6 +204,7 @@ testers.runNixOSTest {
             "TestStartThatCannotSaveStaysAtTheLimitTheFileHolds": "root writes a directory whatever its mode, so the save the test needs refused succeeds, and the test skips",
             "TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent": "root searches a directory whatever its mode, so the stat the test needs refused succeeds, and the test skips",
         },
+        "daemon-tests": {"TestInstanceDaemon": "the daemon of the processes the kill switch's owner tests start, which skips anywhere else"},
     }
     # the tests and subtests that skip only on 6.1, which lacks the kernel feature each needs (persistent table flags,
     # receive steering's default mask, a set's size update, a connection limit in an interval set, a tun's UDP

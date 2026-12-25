@@ -6,7 +6,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +31,12 @@ import (
 // ingress at 5399 but for the protocol it selects
 func lookalike(t *testing.T, kind, flags uint16) {
 	t.Helper()
+	lookalikeOf(t, kind, flags, daemonTUN, kernel.DefaultProtocol)
+}
+
+// lookalikeOf is lookalike of the jump a reconciler of protocol proto writes for its tun
+func lookalikeOf(t *testing.T, kind, flags uint16, tun string, proto uint8) {
+	t.Helper()
 	conn, err := netlink.Dial(unix.NETLINK_ROUTE, netlink.Options{Timeout: daemonPrompt})
 	if err != nil {
 		t.Fatal(err)
@@ -38,10 +46,10 @@ func lookalike(t *testing.T, kind, flags uint16) {
 	body := []byte{unix.AF_INET6, 0, 0, 0, unix.RT_TABLE_UNSPEC, 0, 0, unix.FR_ACT_GOTO, 0, 0, 0, 0}
 	body = netlink.PutAttrU32(body, unix.FRA_PRIORITY, 5399)
 	body = netlink.PutAttrU32(body, unix.FRA_GOTO, 5410)
-	body = netlink.PutAttr(body, unix.FRA_PROTOCOL, []byte{kernel.DefaultProtocol})
+	body = netlink.PutAttr(body, unix.FRA_PROTOCOL, []byte{proto})
 	body = netlink.PutAttrU32(body, unix.FRA_FWMARK, 0)
 	body = netlink.PutAttrU32(body, unix.FRA_FWMASK, ^uint32(0))
-	body = netlink.PutAttrString(body, unix.FRA_IIFNAME, daemonTUN)
+	body = netlink.PutAttrString(body, unix.FRA_IIFNAME, tun)
 	body = netlink.PutAttr(body, unix.FRA_IP_PROTO, []byte{unix.IPPROTO_TCP})
 	if _, err := conn.Execute(kind, unix.NLM_F_REQUEST|unix.NLM_F_ACK|flags, body); err != nil {
 		t.Fatalf("ask for the other program's rule at 5399 with %d: %v", kind, err)
@@ -89,6 +97,7 @@ func stopAtItsSourcedPart(t *testing.T, f *daemonFiles, logged *lockedLog) {
 			t.Fatalf("the stop left no rule at %d: %+v", priority, rules)
 		}
 	}
+	namesSwitchRules(t, logged.String(), rulesLeft)
 }
 
 // counted matches the packets and bytes an nft listing gives for a line
@@ -135,7 +144,7 @@ func TestDaemonRefusedStartLeavesTheKillSwitchAndTheRules(t *testing.T) {
 			}
 		}
 		refuse("the sourced check", f.opts, unforced(production), "kernel: sourced priority 5399 has an unexpected occupant",
-			`, and a kill switch stands, nftables table inet ranet3 chains fallback, output and routed, which a start without cap.table.sourced takes over or deletes"`)
+			`, and a kill switch stands, nftables table inet ranet3 chains fallback, output and routed, which a start without cap.table.sourced takes over or deletes, or says why it leaves it"`)
 		lookalike(t, unix.RTM_DELRULE, 0)
 		left = standing(t)
 		for _, part := range startParts {
@@ -150,9 +159,41 @@ func TestDaemonRefusedStartLeavesTheKillSwitchAndTheRules(t *testing.T) {
 	})
 }
 
-// A start refused once it has built the node of a node taken down deletes the kill switch an earlier stop left and no rule, so
-// 5450 stays, since no pass ran. Without the flag and the refusal the next start writes the switch again.
-func TestDaemonRefusedStartOfANodeTakenDownDeletesTheKillSwitchAndNoRule(t *testing.T) {
+// A sourced start refused beside an older version's kill switch says that no start takes it over or deletes it, with the reason, also
+// where the listing of the switch failed
+func TestRefusedSourcedStartPromisesNothingOfAnUnmarkedKillSwitch(t *testing.T) {
+	const where = "nftables table inet ranet3"
+	for name, listed := range map[string]error{"listed": nil, "not listed": unix.ENOBUFS} {
+		t.Run(name, func(t *testing.T) {
+			ownNamespace(t, func(t *testing.T) {
+				writeOlderSwitch(t, nil)
+				defer nft(t, "delete table inet "+nftables.Table)
+				opts, missing, s, _ := waitingStart(t, "auth.keys")
+				if err := os.WriteFile(missing, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rewrite(t, opts.configPath, "      family: ip4\n", "      family: ip4\ncap:\n  table:\n    sourced:\n      to: [2001:db8:80::/96]\n")
+				s.preflight = func(kernel.Table, []netip.Prefix, string) error {
+					return errors.New("kernel: foreign sourced occupant")
+				}
+				s.fallback = func() (kernel.FallbackDebug, error) {
+					return kernel.FallbackDebug{Where: where, Held: listed == nil}, listed
+				}
+				said := logTo(t)
+				code := startDaemon(opts, s)
+				for _, want := range []string{", and a kill switch stands, " + where + ", which no start takes over or deletes: ", "does not carry this version's mark"} {
+					if code != 1 || !strings.Contains(said.String(), want) {
+						t.Errorf("the refused start exited %d, want 1 with %q:\n%s", code, want, said)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A start refused once it has built the node of a node taken down deletes the kill switch an earlier stop left, with its rules at
+// 5445 and 5450 and no other, since no pass ran. Without the flag and the refusal the next start writes the switch again.
+func TestDaemonRefusedStartOfANodeTakenDownDeletesTheKillSwitchAndItsRules(t *testing.T) {
 	ownNamespace(t, func(t *testing.T) {
 		logged := warnLog(t)
 		f := writeDaemon(t, sourcedNone+exitCaps)
@@ -163,7 +204,8 @@ func TestDaemonRefusedStartOfANodeTakenDownDeletesTheKillSwitchAndNoRule(t *test
 		if err := os.WriteFile(flag, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ruled := dumpRules(t)
+		stood := dumpRules(t)
+		ruled := slices.DeleteFunc(slices.Clone(stood), func(rule kernel.DumpedRule) bool { return slices.Contains(switchRules(stood), rule) })
 		s := unforced(production)
 		want, release := refuseAt(t, &f.opts, &s, "exit")
 		if code := exited(t, runAsync(f, s)); code != 1 || !strings.Contains(logged.String(), want) {

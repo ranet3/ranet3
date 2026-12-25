@@ -146,7 +146,9 @@ SIGINT or SIGTERM before the build ends, undoes what was built and starts
 nothing: the antispoof filter's chains go where the start made them, and
 stay where an earlier instance left them, as the kill switch and the
 egress translator's chains do. A node that finds the down flag deletes
-that kill switch before it builds the antispoof filter.
+that kill switch before it builds the antispoof filter, or says why it
+leaves it. A start whose config asks for the kill switch is refused
+where another instance may manage it.
 SIGHUP, SIGINT, SIGTERM and SIGUSR1 are taken from the start on, a second
 SIGINT or SIGTERM exits at once, and a SIGHUP or SIGUSR1 that comes before
 the node dials is acted on once it does.`,
@@ -289,9 +291,11 @@ type daemon struct {
 	bus                     *events.Bus
 	node                    *client.Client
 	pprof, metrics, control net.Listener
-	border                  *kernelexit.BorderFilter
-	exit                    egress.Exit
-	routes                  *kernel.Reconciler
+	// switched is this process's part in the kill switch, which outlives every part that writes or deletes it
+	switched *kernel.SwitchOwner
+	border   *kernelexit.BorderFilter
+	exit     egress.Exit
+	routes   *kernel.Reconciler
 }
 
 // assemble builds every part of the daemon that can refuse and hands the node
@@ -337,6 +341,14 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	if !waited || err != nil {
 		return err
 	}
+	// a file that asks for the kill switch has this process manage it before the start makes anything, so a start refused beside
+	// another instance's changes nothing
+	d.switched = kernel.OpenSwitch()
+	if table := d.cfg.ReconcilerTable(); table != nil && table.Mode() != nil && table.Mode().Refuses() {
+		if err := d.switched.Take(); err != nil {
+			return err
+		}
+	}
 	// Refuse capacity and foreign ownership before the node or border can
 	// create a managed kernel object. The reconciler checks both again after
 	// construction to catch changes between the two reads.
@@ -344,11 +356,17 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 		if err := s.preflight(*table, d.cfg.Routes().Announced(), netstack.IntendedTUNName(d.cfg.Link.TUN)); err != nil {
 			// a start refused here writes nothing, so a switch an earlier run left stays
 			left, unlisted := s.fallback()
+			conflict := d.switched.Conflict()
+			// the conflict is nil too where it could not be read, so the way past the refusal promises neither
+			const otherwise = ", or says why it leaves it"
 			switch {
+			// the conflict is itself read from the chains that stand
+			case conflict != nil:
+				return fmt.Errorf("%w, and a kill switch stands, %s, which no start takes over or deletes: %w", err, left.Where, conflict)
 			case left.Held:
-				return fmt.Errorf("%w, and a kill switch stands, %s, which a start without cap.table.sourced takes over or deletes", err, left.Where)
+				return fmt.Errorf("%w, and a kill switch stands, %s, which a start without cap.table.sourced takes over or deletes%s", err, left.Where, otherwise)
 			case unlisted != nil && !errors.Is(unlisted, kernel.ErrUnsupported):
-				return fmt.Errorf("%w, and a kill switch may still stand, %s, which a start without cap.table.sourced takes over or deletes, but it could not be listed: %w", err, left.Where, unlisted)
+				return fmt.Errorf("%w, and a kill switch may still stand, %s, which a start without cap.table.sourced takes over or deletes%s, but it could not be listed: %w", err, left.Where, otherwise, unlisted)
 			}
 			return err
 		}
@@ -376,9 +394,9 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	if err = d.node.SetStateDir(d.opts.stateDir); err != nil {
 		return err
 	}
-	// somebody asked a node that starts down to release the kill switch, and a refusal below would keep one an earlier run left
+	// somebody asked a node that starts down to release the kill switch, and a refusal below would keep what an earlier run left of it
 	if d.node.IsDown() {
-		kernel.DeleteFallback(d.cfg.Overlay)
+		kernel.DeleteFallback(d.switched, switchProtocol(d.cfg), d.cfg.Overlay)
 	}
 	// The antispoof filter's chains are on before the reconciler routes
 	// anything into the tun, and go only once the reconciler has withdrawn
@@ -400,7 +418,9 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	// the file could not say is the node's own to answer, so the node answers
 	// it (see client.KernelRuntime).
 	if table := d.cfg.ReconcilerTable(); table != nil {
-		if d.routes, err = s.kernel(*table, d.node.KernelRuntime(), d.border.Routes(d.node.Mesh.Routes)); err != nil {
+		runtime := d.node.KernelRuntime()
+		runtime.Switch = d.switched
+		if d.routes, err = s.kernel(*table, runtime, d.border.Routes(d.node.Mesh.Routes)); err != nil {
 			return err
 		}
 	}
@@ -429,6 +449,9 @@ func (d *daemon) close() (failed bool) {
 	}
 	if d.node != nil {
 		failed = logged("client", d.node.Close()) || failed
+	}
+	if d.switched != nil {
+		failed = logged("kernel", d.switched.Close()) || failed
 	}
 	d.closeListeners()
 	return failed
@@ -548,7 +571,9 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		}
 	} else {
 		// no reconciler runs to delete a kill switch an earlier instance left, which holds the host's traffic whatever this file asks, or its overlay holds where they outlive it
-		kernel.DeleteFallback(d.cfg.Overlay)
+		kernel.DeleteFallback(d.switched, switchProtocol(d.cfg), d.cfg.Overlay)
+		// nothing past this deletes or writes one, so another instance may
+		d.letSwitchGo(fail)
 		kernel.WarnHeldOverlay(d.cfg.Overlay)
 		slog.Info(fmt.Sprintf("tun device %s ready with %d queues, configure its addresses and kernel routes externally",
 			mesh.Name, mesh.QueueCount()))
@@ -652,10 +677,31 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	}, func() { stopBorder(context.Cause(ctx)) })
 	// a mesh that closed itself can leave a reload to record its end, which no withdrawal above waits for
 	<-announced
+	d.letSwitchGo(fail)
 	if failed.Load() {
 		return 1
 	}
 	return 0
+}
+
+// switchProtocol is the protocol an earlier run's rules are looked for under,
+// cap.table's, and the default one where the file has no cap.table to name it
+func switchProtocol(cfg *config.Config) uint8 {
+	if table := cfg.ReconcilerTable(); table != nil {
+		return table.Normalized().Proto
+	}
+	return kernel.DefaultProtocol
+}
+
+// letSwitchGo ends this process's part in the kill switch, behind the last
+// write and delete of it. A switch a stop left stands on for the next start.
+func (d *daemon) letSwitchGo(fail func(part string, err error)) {
+	if d.switched == nil {
+		return
+	}
+	if err := d.switched.Close(); err != nil {
+		fail("kernel", err)
+	}
 }
 
 // awaitFirstPass reports whether the start goes on to dial. firstPass is nil

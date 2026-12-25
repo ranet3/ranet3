@@ -108,6 +108,13 @@ const (
 	// message by message and a dump ends at NLMSG_DONE, so a reply that never
 	// comes is a kernel that did not understand the request.
 	replyTimeout = 10 * time.Second
+	// withdrawalTries is how many listings a withdrawal deletes by where other
+	// transactions overtake them, and judgedTries the same behind a judge. Every
+	// delete behind one is guarded, and beside a program that commits all the time
+	// a few listings can each be overtaken, past which the last stop has no next
+	// withdrawal.
+	withdrawalTries = 3
+	judgedTries     = 30
 	// withdrawalBudget bounds all netlink work while the last holder holds the
 	// namespace lock, including repeated dumps and generation retries.
 	withdrawalBudget = 3 * time.Second

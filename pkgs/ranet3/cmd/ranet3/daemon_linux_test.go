@@ -227,7 +227,7 @@ func writeDaemonFiles(t *testing.T, caps string) *daemonFiles {
 	}
 	body := fmt.Sprintf(`node: example/start
 auth:
-  keys: [%s]
+  keys: [%q]
   trust: %s
   authority: [%q]
 link:
@@ -667,8 +667,13 @@ func (e closingExit) Close() error {
 // filter's chains are the pass's, and go.
 func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 	claimNamespace(t)
-	// empty, as no start writes them, so the antispoof filter's first pass rewrites its own
+	// the kill switch's with the comment of a daemon that has ended, as a start that asks for the switch is refused beside any other,
+	// and the filter's empty, as no start writes it, so the antispoof filter's first pass rewrites its own
 	switchChain := nftables.Chain{Table: nftables.Table, Name: "fallback", Type: "filter", Hook: unix.NF_INET_POST_ROUTING, Priority: 2147483646}
+	mark, err := switchChain.Rule(unix.NFPROTO_INET, "counter drop, managed by the owner of table "+lockTable, nftables.CountedDrop())
+	if err != nil {
+		t.Fatal(err)
+	}
 	entryChain := nftables.Chain{Table: nftables.Table, Name: kernelexit.EntryChain, Hook: nftables.NoHook}
 	found := []struct {
 		what   string
@@ -706,7 +711,7 @@ func TestDaemonEndedInItsBuildLeavesTheChainsItFound(t *testing.T) {
 				for _, chain := range earlier.chains {
 					requests = append(requests, chain.Create(unix.NFPROTO_INET))
 				}
-				if err := nft.Batch(requests); err != nil {
+				if err := nft.Batch(append(requests, mark)); err != nil {
 					t.Fatal(err)
 				}
 				was := before(t)

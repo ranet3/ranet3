@@ -515,11 +515,163 @@ type switcher interface {
 	writeFallback(sets fallbackSets, remake bool) error
 	// readFallback reads the switch back against what writeFallback writes for sets, the zero fallbackRead where the read fails
 	readFallback(fallbackSets) (fallbackRead, error)
-	// deleteFallback deletes the switch where one is held, whoever wrote it
+	// deleteFallback deletes the switch where this process may, and a nil error does not say that none stands
 	deleteFallback() error
 	// holdsFallback is whether a listing finds the switch, whoever wrote it
 	holdsFallback() (bool, error)
 	form() fallbackForm
+}
+
+// switchManager is the optional half of a switcher whose switch one process of
+// a network namespace manages at a time, as linux's chains are. A process that
+// does not manage it writes and deletes nothing of it. A switcher without this
+// half shares its switch with no other process.
+type switchManager interface {
+	// takeSwitch takes the switch for a reload, and refuses where it cannot. This process manages it from the first pass that asks.
+	// asked says that the capability in force asks for the switch already, so the reload takes nothing and is accepted for its rest.
+	takeSwitch(asked bool) error
+	// claimSwitch takes the switch where asked, and otherwise one that stands and whose owner is gone, so it can be deleted.
+	// It is whether this process manages the switch, and warns once of one it leaves alone. err is why it could not tell or take it, and
+	// nil where asked beside a switch it leaves alone, which the write of the switch reports.
+	claimSwitch(asked bool) (managed bool, err error)
+	// managesSwitch is whether this process manages the switch now, which a delete that leaves it alone ends
+	managesSwitch() bool
+	// switchReserved is whether this process holds the switch for a reload alone, which no pass that asks for it has taken up
+	switchReserved() bool
+	// standingSwitchRules names the switch's rules that stand, whoever wrote them, and gives the commands that delete them, both empty
+	// where none does
+	standingSwitchRules() (rules, fix string, err error)
+	// switchManagedElsewhere is whether another process holds the switch now, so the rules that stand are its own
+	switchManagedElsewhere() bool
+	// settleSwitch lets the switch go once nothing of it stands, and one taken for a reload that no pass took up at once, whole as
+	// it stands
+	settleSwitch() error
+	// unwatchFallback ends the watch on the switch, which the next pass that asks for the switch opens again, as deleteFallback does
+	unwatchFallback() error
+}
+
+// enterSwitch claims the switch ahead of a pass or a withdrawal's first listing
+// of the rules, which holds the switch's rules only where this process manages
+// it. asked says that what follows may write the switch. Past the end of its
+// chains a process that still manages the switch claims it all the same, since a
+// rule of it may stand yet, or an older version may have written chains since.
+func (r *Reconciler) enterSwitch(asked bool) error {
+	r.sourcesLeft = false
+	manager, ok := r.sw.(switchManager)
+	if !ok || !asked && r.fallbackClear && !manager.managesSwitch() {
+		return nil
+	}
+	managed, err := manager.claimSwitch(asked)
+	r.switchElsewhere = !managed && err == nil
+	if !managed {
+		// the listing lacks these for that reason, not since another writer deleted them
+		r.standing = slices.DeleteFunc(slices.Clone(r.standing), isSwitchRule)
+	}
+	if asked {
+		// what stands is this process's from here, also where the pass fails ahead of the switch, so a later one that asks for none deletes it
+		r.fallbackClear = r.fallbackClear && !managed
+	}
+	return err
+}
+
+// enterStop is enterSwitch for a withdrawal, whose one answer decides for the chains and for the rules at 5445 and 5450. unread is why
+// the last of stopClaims claims failed too, past which nobody asks again and the switch stays (leaveUnread).
+func (r *Reconciler) enterStop() (unread error) {
+	for range stopClaims {
+		if unread = r.enterSwitch(false); unread == nil {
+			return nil
+		}
+	}
+	return unread
+}
+
+// leaveUnread answers for a withdrawal that could not read who manages the switch, for the reason unread, and for one that would take rules
+// from ahead of a switch's it leaves, since no process is known to manage them. It answers nothing for any other. The switch stays as it
+// stands, and err names it and the ways to take it away. whole says that the withdrawal leaves everything else as well, as SIGKILL
+// does, since a listing shows a rule of the switch or fails: without 5405 and 5410 ahead of it 5450 would refuse the LAN and the answers of
+// the services inbound lists, which the chains pass, and without 5110 and the holds those two would send the overlay out by main ahead of
+// the down set. A process that holds the switch writes its own 5405 and 5410. takes is whether the withdrawal would take such a rule, asked
+// only where no process is known to manage the switch.
+func (r *Reconciler) leaveUnread(unread error, takes func() bool) (whole bool, err error) {
+	manager, ok := r.sw.(switchManager)
+	if !ok || unread == nil && (!r.switchElsewhere || manager.switchManagedElsewhere() || !takes()) {
+		return false, nil
+	}
+	form := r.sw.form()
+	left := fmt.Errorf("no process is known to manage any kill switch there, %s", form.where)
+	if unread != nil {
+		left = fmt.Errorf("find who manages the kill switch, %s: %w", form.where, unread)
+	}
+	const ways = "start RANet3 again, which takes the switch over or says why it leaves it, or once no other instance runs, "
+	rules, fix, err := manager.standingSwitchRules()
+	switch {
+	case unread == nil && err == nil && rules == "":
+		return false, nil
+	case err != nil:
+		return true, fmt.Errorf("%w: the stop leaves any chains of it and every rule and route as they stand, since its rules did not list either (%w): %s%s, and %s",
+			left, err, ways, form.fix, unlistedRules(r.table.Proto))
+	case rules != "":
+		return true, fmt.Errorf("%w: the stop leaves any chains of it, its rules %s and every other rule and route as they stand: %s%s, and %s", left, rules, ways, form.fix, fix)
+	}
+	return false, fmt.Errorf("%w: the stop leaves any chains of it as they stand: %s%s", left, ways, form.fix)
+}
+
+// takesRules is whether a withdrawal by the listing held deletes a rule from ahead of the switch's, of either family. The down rules stand
+// behind 5450, and a withdrawal that took the others leaves only them.
+func takesRules(held []Rule) bool {
+	return slices.ContainsFunc(held, func(rule Rule) bool { return !isDownRule(rule) })
+}
+
+// unlistedRules is how an operator takes away the switch's rules of protocol proto that did not list, each known by its whole line, since
+// another program's rule can stand at its priority, also ahead of it, where a delete takes that one (ruleAhead)
+func unlistedRules(proto uint8) string {
+	return fmt.Sprintf("read ip rule and ip -6 rule whole first, since a delete takes the first rule it matches, and stop where another rule of the same "+
+		"priority and protocol stands ahead of one of these: delete each at 5450 that reads from all iif LINK unreachable proto %[1]d, and then each "+
+		"at 5445 that reads from all to PREFIX lookup main proto %[1]d, and no other rule", proto)
+}
+
+// nameSwitchRules warns of the switch's rules a withdrawal for cause left, with the commands that open the host again: those for the
+// chains, where they stand, open nothing while a 5450 does. Rules that do not list it says how to find. Rules another process manages
+// are that process's, so it names none of them. The retries of a stop over the control socket do not warn again.
+func (r *Reconciler) nameSwitchRules(cause error) {
+	manager, ok := r.sw.(switchManager)
+	if !ok || cause == errStopped && r.rulesNamed || manager.switchManagedElsewhere() {
+		return
+	}
+	rules, fix, err := manager.standingSwitchRules()
+	if err == nil && rules == "" {
+		return
+	}
+	r.rulesNamed = true
+	ways := "with RANet3 stopped and no other instance running, "
+	if held, listErr := r.sw.holdsFallback(); held || listErr != nil {
+		ways += r.sw.form().fix + ", and then "
+	}
+	if err != nil {
+		slog.Warn("kernel could not list the rules of a kill switch that its stop may leave", "err", err,
+			"fix", ways+unlistedRules(r.table.Proto))
+		return
+	}
+	slog.Warn("kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone", "rules", rules, "fix", ways+fix)
+}
+
+// letSwitchGo lets the switch go behind a pass or a withdrawal under a
+// capability that asks for none, unless one waits that does, for which SetTable
+// has taken it. A pass whose reload is still to be judged comes too early, since
+// a refusal puts back the capability before.
+func (r *Reconciler) letSwitchGo() {
+	manager, ok := r.sw.(switchManager)
+	if !ok || r.table.writesFallback() {
+		return
+	}
+	r.ending.Lock()
+	defer r.ending.Unlock()
+	if next := r.next.Load(); next != nil && (next.table.writesFallback() || next.first != nil && next.first.table.writesFallback()) {
+		return
+	}
+	if err := manager.settleSwitch(); err != nil {
+		slog.Warn("kernel could not let its kill switch go, and tries again behind the next pass", "where", r.sw.form().where, "err", err)
+	}
 }
 
 // fallbackForm is how a platform's switch reads in a log line and a status

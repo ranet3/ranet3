@@ -112,6 +112,9 @@ func fallbackText(t *testing.T) string {
 			if i == 2 && j == len(chain.lines)-2 {
 				spec = "icmpv6 errors 1-4 related outside from6 counter accept"
 			}
+			if j == len(chain.lines)-1 {
+				spec = fallbackDrop
+			}
 			if rule.spec != spec {
 				t.Fatalf("chain %s line %d encodes %q, want %q", fallbackChains[i].Name, j, rule.spec, spec)
 			}
@@ -1132,7 +1135,12 @@ func TestNetlinkFallbackTableListsAsNftsOwnAndOutlivesItsWriter(t *testing.T) {
 	if err := plat.writeFallback(fallbackSample, false); err != nil {
 		t.Fatal(err)
 	}
-	DeleteFallback(nil)
+	if err := plat.switched.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := OpenSwitch()
+	t.Cleanup(func() { _ = next.Close() })
+	DeleteFallback(next, DefaultProtocol, nil)
 	if read, err := plat.readFallback(fallbackSample); read.fault != "its chains are missing" || err != nil {
 		t.Errorf("after a start with no reconciler the switch reads back with %q (err %v)", read.fault, err)
 	}
@@ -1159,7 +1167,7 @@ func TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch(t *testing.T) {
 			t.Fatalf("the child still has CAP_NET_ADMIN: %v, %v", data[0].Effective&bit, err)
 		}
 		said := logged(t)
-		DeleteFallback(nil)
+		DeleteFallback(OpenSwitch(), DefaultProtocol, nil)
 		if line := said.String(); !strings.Contains(line, "kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted") ||
 			!strings.Contains(line, "operation not permitted") ||
 			!strings.Contains(line, tableForm.where) || !strings.Contains(line, tableForm.fix) {
@@ -1358,7 +1366,7 @@ func TestNetlinkFallbackTableAnswersAnotherWritersChangeWithinAPass(t *testing.T
 		}
 		return string(out)
 	}
-	handle := regexp.MustCompile(`comment "counter drop" # handle (\d+)`)
+	handle := regexp.MustCompile(`comment "` + regexp.QuoteMeta(fallbackDrop) + `" # handle (\d+)`)
 	for _, change := range []func() string{
 		func() string {
 			run("flush", "set", "inet", nftables.Table, "lan4")
@@ -1442,6 +1450,11 @@ func fallbackNoneOverUplink(t *testing.T, device, uplink string) (Table, Runtime
 func TestNetlinkFallbackTableOutlivesTheStopOfAFailedMesh(t *testing.T) {
 	const device, uplink = "ranetsw0", "ranetup0"
 	plat := rootRulePlatform(t, device)
+	// this platform only lists, and lists the switch's rules too while the reconcilers under test manage the switch
+	if err := plat.switched.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plat.switched = managing()
 	tbl, rt := fallbackNoneOverUplink(t, device, uplink)
 	conn, err := dialNetlink()
 	if err != nil {

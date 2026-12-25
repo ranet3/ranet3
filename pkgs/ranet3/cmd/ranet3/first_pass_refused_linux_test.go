@@ -304,6 +304,7 @@ func TestDaemonSignaledAsItLogsItsRefusalLeavesTheKillSwitch(t *testing.T) {
 		r := &refusedStart{f: writeDaemon(t, sourcedNone), logged: logTo(t)}
 		was := before(t)
 		heal := takeOverlay(t)
+		var signaled atomic.Bool
 		// the line waits until the reconciler has withdrawn for a stop, the signal's or the refusal's
 		slog.SetDefault(slog.New(atFailure{slog.Default().Handler(), sync.OnceFunc(func() {
 			seen := make(chan os.Signal, 1)
@@ -313,7 +314,13 @@ func TestDaemonSignaledAsItLogsItsRefusalLeavesTheKillSwitch(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			<-seen
+			select {
+			case <-seen:
+				signaled.Store(true)
+			case <-time.After(daemonPrompt):
+				t.Errorf("the signal did not come within %s", daemonPrompt)
+				return
+			}
 			for deadline := time.Now().Add(daemonPrompt); !strings.Contains(r.logged.String(), "kernel reconciler withdrawn"); time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Errorf("the reconciler did not withdraw within %s of the signal", daemonPrompt)
@@ -323,6 +330,9 @@ func TestDaemonSignaledAsItLogsItsRefusalLeavesTheKillSwitch(t *testing.T) {
 		})}))
 		r.run(watched(&r.bus))
 		chains := r.leaves(t, overlayTaken, kernel.FallbackHolding)
+		if !signaled.Load() {
+			t.Error("no signal came as the start logged its refusal")
+		}
 		heal()
 		endsRetired(t, r.f, was, chains)
 	})

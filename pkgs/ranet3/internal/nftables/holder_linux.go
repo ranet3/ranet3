@@ -200,10 +200,18 @@ func (h *Hold) hold(ns namespace, pin *os.File) {
 // also deletes an own-only table, guarded by the generation of its listing.
 // A changed generation requires a new listing before another delete attempt.
 func (h *Hold) Withdraw(conn *Conn, s Scope) (removed bool, err error) {
-	return h.withdraw(conn, s, conn.Generation)
+	return h.withdraw(conn, s, nil, conn.Generation)
 }
 
-func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error)) (removed bool, err error) {
+// WithdrawIf is Withdraw where judge, over the table's chains and rules as
+// listed, answers no error, and otherwise removes nothing and returns that
+// error. The kernel refuses the transaction where any other followed the
+// listing, which is then judged anew.
+func (h *Hold) WithdrawIf(conn *Conn, s Scope, judge func(chains []string, rules []Installed) error) (removed bool, err error) {
+	return h.withdraw(conn, s, judge, conn.Generation)
+}
+
+func (h *Hold) withdraw(conn *Conn, s Scope, judge func(chains []string, rules []Installed) error, getGeneration func() (uint32, error)) (removed bool, err error) {
 	holders.Lock()
 	defer holders.Unlock()
 	if h.last() {
@@ -217,10 +225,14 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 			}
 		}()
 	}
-	for range 3 {
+	tries := withdrawalTries
+	if judge != nil {
+		tries = judgedTries
+	}
+	for range tries {
 		last := h.last()
 		var generation uint32
-		if last {
+		if last || judge != nil {
 			if generation, err = getGeneration(); err != nil {
 				return false, err
 			}
@@ -239,9 +251,14 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 			return false, err
 		}
 		l.flags = flags
+		if judge != nil {
+			if err := judge(l.chains, l.rules); err != nil {
+				return false, err
+			}
+		}
 		requests := h.withdrawal(l, s)
 		deleting := last && len(requests) > 0 && requests[len(requests)-1].Kind == Command(unix.NFT_MSG_DELTABLE)
-		if deleting {
+		if deleting || judge != nil && len(requests) > 0 {
 			current, readErr := getGeneration()
 			if readErr != nil {
 				return false, readErr
@@ -266,12 +283,12 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 			}
 		} else {
 			err = conn.Batch(requests)
-			if err == nil && last {
-				warnKeptTable(l, s)
-			}
 		}
 		if err != nil {
 			return false, err
+		}
+		if last && !deleting {
+			warnKeptTable(l, s)
 		}
 		h.release()
 		return len(requests) > 0, nil

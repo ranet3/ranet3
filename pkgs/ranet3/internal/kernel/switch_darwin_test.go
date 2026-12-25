@@ -989,7 +989,7 @@ func TestDarwinStartWithNoReconcilerDeletesWhatACrashLeft(t *testing.T) {
 	loops := killLoops(t, loopback)
 	killLoopsHold(t, loops, rejectKeys, true, "reject")
 	killLoopsHold(t, loops, overlayKeys(killOverlay), true, "hold")
-	DeleteFallback(killOverlay)
+	DeleteFallback(nil, DefaultProtocol, killOverlay)
 	loops = killLoops(t, loopback)
 	killLoopsHold(t, loops, rejectKeys, false, "reject")
 	killLoopsHold(t, loops, overlayKeys(killOverlay), false, "hold")

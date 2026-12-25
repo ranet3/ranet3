@@ -627,6 +627,8 @@ func TestSourcedFilterLeavesKernelExitEgressOrdinary(t *testing.T) {
 
 func TestSourcedAndFallbackForwardChainsCoexistThroughRewrites(t *testing.T) {
 	lab := openSourcedPMTULab(t)
+	// a write of the switch asks the platform's owner, and the lab makes its platform without one
+	lab.p.switched = openSwitch(t)
 	sets := fallbackSample
 	sets.tun = "mesh0"
 	sets.from6 = []netip.Prefix{prefix("2001:db8:2::/64")}

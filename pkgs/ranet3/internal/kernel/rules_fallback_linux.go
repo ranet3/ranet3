@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//go:build linux && !android
+
+package kernel
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+)
+
+// errRuleAhead is the refusal to delete a rule whose delete would take another
+// rule in its place
+var errRuleAhead = errors.New("a delete of it takes another rule that stands ahead of it")
+
+// switchRules is the switch's rules of p's protocol among all, whoever wrote
+// them, in the order they are deleted in, each family's 5450 first
+func (p *netlinkPlatform) switchRules(all []DumpedRule) []Rule {
+	var ours []Rule
+	for _, held := range all {
+		if rule, ok := p.ownedRule(held); ok && isSwitchRule(rule) {
+			ours = append(ours, rule)
+		}
+	}
+	return withdrawOrder(ours)
+}
+
+// ruleAhead is whether a delete of rule, which all lists, or of a further copy
+// of it takes another rule, one that stands ahead of any copy. That is an
+// inverted copy or one with an output device too, which DelRule takes for the
+// reconciler's own.
+func (p *netlinkPlatform) ruleAhead(all []DumpedRule, rule Rule) bool {
+	deleted, ahead := rule.dumped(p.table.Proto), false
+	for _, held := range all {
+		if held == deleted && ahead {
+			return true
+		}
+		ahead = ahead || held != deleted && deleteMatches(held, deleted)
+	}
+	return false
+}
+
+// rulesAlone is why this process leaves the switch's rules of p's protocol
+// where they stand without a chain, which alone says who wrote them, nil where
+// no such rule stands
+func (p *netlinkPlatform) rulesAlone() (*switchConflict, error) {
+	rules, fix, err := p.standingSwitchRules()
+	if err != nil || rules == "" {
+		return nil, err
+	}
+	return &switchConflict{
+		why: "policy rules of a kill switch stand without its chains, " + rules + ", so which instance wrote them is not known",
+		fix: "once no other instance runs, " + fix,
+	}, nil
+}
+
+// standingSwitchRules names the switch's rules of p's protocol, and gives the
+// commands that delete them or, where a command would take another rule in
+// their place, those that list them
+func (p *netlinkPlatform) standingSwitchRules() (rules, fix string, err error) {
+	all, err := p.dumpRules()
+	if err != nil {
+		return "", "", err
+	}
+	ours := p.switchRules(all)
+	if len(ours) == 0 {
+		return "", "", nil
+	}
+	if fix = p.deleteCommands(all, ours); fix == "" {
+		fix = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
+	}
+	return ruleNames(ours), fix, nil
+}
+
+// deleteSwitchRule deletes rule, one of the switch's, where a dump of its own
+// shows that the delete takes rule itself (ruleAhead), and nothing for one that
+// is gone by then. As at DelRule, a rule behind it that the delete matches can
+// still go in its place where it goes past that dump.
+func (p *netlinkPlatform) deleteSwitchRule(rule Rule) error {
+	all, err := p.dumpRules()
+	switch {
+	case err != nil:
+		return fmt.Errorf("kernel: delete rule %s: %w: %w", rule, errRulesUnread, err)
+	case !slices.Contains(all, rule.dumped(p.table.Proto)):
+		return nil
+	case p.ruleAhead(all, rule):
+		return fmt.Errorf("kernel: delete rule %s: %w", rule, errRuleAhead)
+	}
+	return p.sendRuleDelete(rule)
+}
+
+// deleteFallbackRules deletes the switch's rules of p's protocol, each family's
+// 5450 first, for a start that has deleted the marked chains they stood behind,
+// still manages the switch and may run no pass. It leaves every other rule.
+// Where a 5450 stays, its family's 5445 stay too, since without them it would
+// also refuse this node's own prefixes and the carve-outs. It warns of each of
+// the switch's rules it leaves.
+func (p *netlinkPlatform) deleteFallbackRules() {
+	all, err := p.dumpRules()
+	if err != nil {
+		warnFallbackRulesUnlisted(err)
+		return
+	}
+	var gone, left []Rule
+	var errs []error
+	refused := map[Family]bool{}
+	for _, rule := range p.switchRules(all) {
+		if rule.Priority == priorityOwnPastMesh && refused[rule.Family] {
+			left = append(left, rule)
+			continue
+		}
+		err := p.deleteSwitchRule(rule)
+		if err == nil {
+			gone = append(gone, rule)
+			continue
+		}
+		left, errs = append(left, rule), append(errs, err)
+		refused[rule.Family] = refused[rule.Family] || rule.Priority == priorityRefused
+	}
+	if len(gone) > 0 {
+		slog.Info("kernel deleted the rules of a kill switch an earlier instance left", "protocol", p.table.Proto, "rules", ruleNames(gone))
+	}
+	if len(left) == 0 {
+		return
+	}
+	// by a listing of its own, since another writer can have changed the rules behind the first
+	now, err := p.dumpRules()
+	fix := p.deleteCommands(now, left)
+	if err != nil {
+		errs, fix = append(errs, err), unlistedRules(p.table.Proto)
+	}
+	attrs := []any{"protocol", p.table.Proto, "rules", ruleNames(left), "err", errors.Join(errs...)}
+	if fix != "" {
+		attrs = append(attrs, "fix", fix)
+	}
+	slog.Warn("kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic", attrs...)
+}
+
+func warnFallbackRulesUnlisted(err error) {
+	slog.Warn("kernel could not list the policy rules to find those of a kill switch an earlier instance may have left", "err", err)
+}
+
+// deleteCommands gives the commands that delete the switch's rules in their
+// order, none for one that all does not list. It gives none for a family where
+// another rule of all stands ahead of one of them, or where all lists a 5450
+// that is not among them, since a command there would take that rule or leave a
+// 5450 without its 5445.
+func (p *netlinkPlatform) deleteCommands(all []DumpedRule, rules []Rule) string {
+	hidden := map[Family]bool{}
+	for _, rule := range rules {
+		hidden[rule.Family] = hidden[rule.Family] || p.ruleAhead(all, rule)
+	}
+	for _, held := range p.switchRules(all) {
+		hidden[held.Family] = hidden[held.Family] || held.Priority == priorityRefused && !slices.Contains(rules, held)
+	}
+	var commands []string
+	for _, rule := range rules {
+		if hidden[rule.Family] || !slices.Contains(all, rule.dumped(p.table.Proto)) {
+			continue
+		}
+		version, selector := "4", "to "+rule.To.String()+" lookup main"
+		if rule.Family == FamilyIPv6 {
+			version = "6"
+		}
+		if rule.Priority == priorityRefused {
+			selector = "iif " + rule.IIF + " unreachable"
+		}
+		commands = append(commands, fmt.Sprintf("ip -%s rule del priority %d protocol %d %s", version, rule.Priority, p.table.Proto, selector))
+	}
+	return strings.Join(commands, " && ")
+}

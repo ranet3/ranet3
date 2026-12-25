@@ -502,7 +502,7 @@ func entrySwitchDrops(t *testing.T, leaf *netnstest.Thread) map[string]uint64 {
 	if err := leaf.Do(func() error {
 		read, err := kernel.ReadFallback()
 		for _, rule := range read.Rules {
-			if rule.Spec == "counter drop" {
+			if strings.HasPrefix(rule.Spec, "counter drop") {
 				out[rule.Chain] = rule.Packets
 			}
 		}

@@ -182,7 +182,8 @@ func (r *Reconciler) holdStopped(cause error) error {
 	if standErr == nil && withdrawErr == nil {
 		kept, retireErr = r.retireStanding()
 	}
-	err := errors.Join(standErr, withdrawErr, retireErr)
+	// the withdrawal's first, since it may name a switch nobody could read, and the command shows the first line of an error alone
+	err := errors.Join(withdrawErr, standErr, retireErr)
 	r.holdOwed = err != nil || kept
 	return err
 }
@@ -244,7 +245,12 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok && r.table.Sourced != nil {
 			restoreErr = errors.Join(restoreErr, disarm.disarmSourcedPeers(r))
 		}
-		degraded := fmt.Errorf("%w: %w", ErrUnrestored, errors.Join(previous, restoreErr, readErr))
+		causes := errors.Join(previous, restoreErr, readErr)
+		if conflict := r.SwitchConflict(); conflict != nil && errors.Is(restoreErr, conflict) && restoreErr.Error() == previous.Error() {
+			// the conflict over the kill switch alone failed the pass of either table, and is named once
+			causes = errors.Join(previous, readErr)
+		}
+		degraded := fmt.Errorf("%w: %w", ErrUnrestored, causes)
 		// The caller may have left before this error could reach it.
 		slog.Warn("kernel could not put back the cap.table before a refused reload", "err", degraded)
 		if r.sourcedUnverified == nil {

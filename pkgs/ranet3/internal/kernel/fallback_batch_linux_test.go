@@ -45,7 +45,7 @@ func TestFallbackBatchKeepsItsBytes(t *testing.T) {
 			}
 			fmt.Fprintf(&old, "  kind %#06x flags %#06x body %x\n", request.Kind, request.Flags, request.Body)
 			if request.Kind == nftables.Command(unix.NFT_MSG_NEWRULE) &&
-				bytes.Contains(request.Body, []byte("output\x00")) && bytes.Contains(request.Body, []byte("counter drop\x00")) {
+				bytes.Contains(request.Body, []byte("output\x00")) && bytes.Contains(request.Body, []byte(fallbackDrop+"\x00")) {
 				pastOutput = true
 			}
 		}
@@ -58,7 +58,7 @@ func TestFallbackBatchKeepsItsBytes(t *testing.T) {
 	remade, err := fallbackBatch(fallbackSample, stale, false)
 	write("the switch remaking its first chain and its first set", remade, err)
 	goldentest.Check(t, "./internal/kernel", "testdata/fallback.golden", old.Bytes())
-	if got := fmt.Sprintf("%x", sha256.Sum256(all.Bytes())); got != "41649a8b27d7da2f4687de01a1e5e62c86420a6af3cf57a52b42ea9d223b9452" {
+	if got := fmt.Sprintf("%x", sha256.Sum256(all.Bytes())); got != "102fd9fe2dcb03000e23441d7eccd4ca78b0350aa8a751fa6af584a55252366b" {
 		t.Errorf("the complete switch's netlink requests have SHA-256 %s, want the byte golden", got)
 	}
 	deletions := slices.DeleteFunc(slices.Clone(remade), func(r nftables.Request) bool {

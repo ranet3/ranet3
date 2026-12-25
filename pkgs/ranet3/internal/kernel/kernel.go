@@ -271,6 +271,10 @@ type Runtime struct {
 	// link each, which a pass under fallback = "none" names where they lie
 	// beyond the LAN, and nil reads none
 	Resolvers func() ([]LinkResolver, error)
+	// Switch is this process's part in the kill switch, which a start whose
+	// file asks for one takes before it makes anything. Its opener closes it
+	// behind the reconciler's end. Nil has New open one of the reconciler's own.
+	Switch *SwitchOwner
 	// Selection is the underlay's selection, which darwin opens and linux and
 	// ios do not. A pass reads its last generation once and cuts each endpoint
 	// out of the routes a datagram to it would not reach past (see cutHoles),
@@ -931,6 +935,15 @@ type Reconciler struct {
 	// switchNamed says a stop over the control socket has named the switch a
 	// sourced failure left, which its retries do not repeat, the pass's goroutine's
 	switchNamed bool
+	// rulesNamed says the same of the switch's rules a stop left (nameSwitchRules)
+	rulesNamed bool
+	// switchElsewhere says the last claim left the switch to another process or
+	// found none, so no line of this one calls it its own and no pass changes
+	// its rules, the pass's goroutine's
+	switchElsewhere bool
+	// sourcesLeft says a pass without cap.exit has found 5405 or 5435 beside
+	// rules of a switch it leaves alone, and leaves them too to its end
+	sourcesLeft bool
 	// fallbackDropped and fallbackBytes are the switch's drops as the last read that succeeded found them, zero once a pass deletes or rewrites its chains,
 	// and fallbackDropsRead says a read of this process has succeeded, the pass's goroutine's
 	fallbackDropped, fallbackBytes uint64
@@ -1390,7 +1403,8 @@ func tableRestartError(setting string) error {
 // SetTable owes one reply for an accepted change if, at handoff, the
 // offered table, the table in force or the table under judgment has a
 // sourced key. If neither the old nor the new table has a key at adoption,
-// a successful reply confirms adoption alone.
+// a successful reply confirms adoption alone. It refuses a table that asks for
+// the kill switch where this process cannot come to manage it.
 func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []netip.Prefix) (<-chan error, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
@@ -1423,6 +1437,12 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 			return nil, fmt.Errorf("kernel: sourced reconciler has not finished starting")
 		}
 	}
+	// under ending, so no pass that asks for none lets the switch go between this and the handoff
+	if manager, ok := r.sw.(switchManager); ok && t.writesFallback() {
+		if err := manager.takeSwitch(r.Table().writesFallback()); err != nil {
+			return nil, err
+		}
+	}
 	handed := &accepted{table: t, overlay: overlay, announced: announced, addresses: addresses, done: done}
 	if done != nil {
 		r.owed.Store(handed)
@@ -1443,6 +1463,16 @@ func (r *Reconciler) SetTable(t Table, overlay []schema.Prefix, announced []neti
 	}
 	r.wakeReload()
 	return done, nil
+}
+
+// SwitchConflict is why the passes leave alone the kill switch the capability in
+// force asks for, nil where they do not, where it asks for none and where that
+// does not read
+func (r *Reconciler) SwitchConflict() error {
+	if r.rt.Switch == nil || !r.Table().writesFallback() {
+		return nil
+	}
+	return r.rt.Switch.Conflict()
 }
 
 func (r *Reconciler) wakeReload() {
@@ -1734,6 +1764,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			// after another writer deletes a rule of it.
 			started := time.Now()
 			r.routePass = Stats{Stopped: true}
+			if manager, ok := r.sw.(switchManager); ok && r.table.writesFallback() && manager.switchReserved() {
+				// no pass takes over the switch SetTable took for a reload. The withdrawal deletes it, as a start that is down does. Rules left
+				// with an older version's chains stay, since while those chains are gone nothing else may refuse the host's traffic.
+				_ = r.enterSwitch(true)
+			}
 			var err error
 			if r.activeReload != nil || r.holdOwed {
 				// A reload while stopped gets no running pass to protect its key.
@@ -1833,6 +1868,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			r.answerTable(r.judgedReload, firstErr)
 			r.activeReload, r.judgedReload = nil, nil
 		}
+		r.letSwitchGo()
 
 		select {
 		case <-ctx.Done():
@@ -1967,7 +2003,8 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 // with a clean route count and no error at all.
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
-	r.switchNamed = false
+	r.switchNamed, r.rulesNamed = false, false
+	switchErr := r.enterSwitch(r.table.writesFallback())
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	r.routesListed = false
 	fallbackAttempted := false
@@ -2090,6 +2127,10 @@ func (r *Reconciler) reconcile() (err error) {
 	if judged && !asked {
 		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
+		if manager, ok := r.sw.(switchManager); ok && rules != nil && !manager.managesSwitch() {
+			// a delete that finds the switch without its mark since the claim leaves it, and its rules, listed behind that claim, stay with it
+			rules.rules = slices.DeleteFunc(rules.rules, isSwitchRule)
+		}
 	}
 	// on linux the refusal must stand before a pass can remove a capturing default. A staged pass needs no such order: no rule it
 	// leaves standing looks the mesh's table up outside the overlay (startOrder), so no route write of it moves a lookup of the
@@ -2104,7 +2145,7 @@ func (r *Reconciler) reconcile() (err error) {
 			}
 		}
 		if !protect {
-			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
+			for _, rule := range r.ownRules(derivedRules(r.table.ID, r.rt.Overlay, own, exit)) {
 				if rule.Priority == priorityRefused && !rules.has(rule) {
 					protect = true
 					break
@@ -2118,7 +2159,10 @@ func (r *Reconciler) reconcile() (err error) {
 		fallback, fallbackErr = r.standFallback(sets, asked)
 		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding
 		if canWriteRoutes {
-			for _, rule := range derivedRules(r.table.ID, r.rt.Overlay, own, exit) {
+			ruleSet := r.changeable(rules, derivedRules(r.table.ID, r.rt.Overlay, own, exit))
+			// a switch that stopped being this process's behind its write is no refusal the routes can rest on
+			canWriteRoutes = !r.switchElsewhere
+			for _, rule := range ruleSet {
 				if rule.Priority == priorityRefused && !rules.stands(rule) {
 					canWriteRoutes = false
 					break
@@ -2153,7 +2197,7 @@ func (r *Reconciler) reconcile() (err error) {
 		r.exitStatus.Fallback = fallback
 	}
 	exit.unheld = fallback == nil || fallback.State == FallbackNotHolding
-	err = errors.Join(addressErr, routesErr, r.applyRules(rules, own, exit, judged), fallbackErr)
+	err = errors.Join(switchErr, addressErr, routesErr, r.applyRules(rules, own, exit, judged), fallbackErr)
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
 			mirrorSourced(*Reconciler, []Route) error
@@ -2346,13 +2390,14 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 	if !judged || v.broken {
 		var last []Rule
 		if set := r.derived.Load(); set != nil {
-			last = *set
+			last = r.ownRules(*set)
 		}
 		r.reportRules(v, last)
 		return errors.Join(v.errs...)
 	}
-	ruleSet := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
-	r.derived.Store(&ruleSet)
+	derived := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
+	r.derived.Store(&derived)
+	ruleSet := r.changeable(v, derived)
 	if slices.ContainsFunc(v.rules, isDownRule) {
 		r.applyRulesDown(v, ruleSet)
 	} else {
@@ -3346,41 +3391,82 @@ var errStopped = errors.New("stopped over the control socket")
 
 // withdraw removes what this reconciler holds for a stop of cause: every route
 // still carrying its marker, every address it added itself, and the kill
-// switch, whoever wrote it, but where cause is ErrMeshFailed or
+// switch it manages, an earlier run's too, but where cause is ErrMeshFailed or
 // ErrStartRefused, the capability in force asks for the switch and nobody
 // disabled the reconciler, which a down does too. That switch it leaves,
-// listing it only to say in a warning, and in left, whether one is there.
+// listing it only to say in a warning, and in left, whether one is there. A
+// switch another process manages stays whole after any cause (enterSwitch).
 // Routes are read back rather than remembered, so routes an earlier crashed
 // instance left behind go with them.
+//
+// Where it cannot read who manages the switch, or no process is known to, the
+// switch stays, and beside a rule of the switch's everything else too
+// (leaveUnread).
 //
 // Where the sourced part does not let the rest follow, nothing else goes. A
 // warning, and after ErrMeshFailed left too, then names a switch that is still
 // there, or that the listing could not read, even if the capability asks for
 // none or the reconciler is disabled. After ErrStartRefused it names the
 // sourced failure too, since the rules stand beside that switch. The retries of
-// a stop over the control socket do not warn again.
+// a stop over the control socket do not warn again. No warning calls a switch
+// this process's own whose manager could not be read, and the error names it
+// first.
 //
 // What the rules become is withdrawRules'. A family whose rules did not all
 // go as asked keeps its routes, and the error says so.
-// The rules go first, and the routes after them.
+// The rules go first, and the routes after them. A rule of the switch's that
+// stays is named with the commands that delete it (nameSwitchRules).
 func (r *Reconciler) withdraw(cause error) error {
 	failure, leaves := StopLeaves(cause)
+	unread := r.enterStop()
+	whole, switchErr := r.leaveUnread(unread, func() bool {
+		// rules that do not list the sourced part meets first, which refuses its pairs then and lets nothing else go
+		held, err := r.rules.Rules()
+		return err == nil && takesRules(held)
+	})
+	if whole {
+		return switchErr
+	}
 	safe, sourcedErr := r.withdrawSourced()
 	if !safe {
 		switch {
-		case r.sw == nil || r.fallbackClear:
+		case r.sw == nil || r.fallbackClear || r.switchElsewhere || switchErr != nil:
 		case errors.Is(cause, ErrMeshFailed):
 			r.left = r.leaveSwitch(failure)
 		case cause != errStopped || !r.switchNamed:
 			r.switchNamed = r.leaveSwitch("the sourced withdrawal failed") != nil
 		}
+		r.nameSwitchRules(cause)
+		if switchErr != nil {
+			// on one line with the switch, since the command shows the first line of an error alone
+			return fmt.Errorf("%w, and the withdrawal failed: %w", switchErr, sourcedErr)
+		}
 		return sourcedErr
+	}
+	// Asked again right ahead of the switch's first delete, since the sourced part takes its time. Where nobody could say before, the
+	// switch's rules alone are listed again, since one of them can have come. One that comes behind this listing can still go with the
+	// others.
+	if unread == nil {
+		unread = r.enterStop()
+	}
+	// one listing decides whether the rules stay and is the one they are deleted by
+	var listed []Rule
+	var listErr error
+	if r.rules != nil {
+		listed, listErr = r.rules.Rules()
+	}
+	if whole, switchErr = r.leaveUnread(unread, func() bool { return listErr != nil || takesRules(listed) }); whole {
+		return errors.Join(switchErr, sourcedErr)
 	}
 	r.report(nil)
 	r.reportExit(nil)
-	kept, rules, added, errs := r.withdrawRules(cause)
+	kept, rules, added, errs := r.withdrawRules(cause, listed, listErr)
 	if sourcedErr != nil {
 		errs = append(errs, sourcedErr)
+	}
+	if switchErr != nil {
+		// ahead of the others, since the command shows the first line of an error alone
+		errs = slices.Insert(errs, 0, switchErr)
 	}
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		if kept[family] {
@@ -3437,8 +3523,9 @@ func (r *Reconciler) withdraw(cause error) error {
 	removed, failed := r.release(addresses, held)
 	errs = append(errs, failed...)
 	// the switch goes after the rules and the routes, so it holds the host's traffic while they go
-	if sw := r.sw; sw != nil && !r.fallbackClear {
-		if leaves && r.table.writesFallback() && r.enabled.Load() {
+	if sw := r.sw; sw != nil && !r.fallbackClear && switchErr == nil {
+		asked := leaves && r.table.writesFallback() && r.enabled.Load()
+		if asked && !r.switchElsewhere {
 			var ways []any
 			if errors.Is(cause, ErrStartRefused) {
 				ways = r.waysPastRefusal()
@@ -3451,14 +3538,23 @@ func (r *Reconciler) withdraw(cause error) error {
 				slog.Warn("kernel found no kill switch to leave after "+failure+", "+then, "where", sw.form().where, "state", r.fallbackState)
 			}
 		} else {
-			if err := sw.deleteFallback(); err != nil {
+			if err := r.deleteSwitch(); err != nil {
 				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
 			} else {
 				r.fallbackClear = true
 				r.fallbackDropped, r.fallbackBytes = 0, 0
 			}
-			r.reportFallbackState(nil)
+			if asked {
+				// the claim has warned of it, and the capability goes on asking for one
+				r.left = fmt.Errorf("a kill switch it does not manage may still stand, %s", sw.form().where)
+			} else {
+				r.reportFallbackState(nil)
+			}
 		}
+	}
+	// behind the delete of the chains, so the ways name them only where they stand
+	if manager, ok := r.sw.(switchManager); ok && !manager.managesSwitch() || kept[FamilyIPv4] || kept[FamilyIPv6] {
+		r.nameSwitchRules(cause)
 	}
 	if r.table.Sourced != nil && r.dropHold.Load() && len(errs) == 0 {
 		clear, ok := r.plat.(interface{ clearSourcedStanding() error })
@@ -3475,6 +3571,17 @@ func (r *Reconciler) withdraw(cause error) error {
 		slog.Info("kernel reconciler withdrawn", "routes", withdrawn, "addresses", len(removed), "rules", rules, "held", r.routePass.Held)
 	}
 	return errors.Join(errs...)
+}
+
+// deleteSwitch deletes the switch behind a withdrawal's rules, and where the
+// withdrawal's claim ahead of them found no switch of this process's it only
+// ends the watch on the chains. Whatever may be taken since stands with the
+// rules that stayed, and either without the other closes or opens the host.
+func (r *Reconciler) deleteSwitch() error {
+	if manager, ok := r.sw.(switchManager); ok && r.switchElsewhere {
+		return manager.unwatchFallback()
+	}
+	return r.sw.deleteFallback()
 }
 
 // withdrawSourced takes the sourced part ahead of the rest of a withdrawal, a
@@ -3545,12 +3652,12 @@ func (r *Reconciler) leavesDownSet(cause error) bool {
 // wrote: a pass of a stopped reconciler, which runs at every wake, does
 func logsOnlyAWrite(cause error) bool { return cause == errStopped }
 
-// withdrawRules brings this reconciler's rules to what a stop of cause leaves:
-// it lists them, brings the down rules to the down set where the stop leaves
-// it, in the order a start that stages writes them (rePair), so a withdrawal
-// that finds the kernel as the stop asks writes nothing, and deletes every
-// other rule of its protocol in withdrawOrder. Where the listing fails it
-// adds each refusal before its lookup, trying the lookup's delete if the refusal fails.
+// withdrawRules brings this reconciler's rules, which held lists, to what a
+// stop of cause leaves: it brings the down rules to the down set where the stop
+// leaves it, in the order a start that stages writes them (rePair), so a
+// withdrawal that finds the kernel as the stop asks writes nothing, and deletes
+// every other rule of its protocol in withdrawOrder. Where the listing failed
+// for listErr it adds each refusal before its lookup, trying the lookup's delete if the refusal fails.
 // Rules go the same way routes do, read back under this reconciler's own
 // protocol rather than remembered, so one an earlier instance left behind
 // leaves with them. A family whose down set did not all go in, or
@@ -3558,7 +3665,7 @@ func logsOnlyAWrite(cause error) bool { return cause == errStopped }
 // not deleted. It records the count of the pairs that stand, or that the count
 // is not known where the rules could not be listed, and returns the families
 // kept, the rules deleted and the rules added.
-func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, added int, errs []error) {
+func (r *Reconciler) withdrawRules(cause error, held []Rule, listErr error) (kept map[Family]bool, deleted, added int, errs []error) {
 	kept = map[Family]bool{}
 	r.released = false
 	if r.rules == nil {
@@ -3566,7 +3673,6 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 		return kept, 0, 0, nil
 	}
 	r.derived.Store(nil)
-	held, listErr := r.rules.Rules()
 	if listErr != nil {
 		errs = append(errs, fmt.Errorf("list rules: %w", listErr))
 		kept[FamilyIPv4], kept[FamilyIPv6] = true, true

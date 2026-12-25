@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,7 +151,9 @@ func TestNetlinkScopeHostLeavesFamilyUnaddressed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = opened.Close() })
+			// closed behind each case, whose platform holds the kill switch until then
+			closed := sync.OnceValue(opened.Close)
+			t.Cleanup(func() { _ = closed() })
 			plat := opened.(*netlinkPlatform)
 			_, routes, _ := harness(t, mode, rt)
 			r := newReconciler(mode, rt, nil, routes, opened)
@@ -202,6 +205,9 @@ func TestNetlinkScopeHostLeavesFamilyUnaddressed(t *testing.T) {
 				if err := plat.DelAddr(address); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := closed(); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}

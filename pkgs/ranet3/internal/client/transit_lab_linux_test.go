@@ -780,7 +780,7 @@ func TestTUNTransitCarriesThroughASwitchedMiddleNode(t *testing.T) {
 			return false
 		}
 		return slices.ContainsFunc(debug.Rules, func(rule kernel.FallbackDebugRule) bool {
-			return rule.Chain == "routed" && rule.Spec == "counter drop"
+			return rule.Chain == "routed" && strings.HasPrefix(rule.Spec, "counter drop")
 		})
 	})
 	listener := labListen(t, far)

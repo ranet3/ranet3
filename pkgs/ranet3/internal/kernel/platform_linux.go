@@ -99,6 +99,10 @@ type netlinkPlatform struct {
 	// fallbackHeld is the switch's hold on its table, which outlives each
 	// watch and ends at Close. Only the reconcile loop touches it.
 	fallbackHeld nftables.Hold
+	// switched is this process's part in the switch, Runtime.Switch or, where
+	// that is nil, one of the platform's own, which Close closes
+	switched    *SwitchOwner
+	ownSwitched bool
 }
 
 // each optional half is reached only through a type assertion
@@ -160,10 +164,16 @@ func newPlatform(t Table, rt Runtime) (platform, error) {
 		return nil, err
 	}
 	p.monitor = monitor
-	// opened on this thread, so the table goes in the namespace the rules go
-	// in, and a kernel refusing it is answered at the first pass that asks
-	// for the table, which opens it again and reports the error
+	// opened on this thread, so the lock and the table go in the namespace the
+	// rules go in. A kernel refusing the table is answered at the first pass
+	// that asks for it, which opens it again and reports the error.
+	if p.switched = rt.Switch; p.switched == nil {
+		p.switched, p.ownSwitched = OpenSwitch(), true
+	}
 	if t.writesFallback() {
+		if err := p.switched.Take(); err != nil {
+			return nil, errors.Join(err, p.Close())
+		}
 		_, _ = p.watchFallback()
 	}
 	return p, nil
@@ -177,7 +187,11 @@ func (p *netlinkPlatform) Close() error {
 	}
 	p.fallbackHeld.Release()
 	p.sourcedFilterHeld.Release()
-	return errors.Join(p.unwatchFallback(), p.unwatchSourced(), p.monitor.Close(), p.conn.Close())
+	err := errors.Join(p.unwatchFallback(), p.unwatchSourced(), p.monitor.Close(), p.conn.Close())
+	if p.ownSwitched {
+		err = errors.Join(err, p.switched.Close())
+	}
+	return err
 }
 
 func (p *netlinkPlatform) Routes() ([]Route, error) {

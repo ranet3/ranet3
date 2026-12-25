@@ -111,6 +111,23 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 	return out
 }
 
+// isSwitchRule reports whether rule is one derivedRules writes under fallback =
+// "none" alone, 5445 to one prefix or 5450 for one link, with nothing beside
+func isSwitchRule(rule Rule) bool {
+	switch rule.Priority {
+	case priorityOwnPastMesh:
+		return rule.To.IsValid() && rule == Rule{Family: rule.Family, Priority: priorityOwnPastMesh, To: rule.To, Table: schema.TableMain}
+	case priorityRefused:
+		return rule.IIF != "" && rule == Rule{Family: rule.Family, Priority: priorityRefused, IIF: rule.IIF, action: actionUnreachable}
+	}
+	return false
+}
+
+// isSourceRule reports whether rule, one of the reconciler's own, looks main up for a source on the uplink, 5405 or 5435
+func isSourceRule(rule Rule) bool {
+	return rule.Priority == priorityUplinkSource || rule.Priority == priorityLinkSource
+}
+
 // downRules is the pair of down rules of each prefix of overlay, the down set where overlay is as heldOverlay leaves it: for each
 // prefix of length n, in its family, 32765 refusing it and 32764 looking main up to it for a route of length n or longer, the refusal
 // first, the order a stop adds them in, so once the refusal's add succeeds no

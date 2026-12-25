@@ -79,7 +79,7 @@ func sourcedStandingHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourc
 	t.Helper()
 	plat, fake := writePlatform(t)
 	conn := &sourcedStandingConn{fakeNetlink: fake}
-	plat.conn = conn
+	plat.conn, plat.switched = conn, switchless()
 	plat.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
 	plat.sourcedFilterClear = func() error { return nil }
 	plat.sourcedFilterRead = func() SourcedFilter { return SourcedFilter{State: "held"} }
