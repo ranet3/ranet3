@@ -1692,6 +1692,17 @@ func TestFallbackDeleteRefusedWithEINVALIsTriedAgainOutsideATable(t *testing.T) 
 	}
 }
 
+// A read of the switch that a kernel without nf_tables refuses says that it is unsupported, any other does not, and both keep
+// the kernel's error
+func TestSwitchReadIsUnsupportedOnAKernelWithoutNFTables(t *testing.T) {
+	for refusal, want := range map[unix.Errno]bool{unix.EPROTONOSUPPORT: true, unix.EINVAL: true, unix.EPERM: false, unix.ENOBUFS: false} {
+		err := readRefusal(fmt.Errorf("nftables: dump tables: %w", refusal))
+		if got := errors.Is(err, ErrUnsupported); got != want || !errors.Is(err, refusal) {
+			t.Errorf("a read refused with %v answered %v, unsupported %t, want %t and the refusal kept", refusal, err, got, want)
+		}
+	}
+}
+
 // liveOwner and livePersistentOwner end the read's fault for table inet ranet3
 // where a socket still open owns it, without the persist flag and with it
 const (

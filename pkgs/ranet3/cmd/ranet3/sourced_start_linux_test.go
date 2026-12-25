@@ -9,6 +9,8 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/client"
@@ -41,6 +43,7 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 				}
 				return errors.New("kernel: foreign sourced occupant")
 			}
+			s.fallback = func() (kernel.FallbackDebug, error) { return kernel.FallbackDebug{}, nil }
 			s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) {
 				constructed++
 				return nil, errors.New("node constructed after refusal")
@@ -51,6 +54,50 @@ func TestSourcedStartRefusesForeignOccupancyBeforeConstructors(t *testing.T) {
 			}
 			if code := startDaemon(opts, s); code != 1 || checked != 1 || constructed != 0 {
 				t.Fatalf("refused start: code %d, preflights %d, constructors %d", code, checked, constructed)
+			}
+		})
+	}
+}
+
+// A start refused beside another program's sourced rule names a kill switch it saw standing, or one that may still stand since
+// it could not be listed, and the way past the refusal, on a node that is down too
+func TestRefusedSourcedStartNamesTheKillSwitchThatStands(t *testing.T) {
+	const (
+		refusal = "kernel: foreign sourced occupant"
+		where   = "nftables table inet ranet3"
+		past    = ", which a start without cap.table.sourced takes over or deletes"
+		named   = refusal + ", and a kill switch stands, " + where + past
+		cause   = "no buffer space available"
+	)
+	unread := errors.New(cause)
+	for name, tc := range map[string]struct {
+		held, down bool
+		err        error
+		want       string
+	}{
+		"a switch there":                         {held: true, want: named},
+		"a switch there, the node down":          {held: true, down: true, want: named},
+		"a switch there, its sets left unread":   {held: true, err: unread, want: named},
+		"no switch there":                        {want: refusal},
+		"a listing that fails ahead of a switch": {err: unread, want: refusal + ", and a kill switch may still stand, " + where + past + ", but it could not be listed: " + cause},
+		"a platform with no switch":              {err: kernel.ErrUnsupported, want: refusal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts, missing, s, _ := waitingStart(t, "auth.keys")
+			if err := os.WriteFile(missing, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.down {
+				if err := errors.Join(os.MkdirAll(opts.stateDir, 0o700), os.WriteFile(filepath.Join(opts.stateDir, "down"), nil, 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rewrite(t, opts.configPath, "      family: ip4\n", "      family: ip4\ncap:\n  table:\n    sourced:\n      to: [2001:db8:80::/96]\n")
+			s.preflight = func(kernel.Table, []netip.Prefix, string) error { return errors.New(refusal) }
+			s.fallback = func() (kernel.FallbackDebug, error) { return kernel.FallbackDebug{Where: where, Held: tc.held}, tc.err }
+			said := logTo(t)
+			if code := startDaemon(opts, s); code != 1 || !strings.Contains(said.String(), `err="`+tc.want+`"`) {
+				t.Errorf("the refused start exited %d, want 1 with the error %q:\n%s", code, tc.want, said)
 			}
 		})
 	}

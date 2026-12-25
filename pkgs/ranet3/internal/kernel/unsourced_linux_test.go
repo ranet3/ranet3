@@ -834,11 +834,11 @@ type unsafeKernel struct {
 
 func (k unsafeKernel) withdrawSourcedAdmission(*Reconciler) (bool, error) { return false, k.err }
 
-// A failed mesh's stop that a sourced failure ends ahead of the kill switch deletes none. The log and the answer of a disable
-// behind that stop name a switch still there, or one it could not list, the answer on one line with the failure, also where
-// the reconciler was disabled before or its table asks for no switch. With none there, or once a pass has deleted it, the
-// answer gives the failure alone, and a plain stop names no switch.
-func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
+// A stop that a sourced failure ends ahead of the kill switch deletes none. The log names a switch still there, or one it
+// could not list, also where the reconciler was disabled before or its table asks for no switch. After a failure of the mesh
+// the answer of a disable behind that stop names it too, on one line with the sourced failure. With none there, or once a pass
+// has deleted it, the log names none and the answer gives the failure alone.
+func TestStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 	const (
 		stopping = "kernel: this node is stopping after a failure: "
 		where    = "nftables table inet ranet3 chains fallback, output and routed"
@@ -847,6 +847,10 @@ func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 	foreign, unlisted := errors.New("another program's rule stands ahead"), errors.New("no buffer space available")
 	toUplink := func(r *Reconciler, _ *sourcingKernel) {
 		r.table = r.table.WithMode(&ExitMode{Fallback: FallbackUplink})
+	}
+	disabled := func(r *Reconciler, _ *sourcingKernel) {
+		_ = r.SetEnabled(context.Background(), false)
+		_ = r.withdraw(errStopped)
 	}
 	for name, c := range map[string]struct {
 		cause error
@@ -858,11 +862,8 @@ func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 		"a switch there": {cause: ErrMeshFailed, answer: stands + foreign.Error(), line: leftLine},
 		"a listing that fails": {cause: ErrMeshFailed, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.failListing = unlisted },
 			answer: stopping + "its kill switch may still stand, " + where + ", which could not be listed: " + unlisted.Error() + ", and the withdrawal failed: " + foreign.Error(), line: unlistedLine},
-		"no switch there": {cause: ErrMeshFailed, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.fallback = nil }, answer: stopping + foreign.Error()},
-		"disabled before": {cause: ErrMeshFailed, before: func(r *Reconciler, _ *sourcingKernel) {
-			_ = r.SetEnabled(context.Background(), false)
-			_ = r.withdraw(errStopped)
-		}, answer: stands + foreign.Error(), line: leftLine},
+		"no switch there":                 {cause: ErrMeshFailed, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.fallback = nil }, answer: stopping + foreign.Error()},
+		"disabled before":                 {cause: ErrMeshFailed, before: disabled, answer: stands + foreign.Error(), line: leftLine},
 		"a table that asks for no switch": {cause: ErrMeshFailed, before: toUplink, answer: stands + foreign.Error(), line: leftLine},
 		// the listing fails so that a look at the switch would show
 		"a switch a pass deleted": {cause: ErrMeshFailed, before: func(r *Reconciler, kernel *sourcingKernel) {
@@ -872,7 +873,10 @@ func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 		}, answer: stopping + foreign.Error()},
 		"a removed key's cleanup": {cause: ErrMeshFailed, before: func(r *Reconciler, _ *sourcingKernel) { r.sourcedCleanup, r.table.Sourced = r.table.Sourced, nil },
 			answer: stands + "sourced withdrawal is unavailable on this platform", line: leftLine},
-		"a plain stop": {cause: context.Canceled},
+		"a plain stop":                       {cause: context.Canceled, line: behindLine},
+		"a plain stop, a listing that fails": {cause: context.Canceled, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.failListing = unlisted }, line: unlistedBehindLine},
+		"a plain stop, no switch there":      {cause: context.Canceled, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.fallback = nil }},
+		"a plain stop, disabled before":      {cause: context.Canceled, before: disabled, line: behindLine},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tbl := switchedTable()
@@ -900,13 +904,49 @@ func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 			if answer != c.answer {
 				t.Errorf("a disable behind the stop answered %q, want %q", answer, c.answer)
 			}
-			for _, each := range []string{leftLine, noneLine, unlistedLine} {
+			for _, each := range []string{leftLine, noneLine, unlistedLine, behindLine, unlistedBehindLine} {
 				if n := strings.Count(said.String(), each); n != map[bool]int{true: 1}[each == c.line] {
 					t.Errorf("the stop warned %q %d times, want the warning %q alone:\n%s", each, n, c.line, said)
 				}
 			}
 			if kernel.fallbackDeletes != deletes {
 				t.Errorf("the stop asked for %d deletes of the switch, want none", kernel.fallbackDeletes-deletes)
+			}
+		})
+	}
+}
+
+// The withdrawal behind a disable or a down runs again until it succeeds, and the switch a sourced failure leaves, or one it
+// could not list, is named once for all its runs. Behind a pass that ran in between the next one names it again.
+func TestRetriedStopNamesTheSwitchASourcedFailureLeavesOnce(t *testing.T) {
+	foreign := errors.New("another program's rule stands ahead")
+	for name, c := range map[string]struct {
+		unlisted error
+		line     string
+	}{
+		"a switch there":       {line: behindLine},
+		"a listing that fails": {unlisted: errors.New("no buffer space available"), line: unlistedBehindLine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tbl := switchedTable()
+			tbl.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}
+			reconciler, _, kernel := sourcingHarness(t, tbl, ownedAddresses...)
+			reconciler.use(unsafeKernel{&keyedKernel{sourcingKernel: kernel}, foreign})
+			said := logged(t)
+			for stop := 1; stop <= 2; stop++ {
+				kernel.failListing = nil
+				if err := reconciler.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				kernel.failListing = c.unlisted
+				for range 3 {
+					if err := reconciler.withdraw(errStopped); !errors.Is(err, foreign) {
+						t.Fatalf("the withdrawal returned %v, want %v", err, foreign)
+					}
+				}
+				if n := strings.Count(said.String(), c.line); n != stop {
+					t.Errorf("behind stop %d, whose withdrawal ran 3 times, the switch was named %d times, want %d:\n%s", stop, n, stop, said)
+				}
 			}
 		})
 	}

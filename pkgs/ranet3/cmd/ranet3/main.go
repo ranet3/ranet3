@@ -206,6 +206,7 @@ func runDaemon(opts options) int {
 // and the exit a second stop signal forces, each of which a test replaces
 type stages struct {
 	preflight func(kernel.Table, []netip.Prefix, string) error
+	fallback  func() (kernel.FallbackDebug, error)
 
 	load   func(path string) (*config.Config, error)
 	node   func(*config.Config, string, *events.Bus) (*client.Client, error)
@@ -216,7 +217,7 @@ type stages struct {
 }
 
 var production = stages{
-	load: config.Load, preflight: kernel.PreflightSourcedStartup, node: client.New,
+	load: config.Load, preflight: kernel.PreflightSourcedStartup, fallback: kernel.ReadFallback, node: client.New,
 	border: kernelexit.NewBorderFilter, exit: newExit, kernel: kernel.New,
 	force: func() { os.Exit(1) },
 }
@@ -341,6 +342,14 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	// construction to catch changes between the two reads.
 	if table := d.cfg.ReconcilerTable(); table != nil && table.Sourced != nil {
 		if err := s.preflight(*table, d.cfg.Routes().Announced(), netstack.IntendedTUNName(d.cfg.Link.TUN)); err != nil {
+			// a start refused here writes nothing, so a switch an earlier run left stays
+			left, unlisted := s.fallback()
+			switch {
+			case left.Held:
+				return fmt.Errorf("%w, and a kill switch stands, %s, which a start without cap.table.sourced takes over or deletes", err, left.Where)
+			case unlisted != nil && !errors.Is(unlisted, kernel.ErrUnsupported):
+				return fmt.Errorf("%w, and a kill switch may still stand, %s, which a start without cap.table.sourced takes over or deletes, but it could not be listed: %w", err, left.Where, unlisted)
+			}
 			return err
 		}
 	}

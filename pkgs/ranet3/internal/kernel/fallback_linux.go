@@ -629,17 +629,18 @@ func chainFault(conn *nftables.Conn, s fallbackSets, chain int, held []nftables.
 }
 
 // ReadFallback lists the switch through a socket of its own, independent of
-// the reconciler's watch and its last read.
+// the reconciler's watch and its last read. A kernel without nf_tables, which
+// can hold no switch, it answers with ErrUnsupported.
 func ReadFallback() (FallbackDebug, error) {
 	out := FallbackDebug{Where: tableForm.where, Hook: "postrouting, output and forward", Priority: fallbackPriority}
 	conn, err := nftables.Dial()
 	if err != nil {
-		return out, err
+		return out, readRefusal(err)
 	}
 	defer conn.Close()
 	tables, err := nftables.Tables(conn, nftables.Table)
 	if err != nil {
-		return out, err
+		return out, readRefusal(err)
 	}
 	read, err := nftables.Contents{Chains: fallbackChains}.Read(conn, tables, unix.NFPROTO_INET, fallbackScope)
 	if err != nil {
@@ -663,6 +664,14 @@ func ReadFallback() (FallbackDebug, error) {
 		out.Sets = append(out.Sets, FallbackDebugSet{Name: set.Name, Elements: elements})
 	}
 	return out, nil
+}
+
+// readRefusal is err, behind ErrUnsupported where the kernel has no nf_tables
+func readRefusal(err error) error {
+	if withoutNFTables(err) {
+		return fmt.Errorf("%w: %w", ErrUnsupported, err)
+	}
+	return err
 }
 
 // readFallback reads the switch back, its chains missing from the table, or

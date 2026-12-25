@@ -91,7 +91,8 @@ const (
 
 // ErrUnsupported is a platform's refusal of what it does not implement, New and
 // WatchNetwork everywhere but linux and darwin, DumpRules and RouteGetBatch
-// everywhere but linux, and the route lookups RouteGet does not make
+// everywhere but linux, the route lookups RouteGet does not make, and
+// ReadFallback where no switch can be, a linux kernel without nf_tables included
 var ErrUnsupported = errors.New("kernel: unsupported on this platform")
 
 // ErrMeshFailed is the cause a daemon cancels Run's context with once the
@@ -909,6 +910,9 @@ type Reconciler struct {
 	fallbackFault string
 	fallbackClear bool
 	switchAsked   bool
+	// switchNamed says a stop over the control socket has named the switch a
+	// sourced failure left, which its retries do not repeat, the pass's goroutine's
+	switchNamed bool
 	// fallbackDropped and fallbackBytes are the switch's drops as the last read that succeeded found them, zero once a pass deletes or rewrites its chains,
 	// and fallbackDropsRead says a read of this process has succeeded, the pass's goroutine's
 	fallbackDropped, fallbackBytes uint64
@@ -1945,6 +1949,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 // with a clean route count and no error at all.
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
+	r.switchNamed = false
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	r.routesListed = false
 	fallbackAttempted := false
@@ -3330,10 +3335,11 @@ var errStopped = errors.New("stopped over the control socket")
 // Routes are read back rather than remembered, so routes an earlier crashed
 // instance left behind go with them.
 //
-// Where the sourced part does not let the rest follow, nothing else goes. After
-// ErrMeshFailed the warning and left then name a switch that is still there, or
-// that the listing could not read, even if the capability asks for none or the
-// reconciler is disabled.
+// Where the sourced part does not let the rest follow, nothing else goes. A
+// warning, and after ErrMeshFailed left too, then names a switch that is still
+// there, or that the listing could not read, even if the capability asks for
+// none or the reconciler is disabled. The retries of a stop over the control
+// socket do not warn again.
 //
 // What the rules become is withdrawRules'. A family whose rules did not all
 // go as asked keeps its routes, and the error says so.
@@ -3341,8 +3347,12 @@ var errStopped = errors.New("stopped over the control socket")
 func (r *Reconciler) withdraw(cause error) error {
 	safe, sourcedErr := r.withdrawSourced()
 	if !safe {
-		if errors.Is(cause, ErrMeshFailed) && r.sw != nil && !r.fallbackClear {
-			r.leaveSwitch()
+		switch {
+		case r.sw == nil || r.fallbackClear:
+		case errors.Is(cause, ErrMeshFailed):
+			r.left = r.leaveSwitch("the mesh failed")
+		case cause != errStopped || !r.switchNamed:
+			r.switchNamed = r.leaveSwitch("the sourced withdrawal failed") != nil
 		}
 		return sourcedErr
 	}
@@ -3409,7 +3419,7 @@ func (r *Reconciler) withdraw(cause error) error {
 	// the switch goes after the rules and the routes, so it holds the host's traffic while they go
 	if sw := r.sw; sw != nil && !r.fallbackClear {
 		if errors.Is(cause, ErrMeshFailed) && r.table.writesFallback() && r.enabled.Load() {
-			if !r.leaveSwitch() {
+			if r.left = r.leaveSwitch("the mesh failed"); r.left == nil {
 				slog.Warn("kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes", "where", sw.form().where, "state", r.fallbackState)
 			}
 		} else {
@@ -3462,21 +3472,21 @@ func (r *Reconciler) withdrawSourced() (safe bool, err error) {
 	return safe, err
 }
 
-// leaveSwitch lists the kill switch that a failed mesh's stop leaves, says in a
-// warning and in left that it stands or could not be listed, and reports false
-// where none is there. One it cannot list it leaves too.
-func (r *Reconciler) leaveSwitch() bool {
+// leaveSwitch lists the kill switch a stop leaves after a failure, warns that
+// it stands or could not be listed, and returns the same for the stop's answer,
+// nil where none is there. One it cannot list it leaves too.
+func (r *Reconciler) leaveSwitch(failure string) error {
 	where := r.sw.form().where
 	held, err := r.sw.holdsFallback()
 	switch {
 	case err != nil:
-		slog.Warn("kernel is leaving any kill switch there after the mesh failed, which it could not list", "where", where, "state", r.fallbackState, "err", err)
-		r.left = fmt.Errorf("its kill switch may still stand, %s, which could not be listed: %w", where, err)
+		slog.Warn("kernel is leaving any kill switch there after "+failure+", which it could not list", "where", where, "state", r.fallbackState, "err", err)
+		return fmt.Errorf("its kill switch may still stand, %s, which could not be listed: %w", where, err)
 	case held:
-		slog.Warn("kernel is leaving its kill switch after the mesh failed", "where", where, "state", r.fallbackState)
-		r.left = fmt.Errorf("its kill switch still stands, %s", where)
+		slog.Warn("kernel is leaving its kill switch after "+failure, "where", where, "state", r.fallbackState)
+		return fmt.Errorf("its kill switch still stands, %s", where)
 	}
-	return held || err != nil
+	return nil
 }
 
 // leavesDownSet reports whether a withdrawal for cause leaves the down set: a

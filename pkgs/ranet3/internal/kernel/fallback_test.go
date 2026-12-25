@@ -297,12 +297,15 @@ func runThroughFirstPass(t *testing.T, reconciler *Reconciler) func(cause error)
 
 // leftLine, noneLine and unlistedLine are the warnings of a failed mesh's stop
 // that leaves the switch, as its listing words them: the switch there, none
-// there, or the listing failed. fakeWhere is the fake's switch as they name it.
+// there, or the listing failed. behindLine and unlistedBehindLine are those of
+// any other stop, behind a sourced failure. fakeWhere is the fake's switch as they name it.
 const (
-	leftLine     = "kernel is leaving its kill switch after the mesh failed"
-	noneLine     = "kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes"
-	unlistedLine = "kernel is leaving any kill switch there after the mesh failed, which it could not list"
-	fakeWhere    = `" where="nftables table inet ranet3 chains fallback, output and routed"`
+	leftLine           = "kernel is leaving its kill switch after the mesh failed"
+	noneLine           = "kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes"
+	unlistedLine       = "kernel is leaving any kill switch there after the mesh failed, which it could not list"
+	behindLine         = "kernel is leaving its kill switch after the sourced withdrawal failed"
+	unlistedBehindLine = "kernel is leaving any kill switch there after the sourced withdrawal failed, which it could not list"
+	fakeWhere          = `" where="nftables table inet ranet3 chains fallback, output and routed"`
 )
 
 // logged is slog's text from here to the end of t, read once what writes it has returned

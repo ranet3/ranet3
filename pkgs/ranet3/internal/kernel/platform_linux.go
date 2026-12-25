@@ -90,10 +90,11 @@ type netlinkPlatform struct {
 
 	// fallback writes the kill switch's chains and wakes Notify on another
 	// writer's change to them, open while they are written: from the
-	// platform's start under a capability that writes them or the first pass
-	// that asks for them, to Close or a delete of them, a stop's or a
-	// pass's under a capability that does not write them. Only the reconcile
-	// loop touches it once the platform is built.
+	// platform's start under a capability that writes them, the first pass
+	// that asks for them or a stop that lists them behind a sourced failure,
+	// to Close or a delete of them, a stop's or a pass's under a capability
+	// that does not write them. Only the reconcile loop touches it once the
+	// platform is built.
 	fallback *fallbackWatch
 	// fallbackHeld is the switch's hold on its table, which outlives each
 	// watch and ends at Close. Only the reconcile loop touches it.
