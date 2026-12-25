@@ -279,12 +279,12 @@ type Session struct {
 	// doubt is nil while none is open, and doubtEnded is when an answer last ended one, and only Run's goroutine touches the two
 	doubt      *doubt
 	doubtEnded time.Time
-	// seenMu guards nat and natGen, the hub's count when the handshake began or the question first went out
+	// seenMu guards nat and natGen, the hub's count read as the handshake began or before the question's first successful send
 	nat    NAT
 	natGen uint64
 	// Run owes a reply to every ask it takes, even if the caller cancels.
 	seenAsks chan seenAsk
-	// seenMu guards the last accepted observation, the first send time of the last question with the hub's count then, and the open doubt as a view reads it
+	// seenMu guards the last accepted observation, the first send time of the last question with the hub's count read before that send, and the open doubt as a view reads it
 	seenMu    sync.Mutex
 	seen      SeenAddress
 	seenAsked time.Time

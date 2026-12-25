@@ -234,6 +234,8 @@ type fakeConnector struct {
 	release chan struct{}
 	// fails is the error each connect from now on fails with, where it is not nil
 	fails error
+	// closing is called by each socket it connects from now on as that socket closes, where it is not nil
+	closing func()
 }
 
 func (c *fakeConnector) connectPair(pairKey) (pairSocket, receiveFunc, error) {
@@ -246,6 +248,7 @@ func (c *fakeConnector) connectPair(pairKey) (pairSocket, receiveFunc, error) {
 		return nil, nil, c.fails
 	}
 	s := newFakePairSocket(c.refuse, c.keeps)
+	s.closing = c.closing
 	c.sockets = append(c.sockets, s)
 	return s, s.receive, nil
 }
@@ -268,6 +271,8 @@ type fakePairSocket struct {
 	// and stuck the error a call that would change it fails with where it is not nil
 	fragmenting atomic.Bool
 	stuck       error
+	// closing is called by the first Close ahead of anything else, where it is not nil
+	closing func()
 }
 
 func newFakePairSocket(refuse error, keeps bool) *fakePairSocket {
@@ -303,7 +308,12 @@ func (s *fakePairSocket) setFragmenting(on bool) error {
 func (s *fakePairSocket) local() netip.Addr { return fakeLocal }
 
 func (s *fakePairSocket) Close() error {
-	s.once.Do(func() { close(s.closed) })
+	s.once.Do(func() {
+		if s.closing != nil {
+			s.closing()
+		}
+		close(s.closed)
+	})
 	return nil
 }
 
@@ -698,35 +708,31 @@ func TestNetworkChangeClosesEveryPairSocket(t *testing.T) {
 }
 
 // while a change of the host's network closes the sockets connected before it, the count is neither the one before the change nor the one after it
-// so the change voids what a session learned before it ahead of the first close, and what a send during the closes brings behind the last one
-// the hub records each close as it drops the sockets, so a count that moves between two closes shows at the first record or at the last
+// so a NAT result from before the change ends ahead of the first close, and one from a question sent during the closes ends behind the last
+// each socket reads the count as it closes, and all of them read the same one, so the count moves nowhere among the closes
+// after the change a send leaves by the shared socket, and by none of the sockets connected before it
 func TestNetworkChangeCountsBeforeAndAfterItsCloses(t *testing.T) {
-	var hub *Hub
-	var during []uint64
-	hub, err := NewHub(0, Runtime{Prepare: testPrepare(), Events: func(kind string, _ ...slog.Attr) {
-		if kind == "transport.pair.closed" {
-			during = append(during, hub.Network())
-		}
-	}})
+	hub, peer, mux, events := recordingPairHub(t)
+	second := listenPeer(t, "udp4", "127.0.0.1")
+	at := second.LocalAddr().(*net.UDPAddr)
+	other, err := hub.NewMux(at.IP, at.Port)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hub.Close() })
-	fakePairs(hub)
-	const pairs = 2
-	for range pairs {
-		at := listenPeer(t, "udp4", "127.0.0.1").LocalAddr().(*net.UDPAddr)
-		mux, err := hub.NewMux(at.IP, at.Port)
-		if err != nil {
-			t.Fatal(err)
-		}
-		openNow(mux)
+	peers, muxes := []*net.UDPConn{peer, second}, []*Mux{mux, other}
+	fake := fakePairs(hub)
+	var during []uint64
+	fake.closing = func() { during = append(during, hub.Network()) }
+	var want []string
+	for _, m := range muxes {
+		p := openNow(m)
+		want = append(want, fmt.Sprintf("transport.pair.closed local=%s remote=%s reason=%s", fakeLocal, p.key.remote, pairNetworkClose))
 	}
 	before := hub.Network()
 	hub.NetworkChanged()
 	after := hub.Network()
-	if len(during) != pairs {
-		t.Fatalf("the change recorded %d closes, want %d, so this proves nothing", len(during), pairs)
+	if len(during) != len(muxes) {
+		t.Fatalf("the change closed %d sockets, want %d, so this proves nothing", len(during), len(muxes))
 	}
 	for i, count := range during {
 		if count == before {
@@ -734,6 +740,31 @@ func TestNetworkChangeCountsBeforeAndAfterItsCloses(t *testing.T) {
 		}
 		if count == after {
 			t.Errorf("close %d came at the count %d from after the change", i+1, count)
+		}
+		if count != during[0] {
+			t.Errorf("close %d came at the count %d, and the first at %d", i+1, count, during[0])
+		}
+	}
+	closed := slices.DeleteFunc(events.recorded(), func(event string) bool { return !strings.HasPrefix(event, "transport.pair.closed ") })
+	slices.Sort(closed)
+	slices.Sort(want)
+	if !slices.Equal(closed, want) {
+		t.Errorf("the change recorded the closes %q, want %q", closed, want)
+	}
+	question := []byte("after the change")
+	for _, m := range muxes {
+		if err := m.SendIKE(question); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, socket := range fake.connected() {
+		if sent := socket.sent.Load(); sent != 0 {
+			t.Fatalf("%d datagrams sent after the change left by socket %d, connected before it", sent, i+1)
+		}
+	}
+	for i, conn := range peers {
+		if from := readFrom(t, conn, withMarker(question)); from.Port() != hub.port {
+			t.Errorf("peer %d heard from port %d, want the listener's %d", i+1, from.Port(), hub.port)
 		}
 	}
 }

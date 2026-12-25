@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-24
+updated: 2026-12-26
 order: 20
 ---
 
@@ -356,12 +356,13 @@ The question also checks liveness. [The IKE limits](limits.md#ike) give the
 interval between questions and say when the session holds a question back. Under
 section 3.10.1, an error notification means the question failed even if the
 response also carries an observation. The session rejects an observation as
-stale if it first sent the question before the host's last network change. The
-session emits `ike.answer` for every matched response. If the question failed or
-the observation is missing, invalid or stale, the session keeps the previous
-`seen` data and emits no `ike.seen`. A network change sets `NAT` to `unknown`
-even for a session whose handshake was still under way. The change does not
-trigger another question, but it ends the interval since the last one, so
+stale if this node's [count of network changes](limits.md#ike) is no longer the
+one read before the question's first send that left the host. The session emits
+`ike.answer` for every matched response. If the question failed or the
+observation is missing, invalid or stale, the session keeps the previous `seen`
+data and emits no `ike.seen`. A network change sets `NAT` to `unknown` even for
+a session whose handshake was still under way. The change does not trigger
+another question, but it ends the interval since the last one, so
 `ranet3 debug nat` can ask again without waiting for it.
 
 ## Endpoint updates
