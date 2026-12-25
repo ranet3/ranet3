@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -244,6 +245,48 @@ func TestDropReportsOnlyTheEndItGave(t *testing.T) {
 		if got := c.tellDropped(dialer, path, sess); got == ended {
 			t.Errorf("the drop of a session that had ended %t reported its end as its own %t", ended, got)
 		}
+	}
+}
+
+// the session of a dropped dialer has its peer off the mesh before its close begins, which can take the whole grace, so no route leads through that peer meanwhile
+// a session the peer dialed that took the path before the drop is not the dialer's, and it stays open and on the mesh
+func TestDroppedDialersPeerLeavesTheMeshAheadOfItsClose(t *testing.T) {
+	local := identity.MustParse("example/local:0")
+	path := identity.Path(adoptedPeer, local)
+	for _, test := range []struct {
+		name string
+		// answered is whether a session the peer dialed takes the path before the drop
+		answered bool
+		// left is how many peers the mesh holds as the dialed session closes and once the drop returns
+		left int
+	}{{"the dialed session holds the path", false, 0}, {"a session the peer dialed holds the path", true, 1}} {
+		t.Run(test.name, func(t *testing.T) {
+			c, dialed, answered := testClient(t), &ike.Session{}, &ike.Session{}
+			set, onMesh := c.sessions, func() int { return len(c.speaker.Stats().Neighbors) }
+			set.trust = adoptedTrust{refuseAll}
+			set.ended = func(*ike.Session) bool { return false }
+			var closed []*ike.Session
+			set.close = func(sess *ike.Session) {
+				if closed = append(closed, sess); onMesh() != test.left {
+					t.Errorf("the mesh holds %d peers as the close begins, want %d", onMesh(), test.left)
+				}
+			}
+			attach := func() func() { return c.speaker.AddPeer(sinkPeer(t, path), adoptedPeer).Close }
+			if _, adopted := set.adopt(path, dialed, local, adoptedPeer, testVerifier(adoptedKey), true, testDriver(t, path), nil, nil, attach); !adopted || onMesh() != 1 {
+				t.Fatalf("setup: the dialed session was adopted %t, with %d peers on the mesh", adopted, onMesh())
+			}
+			if test.answered {
+				if _, adopted := set.adopt(path, answered, local, adoptedPeer, testVerifier(adoptedKey), false, testDriver(t, path), nil, nil, attach); !adopted {
+					t.Fatal("setup: the session the peer dialed did not take the path")
+				}
+			}
+			if ended := set.closeHeld(path, dialed); ended == test.answered {
+				t.Errorf("the drop ended the dialed session %t, want %t", ended, !test.answered)
+			}
+			if len(closed) != 1 || closed[0] != dialed || onMesh() != test.left {
+				t.Errorf("behind the drop %d sessions have closed and the mesh holds %d peers, want the dialed session alone and %d", len(closed), onMesh(), test.left)
+			}
+		})
 	}
 }
 

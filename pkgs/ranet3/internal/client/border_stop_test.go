@@ -62,8 +62,8 @@ func (f boundFilter) Apply(ctx context.Context, cfg egress.Border) error {
 // the reload the device refused closes no session and stops no dialer, so the stop's own closes are all that follow it
 func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testing.T) {
 	const (
-		// applied is both requests, the session the reload no longer admits, the dial it cancels, and the stop's own close and dial
-		applied = 2*borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth
+		// applied is both requests, the session the reload no longer admits beside the dial it cancels, and the stop's own close and dial
+		applied = 2*borderReloadTimeout + max(deleteGrace, canceledAuth) + deleteGrace + canceledAuth
 		// refused is both requests, the 2 of the way back, and the stop's own close and dial
 		refused = 4*borderReloadTimeout + deleteGrace + canceledAuth
 	)
@@ -89,7 +89,7 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 		// stated is most in seconds, which the constants it adds up are not to move
 		stated time.Duration
 	}{
-		{"applied", false, 2, applied, 18 * time.Second},
+		{"applied", false, 2, applied, 16 * time.Second},
 		{"a refused tun mtu", true, 4, refused, 24 * time.Second},
 	} {
 		// steps runs a reload under reloadMu from its request ahead of the table on, in the order reloadFrom and finish take
@@ -114,10 +114,12 @@ func TestStopBehindAReloadThatMovesItsOverlayEndsInsideTheUnitsStopTime(t *testi
 				t.Errorf("the reload's %d requests of the filter took %s, want each waited for, %s in all", test.requests, waited, least)
 			}
 			if err == nil && !test.mtu {
-				c.sessions.publishAndRevoke(func() {
+				closes := c.sessions.sweep(func() {
 					c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
 				})
-				c.resyncPeers(run)
+				awaitDropped := c.resyncPeers(run)
+				closes()
+				awaitDropped()
 			}
 			if got := filter.Capability(); err != nil || filter.calls() != test.requests || !sameBorder(got, want) {
 				t.Errorf("the reload's steps answered %v after %d requests of the filter and left it on %v toward %v, want %d requests and %v",

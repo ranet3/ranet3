@@ -703,7 +703,7 @@ func TestPeersMatchSessionsByNodeAndLocalEndpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 		key := keys[0]
-		if _, adopted := c.sessions.adopt(identity.Path(remote, local), &ike.Session{}, local, remote, key, true, testDriver(t, identity.Path(remote, local)), nil, nil); !adopted {
+		if _, adopted := c.sessions.adopt(identity.Path(remote, local), &ike.Session{}, local, remote, key, true, testDriver(t, identity.Path(remote, local)), nil, nil, nil); !adopted {
 			t.Fatalf("the session with %s was not adopted", held.remote)
 		}
 	}

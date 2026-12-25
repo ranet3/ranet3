@@ -79,7 +79,7 @@ func (c *Client) serveSession(ctx context.Context, sess *ike.Session, child ike.
 	// dropped is whether tellDropped ended the session, set before told closes
 	var dropped bool
 	var stopTell func() bool
-	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, receiveDone, func() func() {
+	release, adopted := c.sessions.adopt(sessionName, sess, local, remote, key, dialed, pmtu, ctx.Done(), receiveDone, func() func() {
 		// under the set's lock
 		// so a reload's sweep of the set either finds this session or stored the link.mtu and the steering table read here
 		pmtu.start(c.config().Link.SessionMTU(), c.sessions.steering, route)
@@ -307,6 +307,10 @@ type liveSession struct {
 	pmtu *pathDriver
 	// receiveDone closes after the receive loop hands off its last in-flight delivery.
 	receiveDone <-chan struct{}
+	// dropped closes once the dialer or responder that serves the session is canceled
+	dropped <-chan struct{}
+	// detach takes peer off the mesh, once however often it is called, and is nil for a session that put none on it
+	detach func()
 	// adopted is when adopt took the session
 	adopted time.Time
 	// closed closes once the close of a session that left live has returned, and is nil before it leaves
@@ -317,6 +321,13 @@ type liveSession struct {
 
 // keptAgainst reports whether adopt keeps l against a session for its path that preferred tells whether both ends prefer
 func (l *liveSession) keptAgainst(preferred bool) bool { return l.preferred && !preferred }
+
+// leaveMesh takes l's peer off the mesh, so no route leads through it, and what still arrives from it is delivered until its mux closes
+func (l *liveSession) leaveMesh() {
+	if l.detach != nil {
+		l.detach()
+	}
+}
 
 func newSessionSet() *sessionSet {
 	set := &sessionSet{
@@ -389,7 +400,7 @@ func (c *Client) ikeEvent(local, remote identity.Identity, kind string, attrs ..
 // adopt makes sess the live session for path unless the rule sessionSet states keeps the session already holding it, and reports whether it did
 // dialed tells the SA's two roles apart, which both ends compute alike, and the rule never asks whether the incumbent looks alive
 // a caller told false has lost and its mux is closed, and the release it gets drops the entry only while the entry is still sess
-func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool, pmtu *pathDriver, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identity.Identity, key trustdoc.DeviceVerifier, dialed bool, pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
 	initiator, responder := remote, local
 	if dialed {
 		initiator, responder = local, remote
@@ -398,11 +409,12 @@ func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identit
 	if sess.InitialContact() {
 		contact = sess.StartedAt()
 	}
-	return s.adoptFor(path, sess, preferInitiator(initiator, responder), dialed, contact, local, remote, key, pmtu, receiveDone, attach)
+	return s.adoptFor(path, sess, preferInitiator(initiator, responder), dialed, contact, local, remote, key, pmtu, dropped, receiveDone, attach)
 }
 
 // adoptFor is adopt with the rule applied, and contact, where it is not zero, the start of sess, whose IKE_AUTH carried the peer's INITIAL_CONTACT
-func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
+// attach puts the peer on the mesh and has to hand back what takes it off again, never nil, and is itself nil for a session with no peer to put there
+func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
 	s.mu.Lock()
 	delete(s.handshakes, sess)
 	if s.shut {
@@ -439,13 +451,13 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	// closed and the adjacency down until that session unwound.
 	var detach func()
 	if attach != nil {
-		detach = attach()
+		detach = sync.OnceFunc(attach())
 	}
 	replaces := previous != nil && previous.session != sess
 	if replaces {
 		s.retire(path, previous)
 	}
-	adopted := &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, adopted: time.Now()}
+	adopted := &liveSession{session: sess, preferred: preferred, dialed: dialed, peer: remote, local: local, key: key, pmtu: pmtu, receiveDone: receiveDone, dropped: dropped, detach: detach, adopted: time.Now()}
 	s.live[path] = adopted
 	s.mu.Unlock()
 	switch {
@@ -466,9 +478,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 		adopted.unwound = true
 		s.forget(adopted)
 		s.mu.Unlock()
-		if detach != nil {
-			detach()
-		}
+		adopted.leaveMesh()
 	}, true
 }
 
@@ -701,9 +711,12 @@ func (s *sessionSet) refuses(sess *ike.Session, remote identity.Identity, key tr
 // a reload is the only moment this node learns a node left the mesh or took another key or that pq required is on, and the handshake check alone refuses only the next session
 func (s *sessionSet) revoke() { s.publishAndRevoke(nil) }
 
-// publishAndRevoke excludes adoption between publication and the revocation sweep
-// closes run after the lock is released because they may block on peer I/O
-func (s *sessionSet) publishAndRevoke(publish func()) {
+// publishAndRevoke is sweep, returning once its closes have
+func (s *sessionSet) publishAndRevoke(publish func()) { s.sweep(publish)() }
+
+// sweep excludes adoption between publication and the choice of the sessions revoke closes, and takes their peers off the mesh
+// closes ends those sessions, and is the caller's to run because a close may block on peer I/O
+func (s *sessionSet) sweep(publish func()) (closes func()) {
 	type refused struct {
 		path string
 		live *liveSession
@@ -731,20 +744,26 @@ func (s *sessionSet) publishAndRevoke(publish func()) {
 			s.revoked(session.path, "reload", session.live.session, session.live.peer, session.err)
 			s.cut(session.live.session)
 		}
+		session.live.leaveMesh()
 	}
-	var closing sync.WaitGroup
 	for _, session := range gone {
 		s.revoked(session.path, "reload", session.live.session, session.live.peer, session.err)
-		closing.Go(func() { s.finish(session.live, s.close) })
+		session.live.leaveMesh()
 	}
-	closing.Wait()
-	// Closing the mux prevents new reads, but a receive already in its emit
-	// can still hand packets to the mesh. Do not acknowledge revoked trust
-	// until that in-flight handoff has finished.
-	for _, session := range slices.Concat(leaving, gone) {
-		<-session.live.closed
-		if session.live.receiveDone != nil {
-			<-session.live.receiveDone
+	return func() {
+		var closing sync.WaitGroup
+		for _, session := range gone {
+			closing.Go(func() { s.finish(session.live, s.close) })
+		}
+		closing.Wait()
+		// Closing the mux prevents new reads, but a receive already in its emit
+		// can still hand packets to the mesh. Do not acknowledge revoked trust
+		// until that in-flight handoff has finished.
+		for _, session := range slices.Concat(leaving, gone) {
+			<-session.live.closed
+			if session.live.receiveDone != nil {
+				<-session.live.receiveDone
+			}
 		}
 	}
 }
@@ -914,7 +933,22 @@ func (s *sessionSet) open() {
 	s.shut = false
 }
 
+// leaveDropped takes off the mesh the peer of each session whose dialer or responder was canceled, where tellDropped may have yet to begin its close
+func (s *sessionSet) leaveDropped() {
+	s.mu.Lock()
+	held := slices.AppendSeq(slices.Collect(maps.Values(s.live)), maps.Keys(s.closing))
+	s.mu.Unlock()
+	for _, live := range held {
+		select {
+		case <-live.dropped:
+			live.leaveMesh()
+		default:
+		}
+	}
+}
+
 // closeHeld closes sess where it still holds path, and reports whether that ended it
+// its peer is off the mesh ahead of the close, so no route leads through it for as long as that takes
 // a session the set no longer holds for path, swept by closeAll or replaced, is left alone
 func (s *sessionSet) closeHeld(path string, sess *ike.Session) bool {
 	s.mu.Lock()
@@ -925,6 +959,7 @@ func (s *sessionSet) closeHeld(path string, sess *ike.Session) bool {
 	}
 	s.retire(path, live)
 	s.mu.Unlock()
+	live.leaveMesh()
 	ends := !s.ended(sess)
 	s.finish(live, s.close)
 	return ends

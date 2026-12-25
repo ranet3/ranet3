@@ -602,8 +602,9 @@ func TestWaitForYieldOutwaitsALateCaller(t *testing.T) {
 // behind a redial the stop finds under way too
 func TestStopAndTheVerbBeforeItEndInsideTheUnitsStopTime(t *testing.T) {
 	const (
-		ordinary     = deleteGrace + deleteWaitCap + canceledAuth
-		behindReload = borderReloadTimeout + deleteGrace + canceledAuth + deleteGrace + canceledAuth
+		ordinary = deleteGrace + deleteWaitCap + canceledAuth
+		// behindReload is the filter of the reload, the sessions it no longer admits beside the dial it cancels, and the stop's own closes and dials
+		behindReload = borderReloadTimeout + max(deleteGrace, canceledAuth) + deleteGrace + canceledAuth
 		// insideDown is the down's close at its grace, the dial it cancels and the filter of the reload behind it, which
 		// finds no session and no dial left
 		insideDown = deleteGrace + canceledAuth + borderReloadTimeout
@@ -619,10 +620,12 @@ func TestStopAndTheVerbBeforeItEndInsideTheUnitsStopTime(t *testing.T) {
 		run := &reloadRun{behindStop: c.stopBegun.Load()}
 		// the changed filter reads back as its bound runs out
 		time.Sleep(borderReloadTimeout)
-		c.sessions.publishAndRevoke(func() {
+		closes := c.sessions.sweep(func() {
 			c.sessions.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) { return nil, errors.New("no such node") })
 		})
-		c.resyncPeers(run)
+		awaitDropped := c.resyncPeers(run)
+		closes()
+		awaitDropped()
 	}
 	behindRedial := func(t *testing.T, rest func(*Client), apart time.Duration) time.Duration {
 		return stopAheadOfRest(t, true, rest, apart)

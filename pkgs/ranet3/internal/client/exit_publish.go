@@ -239,7 +239,7 @@ func (c *Client) followExit(ctx context.Context) {
 			drained, late = c.drain.signals()
 		}
 		// The log tells of a request without cap.exit until that is settled, and a refused reload ends what the one before it was settled for.
-		if (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone() && !c.owesChoiceEnd() {
+		if c.followed(read) && !c.owesChoiceEnd() {
 			// Only a new request can owe from here, and a stop that finds the lock taken hurries the sessions.
 			read.changed = nil
 		}
@@ -248,6 +248,44 @@ func (c *Client) followExit(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-read.replaced:
+		case <-read.changed:
+		case <-drained:
+		case <-late:
+		}
+	}
+}
+
+// followed reports that read settles the request, that the tun follows it and
+// that nothing of an exit is left to wait for, so that a later turn gives the
+// tun nothing. The caller holds reloadMu.
+func (c *Client) followed(read exitRead) bool {
+	return (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone()
+}
+
+// publishDuring runs waits and publishes what the turns settle until it has
+// returned, as followExit does, which cannot while a reload holds reloadMu. The
+// caller holds reloadMu, so waits must not take it.
+func (c *Client) publishDuring(waits func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		waits()
+	}()
+	for waiting := true; ; {
+		read := c.readExit()
+		c.publishExit(read)
+		if !waiting {
+			return
+		}
+		if c.followed(read) {
+			// Nothing but the end of waits is left to wake for.
+			read.changed = nil
+		}
+		drained, late := c.drain.signals()
+		select {
+		case <-done:
+			// A turn can end beside waits, and the reload's answer tells of the one it settled.
+			waiting = false
 		case <-read.changed:
 		case <-drained:
 		case <-late:

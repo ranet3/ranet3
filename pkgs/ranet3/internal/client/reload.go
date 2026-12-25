@@ -251,7 +251,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	// or one stale entry would block every later reload
 	peers := effectivePeers(cfg, x)
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
-	c.sessions.publishAndRevoke(func() {
+	closes := c.sessions.sweep(func() {
 		if tun.tables {
 			c.republishMu.Lock()
 			defer c.republishMu.Unlock()
@@ -279,27 +279,18 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 			}
 		}
 	})
-	c.discovery.signal()
-	if literals {
-		c.endpointsChanged()
-	}
-	warnKeyless(cfg, x)
-	emitTrustEvents(c.events, result)
-	// every exchange from here reads the cap.crypto lists just stored
-	// and every live session checks the SAs it holds against them
-	c.sessions.resuite()
+	// Reads tell of the new request from here, and what the tun and the sessions need for it goes in ahead of every wait.
+	c.noteExit()
 	c.Republish()
 	c.retakeTTL()
 	c.reweigh()
 	assigned := assignedAddresses(cfg)
 	c.speaker.SetAssigned(assigned)
 	c.Mesh.SetTunAddresses(assigned)
-	c.resyncPeers(run)
+	// A peer that is dropped is off the mesh before the tun takes the new exit, as the sweep has a refused one.
+	awaitDropped := c.resyncPeers(run)
+	// A dialer that just started charges its peer by the new cap.babel. The speaker queues what it announces and waits for no peer.
 	c.speaker.SetConfig(cfg.Babel())
-	if old.Link.Listen != cfg.Link.Listen {
-		closed := c.syncResponder()
-		c.events.Emit("responder.changed", "", slog.Bool("listen", cfg.Link.Listen), slog.Int("closed", closed))
-	}
 	if !sameOverlay(old, cfg) {
 		c.Mesh.SetOverlay(cfg.Overlay)
 	}
@@ -308,7 +299,25 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	}
 	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
-	c.publishExit(c.readExit())
+	// The closes, a dropped dialer and the responder can each wait for a peer that does not answer. The tun does not wait with
+	// them, since nothing can refuse the reload any more.
+	c.publishDuring(func() {
+		closes()
+		c.discovery.signal()
+		if literals {
+			c.endpointsChanged()
+		}
+		warnKeyless(cfg, x)
+		emitTrustEvents(c.events, result)
+		// every exchange from here reads the cap.crypto lists just stored
+		// and every live session checks the SAs it holds against them
+		c.sessions.resuite()
+		awaitDropped()
+		if old.Link.Listen != cfg.Link.Listen {
+			closed := c.syncResponder()
+			c.events.Emit("responder.changed", "", slog.Bool("listen", cfg.Link.Listen), slog.Int("closed", closed))
+		}
+	})
 	nodes := len(x.Nodes())
 	run.applied = changedCapabilities(old, cfg)
 	if c.tunWaits.Load() != nil {
@@ -367,13 +376,18 @@ func (c *Client) refuseFinal(run *reloadRun, cause error) error {
 	return c.restorePolicy(run, "retable", cause, restoreErr)
 }
 
-// resyncPeers requires reloadMu. A reload resumed during shutdown leaves the dialers to the stop.
-func (c *Client) resyncPeers(run *reloadRun) {
+// resyncPeers requires reloadMu and takes the peers of the dialers it drops off the mesh, and those of a responder that was turned off.
+// wait returns once those dialers have ended. A reload resumed during shutdown leaves the dialers to the stop.
+func (c *Client) resyncPeers(run *reloadRun) (wait func()) {
 	if run.behindStop {
-		return
+		return func() {}
 	}
-	for _, stopped := range c.syncPeers() {
-		<-stopped.done
+	dropped := c.syncPeers()
+	c.sessions.leaveDropped()
+	return func() {
+		for _, stopped := range dropped {
+			<-stopped.done
+		}
 	}
 }
 

@@ -99,7 +99,7 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 		{"a newer session", func(set *sessionSet, _ *ike.Session) { set.adoptPreferred(t, path, &ike.Session{}, true, nil) }},
 		{"a newer session with the peer's INITIAL_CONTACT", func(set *sessionSet, _ *ike.Session) {
 			set.drop = set.close
-			set.adoptFor(path, &ike.Session{}, false, false, time.Now().Add(time.Minute), identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(t, path), nil, nil)
+			set.adoptFor(path, &ike.Session{}, false, false, time.Now().Add(time.Minute), identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(t, path), nil, nil, nil)
 		}},
 		{"a redial", func(set *sessionSet, _ *ike.Session) { set.closeMatching("", true) }},
 		{"a dropped dialer", func(set *sessionSet, sess *ike.Session) { set.closeHeld(path, sess) }},
@@ -115,7 +115,7 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 					<-release
 				}
 			}
-			unwind, adopted := set.adoptFor(path, left, true, false, time.Time{}, identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(t, path), receiveDone, nil)
+			unwind, adopted := set.adoptFor(path, left, true, false, time.Time{}, identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(t, path), nil, receiveDone, nil)
 			if !adopted {
 				t.Fatal("the session was not adopted")
 			}
@@ -177,6 +177,39 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) { waits(t, false, false) })
 		t.Run(test.name+" whose receive ends first", func(t *testing.T) { waits(t, false, true) })
 		t.Run(test.name+" before the sweep", func(t *testing.T) { waits(t, true, false) })
+	}
+}
+
+// a sweep takes the peer of each session it refuses off the mesh as it returns, ahead of any close, that of a live session and that of one a redial was already closing
+func TestSweepTakesAClosingSessionsPeerOffTheMesh(t *testing.T) {
+	set, _ := revokingSet()
+	set.trust = adoptedTrust{refuseAll}
+	closing, live := &ike.Session{}, &ike.Session{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	set.close = func(sess *ike.Session) {
+		if sess == closing {
+			close(entered)
+			<-release
+		}
+	}
+	var closingLeft, liveLeft atomic.Bool
+	if _, adopted := set.adoptPreferred(t, "example/adopted:0@0", closing, true, func() func() { return func() { closingLeft.Store(true) } }); !adopted {
+		t.Fatal("the session a redial closes was not adopted")
+	}
+	if _, adopted := set.adoptPreferred(t, "example/adopted:1@0", live, true, func() func() { return func() { liveLeft.Store(true) } }); !adopted {
+		t.Fatal("the session that stays live was not adopted")
+	}
+	var redial sync.WaitGroup
+	redial.Go(func() { set.closeMatching("example/adopted:0", false) })
+	<-entered
+	before := [2]bool{closingLeft.Load(), liveLeft.Load()}
+	closes := set.sweep(func() { set.trust = refuseAll })
+	after := [2]bool{closingLeft.Load(), liveLeft.Load()}
+	close(release)
+	closes()
+	redial.Wait()
+	if before != [2]bool{} || after != [2]bool{true, true} {
+		t.Errorf("the peers of the closing and the live session had left the mesh %v before the sweep and %v behind it, want both to leave with the sweep", before, after)
 	}
 }
 

@@ -609,11 +609,14 @@ These waits are not the whole reload. It also reads the files and the trust
 store and writes the device. One that publishes then closes the
 [sessions the trust document no longer admits](#sessions-the-trust-document-no-longer-admits),
 waits for each dialer it stopped and stops a responder it no longer runs, all
-while it holds the node. A changed exit goes into the tun behind all of these
-waits, so the reload can
-[interrupt the host's traffic](routing.md#how-a-change-goes-in) until they are
-over, although the reconciler's pass already is. Until then `ranet3 status` and
-`ranet3 exit list` name the exit from before the reload as the one asked for.
+while it holds the node. A changed exit does not wait for these. It goes into
+the tun behind the reload's last request to the antispoof filter, so only a
+changed filter can
+[interrupt the host's traffic](routing.md#how-a-change-goes-in) for longer.
+Until that request has read back, `ranet3 status` and `ranet3 exit list` name
+the exit from before the reload as the one asked for. Where `cap.table.sourced`
+has the reconciler [owe the reload an answer](#a-pending-reload), they do so
+until it has answered as well, which the reload waits for up to 10 seconds.
 
 The daemon bounds a socket request at 30 seconds, as
 [the control socket's limits](control-socket.md#limits) give. The last row
@@ -713,9 +716,9 @@ table and read back the kill switch it asks for, the tun takes no new exit path
 and its MTU does not grow, for a later change of `link.mtu` alone as well. A
 reload that changes the exit
 [interrupts the host's traffic](routing.md#how-a-change-goes-in) until then, and
-longer where it has [other waits](#how-long-it-takes). Then the requested exit
-goes in first and the larger MTU after it, and the daemon records an
-[`exit.published`](development/debug.md#events). On a node that is down, or
+longer where [the antispoof filter](#how-long-it-takes) changes too. Then the
+requested exit goes in first and the larger MTU after it, and the daemon records
+an [`exit.published`](development/debug.md#events). On a node that is down, or
 whose reconciler is disabled, both go in once the reconciler has taken the table
 and holds nothing it wrote. If the device refuses the larger MTU, the requested
 exit stays in force on the smaller one. The daemon asks the device again after

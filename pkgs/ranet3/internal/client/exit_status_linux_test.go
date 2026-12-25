@@ -528,8 +528,8 @@ func TestExitCountsAsLeftUntilItsSwitchIsGone(t *testing.T) {
 	}
 }
 
-// A reload stores its configuration before it waits for the sessions it ends, and takes up the exit behind them. In between a reader is
-// told of the exit before it, with the file's half of the answer from that same file.
+// A reload stores its configuration and takes up the exit it asks for before it waits for the sessions it ends. Inside those waits a reader is
+// told of that exit, with the file's half of the answer from that same file.
 func TestExitReadsAsOneStateInsideAReload(t *testing.T) {
 	type fileHalf struct {
 		Requested         control.ExitChoice
@@ -581,15 +581,16 @@ func TestExitReadsAsOneStateInsideAReload(t *testing.T) {
 			if !reflect.DeepEqual(served, p.c.config().Cap.Exit) || reflect.DeepEqual(served, tc.before) {
 				t.Fatalf("the read came before the reload stored its configuration, with cap.exit %+v", served)
 			}
-			if !reflect.DeepEqual(inside, before) {
-				t.Errorf("inside the reload the list tells of %+v, want the exit before it, %+v", inside, before)
-			}
-			if !reflect.DeepEqual(debug, before) {
-				t.Errorf("inside the reload the debug view tells of %+v, want the exit before it, %+v", debug, before)
-			}
 			list = p.c.Exits()
-			if after := half(list.Exit, list.Paths); reflect.DeepEqual(after, before) || len(after.Paths) != after.Count {
+			after := half(list.Exit, list.Paths)
+			if reflect.DeepEqual(after, before) || len(after.Paths) != after.Count {
 				t.Errorf("behind the reload the list tells of %+v", after)
+			}
+			if !reflect.DeepEqual(inside, after) {
+				t.Errorf("inside the reload the list tells of %+v, want the exit it asks for, %+v", inside, after)
+			}
+			if !reflect.DeepEqual(debug, after) {
+				t.Errorf("inside the reload the debug view tells of %+v, want the exit it asks for, %+v", debug, after)
 			}
 		})
 	}

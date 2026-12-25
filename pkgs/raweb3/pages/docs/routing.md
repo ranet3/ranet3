@@ -805,14 +805,22 @@ has read that one pass put in the change's routes and rules and, where the
 change asks for [the kill switch](#the-kill-switchs-state), found the whole
 switch standing as written. That takes a moment, up to 250 milliseconds more
 right after a change in the mesh or a write of another program
-[that starts a pass](#when-a-pass-runs), and as long as the passes fail. A
-reload that also changes the antispoof filter, closes sessions, or stops dialers
-or the responder has the tun take the new exit only after its waits for those,
-which [how long it takes](reloading.md#how-long-it-takes) lists. That can
-interrupt the traffic for several seconds more, although the pass is over. So
-the traffic leaves neither by an exit that is no longer asked for nor by one
-that did not go in, and by a new exit only behind its kill switch. An exit under
+[that starts a pass](#when-a-pass-runs), and as long as the passes fail. So the
+traffic leaves neither by an exit that is no longer asked for nor by one that
+did not go in, and by a new exit only behind its kill switch. An exit under
 `fallback = "uplink"` asks for no switch and waits for none.
+
+A reload makes the interruption longer where it also changes
+[what the antispoof filter holds](antispoof.md#reloads): `overlay`,
+`cap.antispoof`, a prefix inside the overlay or a single address in `cap.route`,
+or an address `cap.table` assigns. The tun then takes the new exit only once the
+filter has read back, which
+[can take up to 5 seconds](reloading.md#how-long-it-takes), although the pass is
+over. To avoid this wait, use 2 reloads. The first changes the exit alone, with
+any peer the new exit needs added. The second changes the rest, once
+`ranet3 exit list` gives the new exit as `in force`, or for direct egress names
+nothing it waits for. An address of `cap.table.addresses` that is also the outer
+source of a path changes both at once, so there the wait stays.
 
 These changes interrupt the traffic of a chosen exit:
 

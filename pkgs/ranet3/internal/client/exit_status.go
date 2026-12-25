@@ -22,7 +22,7 @@ import (
 // reload holds reloadMu through its waits, so neither takes that lock.
 type exitView struct {
 	// cfg is the configuration requested was read from. The one in force is ahead
-	// of it while a reload waits
+	// of it from where a reload stores one until it notes the request of it
 	cfg       *config.Config
 	requested exitSelection
 	record    exitRecord
@@ -336,8 +336,9 @@ func (c *Client) waitsFor(seen exitReading) *control.ExitPending {
 		pending.Step = "reload"
 	case cause == "" && waits != nil && waits.change == change && strings.HasPrefix(waits.cause, tableLost):
 		pending.Step, pending.Error = "next reload", waits.cause
-	case cause == "" && !report.Outdated && report.Change > change:
-		// The pass is over, and what handed its table over is not, as a reload that still waits for the filter or the sessions it ends.
+	case cause == "" && !report.Outdated && (report.Change > change || report.Change == 0 && report.Judged):
+		// The pass is over, and what handed its table over is not, as a reload that still waits for the filter. The first of its two tables
+		// carries no change.
 		pending.Step = "reload or command"
 	case cause == "":
 	case report.Blocked == change:

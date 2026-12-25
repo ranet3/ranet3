@@ -26,12 +26,12 @@ func (s *sessionSet) adoptPreferred(tb testing.TB, path string, sess *ike.Sessio
 		s.trust = adoptedTrust{s.trust}
 	}
 	s.mu.Unlock()
-	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(tb, path), nil, attach)
+	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, testVerifier(adoptedKey), testDriver(tb, path), nil, nil, attach)
 }
 
 // adoptAt is adopt of sess at path with a testDriver at the same path and nothing to attach
 func (s *sessionSet) adoptAt(tb testing.TB, path string, sess *ike.Session, local, remote identity.Identity, key ed25519.PublicKey, dialed bool) (func(), bool) {
-	return s.adopt(path, sess, local, remote, testVerifier(key), dialed, testDriver(tb, path), nil, nil)
+	return s.adopt(path, sess, local, remote, testVerifier(key), dialed, testDriver(tb, path), nil, nil, nil)
 }
 
 // lose drops sess from path with no close, as where it ended by itself, and reports whether it held path
