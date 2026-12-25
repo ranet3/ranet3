@@ -682,7 +682,7 @@ func TestSourcedAndFallbackForwardChainsCoexistThroughRewrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
-	if err := lab.p.standSourcedFilter("mesh0", []netip.Prefix{protected.Prefix}, []netip.Prefix{prefix("2001:db8:2::/64")}); err != nil {
+	if _, err := lab.p.standSourcedFilter(sourcedFilter{to: []netip.Prefix{protected.Prefix}, from: []netip.Prefix{prefix("2001:db8:2::/64")}, tun: "mesh0"}); err != nil {
 		t.Fatal(err)
 	}
 	check()
@@ -724,7 +724,7 @@ func TestNetlinkSourcedFilterKeepsTheFlaggedTablesDiagnosisBesideTheWritesError(
 			}
 			flaggedTableHolding(t, c.flags, c.live, held)
 
-			err := plat.standSourcedFilter(s.tun, s.to, s.from)
+			_, err := plat.standSourcedFilter(s)
 			if !errors.Is(err, c.errno) || !strings.Contains(err.Error(), c.diagnosis) {
 				t.Errorf("the stand returned %v, want %v beside %q", err, c.errno, c.diagnosis)
 			}

@@ -68,9 +68,9 @@ func TestSourcedFilterRefusedWritesInADormantTableRunNoChainOfIt(t *testing.T) {
 	plat := rootRulePlatform(t, "ranetsw0")
 	run := nftRunner(t)
 	stop := watchDormant(t, run, fmt.Sprintf("add chain inet %[1]s %[2]s; add chain inet %[1]s other; add rule inet %[1]s other jump %[2]s", nftables.Table, sourcedOutput.Name))
-	to, from := []netip.Prefix{prefix("2001:db8:1::/64")}, []netip.Prefix{prefix("2001:db8:2::/64")}
+	s := sourcedFilter{to: []netip.Prefix{prefix("2001:db8:1::/64")}, from: []netip.Prefix{prefix("2001:db8:2::/64")}, tun: "ranetsw0"}
 	for i := range refusedWrites {
-		if err := plat.standSourcedFilter("ranetsw0", to, from); err == nil {
+		if _, err := plat.standSourcedFilter(s); err == nil {
 			t.Fatalf("the host took write %d of the filter's, want it refused for the held chain %s", i, sourcedOutput.Name)
 		}
 	}
@@ -85,7 +85,7 @@ func TestSourcedFilterRefusedWritesInADormantTableRunNoChainOfIt(t *testing.T) {
 
 	// once the other writer lets go, the next write is taken and wakes the table, the filter's chains read back as written
 	run("delete", "chain", "inet", nftables.Table, "other")
-	if err := plat.standSourcedFilter("ranetsw0", to, from); err != nil {
+	if _, err := plat.standSourcedFilter(s); err != nil {
 		t.Fatalf("the write after the other writer let go: %v", err)
 	}
 	if listing := run("list", "table", "inet", nftables.Table); strings.Contains(listing, "flags dormant") {

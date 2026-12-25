@@ -172,6 +172,18 @@ func (r *Reconciler) retireStanding() (bool, error) {
 	return retire.retireSourcedStanding(r)
 }
 
+// mendFilter puts back the sourced filter of the key in force for a reconciler that runs no pass, where another writer changed
+// or removed it. It writes no rule and no route, and under DropHold no filter.
+func (r *Reconciler) mendFilter() error {
+	if r.table.Sourced == nil || r.dropHold.Load() {
+		return nil
+	}
+	if mender, ok := r.plat.(sourcedFilterMender); ok {
+		return mender.mendSourcedFilter(r)
+	}
+	return nil
+}
+
 // holdStopped can succeed with holdOwed still set. A guard may keep
 // obsolete refusals or filter entries past withdrawal.
 func (r *Reconciler) holdStopped(cause error) error {

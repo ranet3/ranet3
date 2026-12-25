@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 
@@ -44,6 +45,10 @@ const sourcedDrop = "counter drop"
 type sourcedFilter struct {
 	to, from []netip.Prefix
 	tun      string
+}
+
+func (s sourcedFilter) equal(other sourcedFilter) bool {
+	return s.tun == other.tun && slices.Equal(s.to, other.to) && slices.Equal(s.from, other.from)
 }
 
 // sourcedLine is a line of the filter with each anonymous set it reads, in
@@ -234,20 +239,19 @@ func sourcedRequests(requests []nftables.Request, chains []nftables.Chain, lines
 	return requests, nil
 }
 
-// standSourcedFilter writes the filter for to and from where it does not
-// read back as written, and leaves it as it stands on any failure. Where the
-// table is dormant, the write leaves its flags as they are, so a write the
-// host refuses runs none of the table's chains, and the flag is cleared in a
-// transaction of its own once the filter reads back as written
-// (nftables.Wake).
-func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix) error {
-	s := sourcedFilter{to: to, from: from, tun: tun}
-	if err := nftables.DeviceName(tun); err != nil {
-		return err
+// standSourcedFilter writes s where it does not read back as written, and
+// leaves the filter as it stands on any failure. Where the table is dormant,
+// the write leaves its flags as they are, so a write the host refuses runs
+// none of the table's chains, and the flag is cleared in a transaction of its
+// own once the filter reads back as written (nftables.Wake). over names how
+// the filter written over differed, empty where none was written.
+func (p *netlinkPlatform) standSourcedFilter(s sourcedFilter) (over string, err error) {
+	if err := nftables.DeviceName(s.tun); err != nil {
+		return "", err
 	}
 	conn, err := p.watchSourced()
 	if err != nil {
-		return err
+		return "", err
 	}
 	readOver := func(tables map[uint8]uint32) (nftables.Readback, string, error) {
 		current, err := sourcedContents.Read(conn, tables, unix.NFPROTO_INET, sourcedScope)
@@ -267,12 +271,13 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 	}
 	current, fault, dormant, err := read()
 	if err != nil {
-		return err
+		return "", err
 	}
+	over = fault
 	if fault != "" {
 		requests, err := s.batch(current.Stale, dormant)
 		if err != nil {
-			return err
+			return "", err
 		}
 		err = p.sourcedFilterHeld.Write(conn, requests)
 		if dormant {
@@ -283,17 +288,79 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 		}
 		if err != nil {
 			// the read's fault, which leads with any flag on the table, says whether a write can mend the table
-			return fmt.Errorf("write sourced forward refusal: %s, and the write failed: %w", fault, err)
+			return "", fmt.Errorf("write sourced forward refusal: %s, and the write failed: %w", fault, err)
 		}
 		if _, fault, _, err = read(); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if fault != "" {
-		return fmt.Errorf("sourced forward refusal did not read back: %s", fault)
+		return "", fmt.Errorf("sourced forward refusal did not read back: %s", fault)
 	}
 	p.sourcedFilterStood = s
-	return p.sourcedFilterHeld.Found(conn)
+	return over, p.sourcedFilterHeld.Found(conn)
+}
+
+// passSourcedFilter stands s in a pass of r. A stopped pass that writes the
+// filter that stood last again warns, since another writer had changed or
+// removed it, and one that changes the filter does not.
+func (p *netlinkPlatform) passSourcedFilter(r *Reconciler, s sourcedFilter) error {
+	stood := p.sourcedFilterStood
+	over, err := p.standSourcedFilter(s)
+	if err != nil {
+		return err
+	}
+	if over != "" && r.routePass.Stopped && s.equal(stood) {
+		slog.Warn("kernel put back its sourced filter, which another writer had changed or removed", "fault", over)
+	}
+	return nil
+}
+
+// mendSourcedFilter writes the filter that stood last again where it does not
+// read back as written. A process that has stood none writes none, unless
+// takeSourcedFilter takes one over.
+func (p *netlinkPlatform) mendSourcedFilter(r *Reconciler) error {
+	if p.sourcedFilterStood.tun == "" && !p.takeSourcedFilter(r) {
+		return nil
+	}
+	if err := p.passSourcedFilter(r, p.sourcedFilterStood); err != nil {
+		return fmt.Errorf("put back sourced forward refusal: %w", err)
+	}
+	return nil
+}
+
+// takeSourcedFilter takes over the filter an earlier run left where the chains
+// read back as the key in force writes it, with the networks it protects, which
+// the observation walks. A read that fails takes none, which the status
+// reports, so a start on a node that is down does not fail on it.
+func (p *netlinkPlatform) takeSourcedFilter(r *Reconciler) bool {
+	conn, err := nftables.Dial()
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return false
+	}
+	read, err := sourcedContents.Read(conn, tables, unix.NFPROTO_INET, sourcedScope)
+	if err != nil || !read.Held {
+		return false
+	}
+	v := sourcedRuleView{p: p}
+	if err := v.read(); err != nil {
+		return false
+	}
+	key := r.table.Sourced
+	sources := r.table.sourcedSources(func() NetworkState { return r.readNetwork().network }, r.rt.Announced)
+	s := sourcedFilter{tun: r.rt.Interface}
+	s.to, s.from = p.sourcedFilterPrefixes(key.To, sources, v.rules)
+	if fault, err := s.fault(conn, read); fault != "" || err != nil {
+		return false
+	}
+	p.sourcedFilterStood = s
+	r.sourcedSources, r.sourcedLimited = sources, len(key.To)*len(sources) > sourcedPairLimit
+	return true
 }
 
 // sourcedFilterObserved is the filter as sourcedFilterRead or a read finds it

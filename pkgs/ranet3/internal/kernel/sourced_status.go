@@ -49,6 +49,11 @@ type sourcedFilterObserver interface {
 	sourcedFilterObserved() SourcedFilter
 }
 
+// sourcedFilterMender puts the filter back where the platform writes one
+type sourcedFilterMender interface {
+	mendSourcedFilter(*Reconciler) error
+}
+
 // SourcedStatus returns a detached copy so a status reader cannot mutate a
 // subsequent change comparison or another reader's view.
 func (r *Reconciler) SourcedStatus() (SourcedStatus, bool) {
