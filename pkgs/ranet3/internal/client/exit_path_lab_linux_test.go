@@ -176,11 +176,11 @@ func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 }
 
 // newPathLab builds the lab from specs and starts every node, each node's border and each exit's translator, but not the leaf's reconciler,
-// which startRoutes runs
-func newPathLab(t *testing.T, specs []labSpec) *pathLab {
+// which startRoutes runs. A lab with more than the four nodes joins the others by links
+func newPathLab(t *testing.T, specs []labSpec, links ...labLink) *pathLab {
 	t.Helper()
 	lab := &pathLab{captures: map[int]int{}, neighbors: map[string]*netnstest.Thread{}, borders: map[int]*kernelexit.BorderFilter{}, exits: map[int]*kernelexit.Translator{}}
-	lab.nodes = startLab(t, specs, pathLinks)
+	lab.nodes = startLab(t, specs, slices.Concat(pathLinks, links))
 	leaf := lab.nodes[pathLeaf]
 	table, err := labStartupTable(leaf.client)
 	if err != nil {
@@ -216,6 +216,9 @@ func newPathLab(t *testing.T, specs []labSpec) *pathLab {
 
 	_, lab.stopW = run(t, lab.nodes[pathWaypoint].loopbackNode)
 	run(t, lab.nodes[pathExitA].loopbackNode, lab.nodes[pathExitB].loopbackNode)
+	for _, node := range lab.nodes[pathWaypoint+1:] {
+		run(t, node.loopbackNode)
+	}
 	// the leaf's client has its reconciler from before it runs, as the command hands it over
 	if err := leaf.ns.Do(func() (err error) {
 		lab.routes, err = kernel.New(table, leaf.client.KernelRuntime(), leaf.client.Mesh.Routes)
