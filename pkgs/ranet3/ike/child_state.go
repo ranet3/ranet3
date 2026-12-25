@@ -115,7 +115,8 @@ func (s *Session) replaceKeyedChild(child ChildSA, keying, entry kexEntry, from 
 	if held && child.LocalSPI == s.pendingChildSPI {
 		return fmt.Errorf("ike: Child SA SPI %08x is reserved by a local exchange", child.LocalSPI)
 	}
-	// negotiateChild checks the generation and marks its creation in one step under childMu, so of two creations that cross the original initiator either refuses the peer's or installs it and never sends its own
+	// startCreation checks the generation and marks this end's creation in one step as it goes out, so of two creations that cross the original initiator either refuses the peer's or installs it and never sends its own
+	// handleChildRekey refused one that came after the mark, and one whose chain opened before it ends here
 	if held && !from.responder && s.pendingCreation {
 		return fmt.Errorf("ike: this end has a creation of its own on its way")
 	}

@@ -92,7 +92,7 @@ func started(run func() error) <-chan error {
 	return result
 }
 
-// creating starts a creation of s and returns once its request is about to go out
+// creating starts a creation of s and returns once it holds its SPI, with only Run's start of its request left
 func creating(s *Session) <-chan error {
 	created := make(chan error, 1)
 	go func() { created <- s.RekeyChild() }()
@@ -210,39 +210,51 @@ func TestCreationsThatCrossAtTheEndOfAnIKESARekeyLeaveTheOriginalInitiators(t *t
 	}
 }
 
-// the original initiator's own creation starts after it read the peer's request and before it has a Child SA for it, and its request arrives before its answer does
-func TestCreationThatStartsWhileThePeersIsAnsweredIsTheOneThatCompletes(t *testing.T) {
-	for answersFirst := range 2 {
-		t.Run(fmt.Sprintf("end %d answers first", answersFirst), bubble.Run(func(t *testing.T) {
-			c := startCreationCrossing(t)
-			var own <-chan error
-			create := func() {
-				if !c.ends[1].childRekeying.Load() {
-					t.Error("the original initiator read its lists before the peer's creation ran")
-				}
-				own = creating(c.ends[0])
+// the original initiator's own creation starts after it read the peer's request and before it has a Child SA for it, so it waits for Run, which answers the peer's first, and is never sent
+func TestCreationThatStartsWhileThePeersIsAnsweredIsNeverSent(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		c := startCreationCrossing(t)
+		var own <-chan error
+		create := func() {
+			if !c.ends[1].childRekeying.Load() {
+				t.Error("the original initiator read its lists before the peer's creation ran")
 			}
-			c.onLists.Store(&create)
-			c.path.holdAnswers()
-			peers := started(c.ends[1].RekeyChild)
-			if c.onLists.Load() != nil {
-				t.Fatal("the peer's request had the original initiator read no lists")
-			}
-			c.answered(t, [2]<-chan error{own, peers}, 0, answersFirst)
-		}))
-	}
+			own = creating(c.ends[0])
+		}
+		c.onLists.Store(&create)
+		if err := c.ends[1].RekeyChild(); err != nil {
+			t.Fatalf("the peer's creation ended with %v", err)
+		}
+		if c.onLists.Load() != nil {
+			t.Fatal("the peer's request had the original initiator read no lists")
+		}
+		if err := <-own; !errors.Is(err, errChildReplaced) {
+			t.Errorf("the creation that waited ended with %v, want %v", err, errChildReplaced)
+		}
+		c.child(t)
+	})(t)
 }
 
 // a peer that asks for an additional key exchange gets no Child SA either
-// its request opens no chain once the original initiator's creation is on its way, and a chain that opens just as that creation starts ends at its last exchange
+// its request opens no chain once the original initiator's creation is on its way, and a chain that opened before that creation went out ends at its last exchange
 func TestPeersChildChainGivesWayToTheCreationOfTheOriginalInitiator(t *testing.T) {
 	for _, first := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the creation is on its way before the request %t", first), bubble.Run(func(t *testing.T) {
 			s, _ := initiatingSession(t, chainSuite, chainLists)
 			peer, request := newPeerChildRekey(t, s, childOffer, drawnOctets(t, 32))
 			var own <-chan error
+			// sent is the creation as Run starts it
+			sent := func() *localRequest {
+				creation := requested(t, s, own, CREATE_CHILD_SA)
+				if err := creation.starts(); err != nil {
+					t.Fatalf("the creation did not start: %v", err)
+				}
+				return creation
+			}
+			var creation *localRequest
 			if first {
 				own = creating(s)
+				creation = sent()
 			} else {
 				var read atomic.Bool
 				s.suites = func() Suites {
@@ -257,6 +269,7 @@ func TestPeersChildChainGivesWayToTheCreationOfTheOriginalInitiator(t *testing.T
 				if len(peer.link) != followupLinkLen {
 					t.Fatalf("the peer's creation drew %v, want a chain", payloadTypes(answer))
 				}
+				creation = sent()
 				var err error
 				if answer, err = peer.followup(t, s, s.current, ML_KEM_768, peer.link); err != nil {
 					t.Fatal(err)
@@ -269,7 +282,7 @@ func TestPeersChildChainGivesWayToTheCreationOfTheOriginalInitiator(t *testing.T
 				t.Errorf("the session holds a chain of the %q and Child SA %08x, want neither", kind, s.Child().LocalSPI)
 			}
 			ending := errors.New("the test ends the creation")
-			requested(t, s, own, CREATE_CHILD_SA).result <- requestResult{err: ending}
+			creation.result <- requestResult{err: ending}
 			if err := <-own; !errors.Is(err, ending) {
 				t.Errorf("the creation ended with %v, want %v", err, ending)
 			}

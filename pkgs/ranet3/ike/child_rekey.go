@@ -267,7 +267,7 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 		s.childMu.Unlock()
 		return childUnsentError{err}
 	}
-	s.pendingChildSPI, s.pendingCreation = localSPI, old == nil
+	s.pendingChildSPI = localSPI
 	s.childMu.Unlock()
 	defer func() {
 		s.childMu.Lock()
@@ -277,7 +277,12 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 		}
 		s.childMu.Unlock()
 	}()
-	response, err := s.requestOnLocked(context, CREATE_CHILD_SA, inner)
+	request := &localRequest{exchange: CREATE_CHILD_SA, inner: inner, context: context, result: make(chan requestResult, 1)}
+	if old == nil {
+		request.starts = func() error { return s.startCreation(generation) }
+	}
+	result := s.awaitLocked(request)
+	response, err := result.inner, result.err
 	if err != nil {
 		if unsent, ok := errors.AsType[childUnsentError](err); ok {
 			return childUnsentError{fmt.Errorf("ike: Child SA negotiation request: %w", unsent.error)}
@@ -288,6 +293,10 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 	// RFC 7296 section 2.8: "The responder to a CREATE_CHILD_SA MUST be prepared to accept messages on an SA before sending its response to the creation request, so there is no ambiguity for the initiator."
 	// section 1.4.1: "To delete an SA, an INFORMATIONAL exchange with one or more Delete payloads is sent listing the SPIs (as they would be expected in the headers of inbound packets) of the SAs to be deleted."
 	orphaned := func(cause error) error {
+		// a creation that failed has nothing on its way, so the peer's is answered while the Delete is out
+		s.childMu.Lock()
+		s.pendingCreation = false
+		s.childMu.Unlock()
 		answer, delErr := s.requestLocked(INFORMATIONAL, []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{spi}})}})
 		if delErr != nil {
 			slog.Warn("ike could not delete the Child SA a failed rekey left at the peer", "spi", localSPI, "err", delErr)
@@ -353,6 +362,18 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 			return childRetirementError{fmt.Errorf("ike: invalid Child SA retire response: %w", err)}
 		}
 	}
+	return nil
+}
+
+// startCreation marks a creation of this end as on its way, and refuses one that another Child SA came before while it waited for its turn
+// Run calls it as the request starts, and Run alone answers the peer, so a creation of the peer's is either installed by then or read after the mark
+func (s *Session) startCreation(generation uint64) error {
+	s.childMu.Lock()
+	defer s.childMu.Unlock()
+	if s.childGeneration != generation {
+		return errChildReplaced
+	}
+	s.pendingCreation = true
 	return nil
 }
 
