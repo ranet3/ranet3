@@ -66,6 +66,7 @@ func TestReceivedEndpointNamesTheAddressItArrivedAt(t *testing.T) {
 }
 
 // A handshake needs the count from its first datagram to detect a subsequent network change.
+// a reader compares for equality alone, so the count has to grow, since one that came back to an earlier value would make a reading from before the change hold again
 func TestHubCountsNetworkChanges(t *testing.T) {
 	network := NewMemoryNetwork()
 	hub, err := network.NewHub()
