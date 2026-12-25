@@ -128,6 +128,7 @@ func (r *seenTimes) times() []time.Time {
 
 // The fixture clock measures the interval between recorded events, with routine liveness checks suppressed.
 // a change of the network lets one question go inside the interval, however many changes came and however often somebody asks
+// nobody asks here while a change runs, which could draw one question more for it
 // so the questions are at most the first, one for each change and one for each interval that passed
 func TestQuestionsKeepTheirInterval(t *testing.T) { bubble.Run(testQuestionsKeepTheirInterval)(t) }
 
