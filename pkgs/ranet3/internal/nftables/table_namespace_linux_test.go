@@ -340,6 +340,39 @@ func TestNftablesWithdrawalExhaustsGenerationRetries(t *testing.T) {
 	}
 }
 
+// A delete of the table that the kernel refuses, while the generation reads as
+// it did at the listing, fails the last holder's withdrawal with the kernel's
+// error. The chain, the table and the hold stay, so the next withdrawal deletes
+// them.
+func TestNftablesLastWithdrawalReportsTheKernelsRefusal(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn := dial(t)
+	var h Hold
+	t.Cleanup(h.Release)
+	chain := Chain{Table: Table, Name: "owned", Hook: NoHook}
+	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), chain.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := conn.Generation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the kernel has not reached this one, so it refuses a transaction guarded by it, and it reads the same each time
+	ahead := func() (uint32, error) { return generation + 1, nil }
+	if removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, ahead); removed || !errors.Is(err, unix.ERESTART) {
+		t.Errorf("the withdrawal whose delete the kernel refused answered removed=%v, err=%v, want ERESTART", removed, err)
+	}
+	if n, got := counted(t, conn), held(t, conn); n != 1 || !slices.Equal(got, []string{chain.Name}) {
+		t.Errorf("the withdrawal whose delete the kernel refused left %q with %d holders, want the chain with one", got, n)
+	}
+	if removed, err := h.Withdraw(conn, Scope{Chains: []string{chain.Name}}); !removed || err != nil || !tableGone(t, conn) {
+		t.Errorf("the next withdrawal answered removed=%v, err=%v, want the table gone", removed, err)
+	}
+}
+
 // A silent socket cannot hold the namespace lock past the withdrawal budget.
 // No transaction is sent, so the owner keeps its hold and the table remains.
 func TestNftablesLastWithdrawalExpiresWithoutDeletingTable(t *testing.T) {

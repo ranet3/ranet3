@@ -242,13 +242,14 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 		requests := h.withdrawal(l, s)
 		deleting := last && len(requests) > 0 && requests[len(requests)-1].Kind == Command(unix.NFT_MSG_DELTABLE)
 		if deleting {
-			current, err := getGeneration()
-			if err != nil {
-				return false, err
+			current, readErr := getGeneration()
+			if readErr != nil {
+				return false, readErr
 			}
 			if current != generation {
 				continue
 			}
+			// the err past this block, so a refusal at an unchanged generation is the withdrawal's
 			err = conn.batchAtGeneration(requests, generation)
 			var unknown *CommitUnknown
 			if errors.As(err, &unknown) {
