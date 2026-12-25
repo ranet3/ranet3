@@ -383,8 +383,8 @@ func TestUnreadableAnswerLeavesWhatWasKnown(t *testing.T) {
 }
 
 // after the host's network changes the session knows no NAT, and the answer to a question first sent before the change says nothing of the path now, so it is dropped
-// that holds where the answer comes after a retransmission of the question that went after the change, since the question's first send decides
-// the answer to a question first sent after it is taken
+// that holds where the answer comes after a retransmission of the question that went after the change, since the count read before the question's first successful send decides
+// the answer to a question whose count was read after the change is taken
 func TestNetworkChangeDropsTheAnswerToAnEarlierQuestion(t *testing.T) {
 	for _, resent := range []bool{false, true} {
 		name := map[bool]string{false: "answered before a retransmission", true: "answered after a retransmission that went after the change"}[resent]
@@ -471,7 +471,7 @@ func askAtOnce(t *testing.T, s *Session, change func(), why SeenNotAsked) int64 
 	return started.Load()
 }
 
-// the interval holds a question back only on the network the last one first went out on
+// the interval holds a question back only while the hub's network count is the one read before the last question's first successful send
 // after a change the next ask starts one at once, and the interval runs from that question
 func TestQuestionAfterANetworkChange(t *testing.T) {
 	const boundaryStep = time.Nanosecond
@@ -843,7 +843,7 @@ func TestQuestionIsToldStartedBeforeItsPathIsAsked(t *testing.T) {
 	})(t)
 }
 
-// a network change while the question's first send waits on the path leaves the question's answer standing, since the question first went out after the change
+// a network change while the question's first send waits on the path leaves the question's answer standing, since the count is read after that wait
 func TestNetworkChangeWhileTheQuestionWaitsOnThePathKeepsItsAnswer(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		p, events := seenPeerWithHub(t, true, &transport.Hub{})
