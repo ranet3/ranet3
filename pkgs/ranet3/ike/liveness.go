@@ -1045,7 +1045,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			pending = reported
 			continue
 		// Questions share the liveness hold and never queue behind an outstanding request.
-		// All callers share seenAskInterval measured from the last question's firstOut, and the one question more after a change of the host's network.
+		// All callers share seenAskInterval measured from the last question's firstOut, and the one question more once the hub's network count is not the one read before that send.
 		case ask := <-s.seenAsks:
 			if ask.late() {
 				ask.reply <- SeenAsk{NotAsked: SeenLate}

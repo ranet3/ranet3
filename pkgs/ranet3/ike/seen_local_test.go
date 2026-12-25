@@ -89,7 +89,7 @@ func TestSeenWithoutLocal(t *testing.T) {
 const seenClockStep = time.Nanosecond
 
 // a change of the network between the two readings of a send is after its time where its count misses it
-// otherwise the answer to a question that left after the change would be dropped, and the next question would go with no change since this one
+// otherwise the answer to a question stamped after the change would be dropped, and the next question would go with no change since this one
 func TestSendReadsTheClockBeforeTheNetwork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := &transport.Hub{}
@@ -167,7 +167,7 @@ func TestSeenInvalidatedSend(t *testing.T) {
 				if charges != 1 || p.firstOut != first || s.seenAsked != first {
 					t.Errorf("first send at %v, charged %d times at %v, want once at %v", p.firstOut, charges, s.seenAsked, first)
 				}
-				// the change ends the interval of a question first sent before it, with or without a retransmission after it
+				// the change ends the interval of a question whose count was read before it, with or without a retransmission after it
 				if s.askedWithin() {
 					t.Error("a question first sent before the change holds back the next one")
 				}
