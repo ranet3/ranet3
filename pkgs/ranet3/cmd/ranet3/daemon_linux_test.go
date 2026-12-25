@@ -431,66 +431,76 @@ func ownRoutes(t *testing.T) int {
 	return owned
 }
 
+// refuseAt has a start with opts and s refused at part. It answers what the refusal the start logs holds, which names the part
+// that refused rather than one before it, and what gives back an address it holds against the start.
+func refuseAt(t *testing.T, opts *options, s *stages, part string) (want string, release func()) {
+	t.Helper()
+	refused := fmt.Errorf("refused at %s for the test", part)
+	want, release = refused.Error(), func() {}
+	switch part {
+	case "config":
+		s.load = func(string) (*config.Config, error) { return nil, refused }
+	case "pprof", "metrics":
+		address := map[string]string{"pprof": opts.pprofAddr, "metrics": opts.metricsAddr}[part]
+		taken, err := net.Listen("tcp4", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, release = part+": listen tcp "+address, func() { _ = taken.Close() }
+	case "control":
+		// a file where the socket's directory goes, which a real start refuses
+		dir := filepath.Dir(opts.controlPath)
+		if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts.controlPath = filepath.Join(dir, "file", "control.sock")
+		want = "control: unsafe control directory " + filepath.Join(dir, "file")
+	case "node":
+		s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) { return nil, refused }
+	case "state":
+		// a file where the state directory goes, which a real start refuses
+		opts.stateDir = filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(opts.stateDir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want = "state: "
+	case "antispoof":
+		s.border = func(*egress.Border, egress.BorderRuntime) (*kernelexit.BorderFilter, error) { return nil, refused }
+	case "exit":
+		s.exit = func(*config.Config, *client.Client, *events.Bus) (egress.Exit, error) { return nil, refused }
+	case "kernel":
+		s.kernel = func(kernel.Table, kernel.Runtime, kernel.RouteSource) (*kernel.Reconciler, error) {
+			return nil, refused
+		}
+	default:
+		t.Fatalf("a start has no part %q", part)
+	}
+	return want, release
+}
+
+// startParts is each part of a start refuseAt refuses it at, in the order the start reaches them but for the control socket's,
+// which it binds behind the file
+var startParts = []string{"config", "pprof", "metrics", "control", "node", "state", "antispoof", "exit", "kernel"}
+
 // A refusal at each part of the start, the first and the last of them included, is logged as that part's, closes what the
 // start built before it, logs none of it started and returns 1 with no goroutine of the start running and nothing of it
 // bound: the listeners, the control socket, the node's port, the tun, the antispoof filter's chains and the exit's chains. The
 // listeners and the control socket refuse on an address already held and a path under a file.
 func TestDaemonRefusedAtEachPartLeavesNothingRunningOrBound(t *testing.T) {
 	claimNamespace(t)
-	for _, part := range []string{"config", "pprof", "metrics", "control", "node", "state", "antispoof", "exit", "kernel"} {
+	for _, part := range startParts {
 		t.Run(part, func(t *testing.T) {
-			refused := fmt.Errorf("refused at %s for the test", part)
-			// the refusal the start logs, which names the part that refused rather than one before it
-			want := refused.Error()
 			var logged lockedLog
 			defer slog.SetDefault(slog.Default())
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
 			f := writeDaemon(t, exitCaps)
 			s := unforced(production)
-			// what holds an address the start binds until the start returns
-			var taken net.Listener
-			switch part {
-			case "config":
-				s.load = func(string) (*config.Config, error) { return nil, refused }
-			case "pprof", "metrics":
-				address := map[string]string{"pprof": f.opts.pprofAddr, "metrics": f.opts.metricsAddr}[part]
-				var err error
-				if taken, err = net.Listen("tcp4", address); err != nil {
-					t.Fatal(err)
-				}
-				want = part + ": listen tcp " + address
-			case "control":
-				// a file where the socket's directory goes, which a real start refuses
-				dir := filepath.Dir(f.opts.controlPath)
-				if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				f.opts.controlPath = filepath.Join(dir, "file", "control.sock")
-				want = "control: unsafe control directory " + filepath.Join(dir, "file")
-			case "node":
-				s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) { return nil, refused }
-			case "state":
-				// a file where the state directory goes, which a real start refuses
-				if err := os.WriteFile(f.opts.stateDir, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				want = "state: "
-			case "antispoof":
-				s.border = func(*egress.Border, egress.BorderRuntime) (*kernelexit.BorderFilter, error) { return nil, refused }
-			case "exit":
-				s.exit = func(*config.Config, *client.Client, *events.Bus) (egress.Exit, error) { return nil, refused }
-			case "kernel":
-				s.kernel = func(kernel.Table, kernel.Runtime, kernel.RouteSource) (*kernel.Reconciler, error) {
-					return nil, refused
-				}
-			}
+			want, release := refuseAt(t, &f.opts, &s, part)
 			was := before(t)
 			if code := startDaemon(f.opts, s); code != 1 {
 				t.Errorf("a start refused at %s exited %d", part, code)
 			}
-			if taken != nil {
-				_ = taken.Close()
-			}
+			release()
 			if !strings.Contains(logged.String(), want) {
 				t.Errorf("a start refused at %s logged\n%s\nwant a refusal holding %q", part, logged.String(), want)
 			}
@@ -498,6 +508,7 @@ func TestDaemonRefusedAtEachPartLeavesNothingRunningOrBound(t *testing.T) {
 				t.Errorf("a start refused at %s logged a part started:\n%s", part, logged.String())
 			}
 			leftNothing(t, f, was)
+			f.drained(t)
 			if dials := f.dials.Load(); dials != 0 {
 				t.Errorf("a start refused at %s sent its peer %d datagrams", part, dials)
 			}
