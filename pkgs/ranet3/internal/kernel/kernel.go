@@ -1900,7 +1900,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	}
 	err := errors.Join(withdrawErr, r.mendDownSet(cause), r.plat.Close())
 	if r.failed != nil {
-		r.left = errors.Join(r.left, err)
+		switch {
+		case r.left == nil:
+			r.left = err
+		case err != nil:
+			// on one line with the switch, since the command shows the first line of an error alone
+			r.left = fmt.Errorf("%w, and the withdrawal failed: %w", r.left, err)
+		}
 		close(r.failed)
 	}
 	return err
@@ -3324,27 +3330,21 @@ var errStopped = errors.New("stopped over the control socket")
 // Routes are read back rather than remembered, so routes an earlier crashed
 // instance left behind go with them.
 //
+// Where the sourced part does not let the rest follow, nothing else goes. After
+// ErrMeshFailed the warning and left then name a switch that is still there, or
+// that the listing could not read, even if the capability asks for none or the
+// reconciler is disabled.
+//
 // What the rules become is withdrawRules'. A family whose rules did not all
 // go as asked keeps its routes, and the error says so.
 // The rules go first, and the routes after them.
 func (r *Reconciler) withdraw(cause error) error {
-	if err := r.cleanupSourcedKey(); err != nil {
-		return err
-	}
-	var sourcedErr error
-	if r.table.Sourced != nil {
-		withdraw, ok := r.plat.(interface {
-			withdrawSourcedAdmission(*Reconciler) (bool, error)
-		})
-		if !ok {
-			return fmt.Errorf("sourced withdrawal is unavailable on this platform")
+	safe, sourcedErr := r.withdrawSourced()
+	if !safe {
+		if errors.Is(cause, ErrMeshFailed) && r.sw != nil && !r.fallbackClear {
+			r.leaveSwitch()
 		}
-		var safe bool
-		safe, sourcedErr = withdraw.withdrawSourcedAdmission(r)
-		if !safe {
-			r.sourcedFailure(sourcedErr)
-			return sourcedErr
-		}
+		return sourcedErr
 	}
 	r.report(nil)
 	r.reportExit(nil)
@@ -3408,22 +3408,13 @@ func (r *Reconciler) withdraw(cause error) error {
 	errs = append(errs, failed...)
 	// the switch goes after the rules and the routes, so it holds the host's traffic while they go
 	if sw := r.sw; sw != nil && !r.fallbackClear {
-		where := sw.form().where
 		if errors.Is(cause, ErrMeshFailed) && r.table.writesFallback() && r.enabled.Load() {
-			// the listing words the warning alone, so one that fails deletes nothing
-			switch held, err := sw.holdsFallback(); {
-			case err != nil:
-				slog.Warn("kernel is leaving any kill switch there after the mesh failed, which it could not list", "where", where, "state", r.fallbackState, "err", err)
-				r.left = fmt.Errorf("its kill switch may still stand, %s, which could not be listed: %w", where, err)
-			case held:
-				slog.Warn("kernel is leaving its kill switch after the mesh failed", "where", where, "state", r.fallbackState)
-				r.left = fmt.Errorf("its kill switch still stands, %s", where)
-			default:
-				slog.Warn("kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes", "where", where, "state", r.fallbackState)
+			if !r.leaveSwitch() {
+				slog.Warn("kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes", "where", sw.form().where, "state", r.fallbackState)
 			}
 		} else {
 			if err := sw.deleteFallback(); err != nil {
-				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", where, err))
+				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
 			} else {
 				r.fallbackClear = true
 				r.fallbackDropped, r.fallbackBytes = 0, 0
@@ -3446,6 +3437,46 @@ func (r *Reconciler) withdraw(cause error) error {
 		slog.Info("kernel reconciler withdrawn", "routes", withdrawn, "addresses", len(removed), "rules", rules, "held", r.routePass.Held)
 	}
 	return errors.Join(errs...)
+}
+
+// withdrawSourced takes the sourced part ahead of the rest of a withdrawal, a
+// removed key's or the admission of the one in force, and reports whether the
+// rest is safe to follow. An error can come with either.
+func (r *Reconciler) withdrawSourced() (safe bool, err error) {
+	if err := r.cleanupSourcedKey(); err != nil {
+		return false, err
+	}
+	if r.table.Sourced == nil {
+		return true, nil
+	}
+	withdraw, ok := r.plat.(interface {
+		withdrawSourcedAdmission(*Reconciler) (bool, error)
+	})
+	if !ok {
+		return false, fmt.Errorf("sourced withdrawal is unavailable on this platform")
+	}
+	safe, err = withdraw.withdrawSourcedAdmission(r)
+	if !safe {
+		r.sourcedFailure(err)
+	}
+	return safe, err
+}
+
+// leaveSwitch lists the kill switch that a failed mesh's stop leaves, says in a
+// warning and in left that it stands or could not be listed, and reports false
+// where none is there. One it cannot list it leaves too.
+func (r *Reconciler) leaveSwitch() bool {
+	where := r.sw.form().where
+	held, err := r.sw.holdsFallback()
+	switch {
+	case err != nil:
+		slog.Warn("kernel is leaving any kill switch there after the mesh failed, which it could not list", "where", where, "state", r.fallbackState, "err", err)
+		r.left = fmt.Errorf("its kill switch may still stand, %s, which could not be listed: %w", where, err)
+	case held:
+		slog.Warn("kernel is leaving its kill switch after the mesh failed", "where", where, "state", r.fallbackState)
+		r.left = fmt.Errorf("its kill switch still stands, %s", where)
+	}
+	return held || err != nil
 }
 
 // leavesDownSet reports whether a withdrawal for cause leaves the down set: a

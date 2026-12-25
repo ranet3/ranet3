@@ -826,6 +826,92 @@ func TestRefusedSourcedReloadRestoresBesideUnsourcedDefault(t *testing.T) {
 	}
 }
 
+// unsafeKernel is keyedKernel whose sourced part never lets the rest of a withdrawal follow, as behind another program's rule
+type unsafeKernel struct {
+	*keyedKernel
+	err error
+}
+
+func (k unsafeKernel) withdrawSourcedAdmission(*Reconciler) (bool, error) { return false, k.err }
+
+// A failed mesh's stop that a sourced failure ends ahead of the kill switch deletes none. The log and the answer of a disable
+// behind that stop name a switch still there, or one it could not list, the answer on one line with the failure, also where
+// the reconciler was disabled before or its table asks for no switch. With none there, or once a pass has deleted it, the
+// answer gives the failure alone, and a plain stop names no switch.
+func TestFailedMeshsStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
+	const (
+		stopping = "kernel: this node is stopping after a failure: "
+		where    = "nftables table inet ranet3 chains fallback, output and routed"
+		stands   = stopping + "its kill switch still stands, " + where + ", and the withdrawal failed: "
+	)
+	foreign, unlisted := errors.New("another program's rule stands ahead"), errors.New("no buffer space available")
+	toUplink := func(r *Reconciler, _ *sourcingKernel) {
+		r.table = r.table.WithMode(&ExitMode{Fallback: FallbackUplink})
+	}
+	for name, c := range map[string]struct {
+		cause error
+		// before runs between the pass that wrote the switch and the stop
+		before func(*Reconciler, *sourcingKernel)
+		// answer is the disable's, empty for none, and line the stop's one warning of the switch, empty for none
+		answer, line string
+	}{
+		"a switch there": {cause: ErrMeshFailed, answer: stands + foreign.Error(), line: leftLine},
+		"a listing that fails": {cause: ErrMeshFailed, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.failListing = unlisted },
+			answer: stopping + "its kill switch may still stand, " + where + ", which could not be listed: " + unlisted.Error() + ", and the withdrawal failed: " + foreign.Error(), line: unlistedLine},
+		"no switch there": {cause: ErrMeshFailed, before: func(_ *Reconciler, kernel *sourcingKernel) { kernel.fallback = nil }, answer: stopping + foreign.Error()},
+		"disabled before": {cause: ErrMeshFailed, before: func(r *Reconciler, _ *sourcingKernel) {
+			_ = r.SetEnabled(context.Background(), false)
+			_ = r.withdraw(errStopped)
+		}, answer: stands + foreign.Error(), line: leftLine},
+		"a table that asks for no switch": {cause: ErrMeshFailed, before: toUplink, answer: stands + foreign.Error(), line: leftLine},
+		// the listing fails so that a look at the switch would show
+		"a switch a pass deleted": {cause: ErrMeshFailed, before: func(r *Reconciler, kernel *sourcingKernel) {
+			toUplink(r, kernel)
+			_ = r.reconcile()
+			kernel.failListing = unlisted
+		}, answer: stopping + foreign.Error()},
+		"a removed key's cleanup": {cause: ErrMeshFailed, before: func(r *Reconciler, _ *sourcingKernel) { r.sourcedCleanup, r.table.Sourced = r.table.Sourced, nil },
+			answer: stands + "sourced withdrawal is unavailable on this platform", line: leftLine},
+		"a plain stop": {cause: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tbl := switchedTable()
+			tbl.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}
+			reconciler, _, kernel := sourcingHarness(t, tbl, ownedAddresses...)
+			reconciler.use(unsafeKernel{&keyedKernel{sourcingKernel: kernel}, foreign})
+			if err := reconciler.reconcile(); err != nil || kernel.fallback == nil {
+				t.Fatalf("the pass returned %v and left the switch %+v, want one written", err, kernel.fallback)
+			}
+			if c.before != nil {
+				c.before(reconciler, kernel)
+			}
+			deletes := kernel.fallbackDeletes
+			said := logged(t)
+			// under a context that has ended Run runs no pass, only its last withdrawal
+			ctx, cancel := context.WithCancelCause(context.Background())
+			cancel(c.cause)
+			if err := reconciler.Run(ctx); err == nil {
+				t.Error("the stop returned no error")
+			}
+			answer := ""
+			if err := reconciler.SetEnabled(context.Background(), false); err != nil {
+				answer = err.Error()
+			}
+			if answer != c.answer {
+				t.Errorf("a disable behind the stop answered %q, want %q", answer, c.answer)
+			}
+			for _, each := range []string{leftLine, noneLine, unlistedLine} {
+				if n := strings.Count(said.String(), each); n != map[bool]int{true: 1}[each == c.line] {
+					t.Errorf("the stop warned %q %d times, want the warning %q alone:\n%s", each, n, c.line, said)
+				}
+			}
+			if kernel.fallbackDeletes != deletes {
+				t.Errorf("the stop asked for %d deletes of the switch, want none", kernel.fallbackDeletes-deletes)
+			}
+		})
+	}
+}
+
 // While the tun holds its address tentative the pass that assigned it asks for no route from ::/128 and passes, the one
 // after is refused by the kernel and fails, and the route goes in once the address is valid
 func TestUnsourcedDefaultWaitsForTentativeAddress(t *testing.T) {
