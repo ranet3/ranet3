@@ -297,16 +297,37 @@ func runThroughFirstPass(t *testing.T, reconciler *Reconciler) func(cause error)
 
 // leftLine, noneLine and unlistedLine are the warnings of a failed mesh's stop
 // that leaves the switch, as its listing words them: the switch there, none
-// there, or the listing failed. behindLine and unlistedBehindLine are those of
-// any other stop, behind a sourced failure. fakeWhere is the fake's switch as they name it.
+// there, or the listing failed. ruledLine takes noneLine's place where not every
+// rule went. behindLine and unlistedBehindLine are those of any other stop,
+// behind a sourced failure. fakeWhere is the fake's switch as they name it.
 const (
 	leftLine           = "kernel is leaving its kill switch after the mesh failed"
 	noneLine           = "kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes"
+	ruledLine          = "kernel found no kill switch to leave after the mesh failed, and could not withdraw every rule, so one that stands can still refuse the host's traffic"
 	unlistedLine       = "kernel is leaving any kill switch there after the mesh failed, which it could not list"
 	behindLine         = "kernel is leaving its kill switch after the sourced withdrawal failed"
 	unlistedBehindLine = "kernel is leaving any kill switch there after the sourced withdrawal failed, which it could not list"
 	fakeWhere          = `" where="nftables table inet ranet3 chains fallback, output and routed"`
 )
+
+// refusedLeftLine, refusedNoneLine, refusedRuledLine and refusedUnlistedLine are
+// the first four for a refused start's stop. The first of them may make
+// closedClaim only behind a switch the last pass read back as written, and
+// refusedDetail and refusedFix are its detail there and its ways out.
+const (
+	refusedLeftLine     = "kernel is leaving its kill switch after the start was refused"
+	refusedNoneLine     = "kernel found no kill switch to leave after the start was refused, so the host's traffic leaves by its routes"
+	refusedRuledLine    = "kernel found no kill switch to leave after the start was refused, and could not withdraw every rule, so one that stands can still refuse the host's traffic"
+	refusedUnlistedLine = "kernel is leaving any kill switch there after the start was refused, which it could not list"
+	closedClaim         = "the host's own traffic leaves by no link outside the mesh"
+	refusedDetail       = "the last pass read the switch back as written, so while nothing changes it " + closedClaim + " but for what it passes"
+	refusedFix          = "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
+		"or deletes it if the file asks for none. With RANet3 stopped: "
+)
+
+// stopLines are the warnings of a failure's stop that leaves the switch: the
+// switch there, none there, or the listing failed
+type stopLines struct{ left, none, unlisted string }
 
 // logged is slog's text from here to the end of t, read once what writes it has returned
 func logged(t *testing.T) *strings.Builder {
@@ -372,6 +393,20 @@ func TestFallbackTableOutlivesTheStopOfAFailedMesh(t *testing.T) {
 // listing failed. Under a reload to "uplink" taken before the stop it deletes
 // the switch with no warning.
 func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
+	leavesATableWhereAskedFor(t, ErrMeshFailed, stopLines{leftLine, noneLine, unlistedLine})
+}
+
+// A refused start's stop does the same under its own words
+func TestRefusedStartsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
+	leavesATableWhereAskedFor(t, ErrStartRefused, stopLines{refusedLeftLine, refusedNoneLine, refusedUnlistedLine})
+}
+
+// leavesATableWhereAskedFor stops a reconciler for cause in each case the two
+// tests above name, and fails t unless the stop leaves the switch where it is
+// asked for and warns with the one line of lines that fits. No case has a pass
+// that read the switch back, so no line may claim what the switch holds.
+func leavesATableWhereAskedFor(t *testing.T, cause error, lines stopLines) {
+	t.Helper()
 	failed := errors.New("no buffer space available")
 	for name, c := range map[string]struct {
 		pass func(*Reconciler, *fakeKernel)
@@ -407,7 +442,7 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 						if !listed {
 							fake.failListing = failed
 						}
-						if err := reconciler.withdraw(ErrMeshFailed); err != nil {
+						if err := reconciler.withdraw(cause); err != nil {
 							t.Fatal(err)
 						}
 						// line is the one warning the stop words, none where it deletes
@@ -415,22 +450,29 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 						switch {
 						case !asked:
 						case !listed:
-							line = unlistedLine
+							line = lines.unlisted
 						case planted:
-							line = leftLine
+							line = lines.left
 						default:
-							line = noneLine
+							line = lines.none
 						}
 						if left, deletes := fake.fallback != nil, fake.fallbackDeletes; left != (planted && asked) || deletes != map[bool]int{false: 1}[asked] {
 							t.Errorf("the stop left a table %v after %d deletes, want a table left %v and a delete %v", left, deletes, planted && asked, !asked)
 						}
-						for _, each := range []string{leftLine, noneLine, unlistedLine} {
+						for _, each := range []string{leftLine, noneLine, ruledLine, unlistedLine, refusedLeftLine, refusedNoneLine, refusedRuledLine, refusedUnlistedLine} {
 							if n := strings.Count(said.String(), each); n != map[bool]int{true: 1}[each == line] {
 								t.Errorf("the stop warned %q %d times, want the warning %q alone:\n%s", each, n, line, said)
 							}
 						}
 						if line != "" && !strings.Contains(said.String(), line+fakeWhere+" state="+c.state) {
 							t.Errorf("the stop's warning did not carry the state %s:\n%s", c.state, said)
+						}
+						// no node stays past a refused start to ask, so its warning of a switch that stands or may gives the ways out
+						if want := errors.Is(cause, ErrStartRefused) && (line == lines.left || line == lines.unlisted); strings.Contains(said.String(), refusedFix) != want {
+							t.Errorf("the stop's warning gives the ways out %v, want %v:\n%s", !want, want, said)
+						}
+						if strings.Contains(said.String(), closedClaim) {
+							t.Errorf("the stop said %q of a switch no pass read back:\n%s", closedClaim, said)
 						}
 						if asked && strings.Contains(said.String(), "is no longer asked for") {
 							t.Errorf("the stop said the switch is no longer asked for under fallback = \"none\":\n%s", said)
@@ -439,6 +481,99 @@ func TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A refused start's stop leaves the switch its pass read back holding, takes
+// the rules 5440 to 5450 with the rest, and warns once with what the switch
+// holds and the ways out
+func TestRefusedStartsStopSaysWhatTheSwitchItLeavesHolds(t *testing.T) {
+	reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	said := logged(t)
+	if err := reconciler.withdraw(ErrStartRefused); err != nil {
+		t.Fatal(err)
+	}
+	if fake.fallback == nil || fake.fallbackDeletes != 0 {
+		t.Errorf("the stop left %+v after %d deletes, want the switch and none", fake.fallback, fake.fallbackDeletes)
+	}
+	if len(catchAll(fake)) != 0 || len(fallbackRules(fake)) != 0 {
+		t.Errorf("the stop left 5440 %v and 5445 or 5450 %v, want none", catchAll(fake), fallbackRules(fake))
+	}
+	want := `level=WARN msg="` + refusedLeftLine + fakeWhere + ` state=holding detail="` + refusedDetail + `" fix="` + refusedFix + fakeTableForm.fix + `"`
+	if n := strings.Count(said.String(), want); n != 1 {
+		t.Errorf("the stop warned %d times, want once with %s:\n%s", n, want, said)
+	}
+}
+
+// stuckKernel is the fake refusing every delete of a rule at 5450
+type stuckKernel struct {
+	*fakeKernel
+	err error
+}
+
+func (k stuckKernel) DelRule(rule Rule) error {
+	if rule.Priority == priorityRefused {
+		return k.err
+	}
+	return k.fakeKernel.DelRule(rule)
+}
+
+// A failure's stop that finds no switch, but could not delete 5450 or list the
+// rules, leaves 5450. It says that a rule can still refuse the host's traffic
+// and never that this traffic leaves by its routes.
+func TestStopForAFailureClaimsNoWayOutBehindARuleItLeaves(t *testing.T) {
+	failed := errors.New("no buffer space available")
+	for _, c := range []struct {
+		cause       error
+		ruled, none string
+	}{{ErrMeshFailed, ruledLine, noneLine}, {ErrStartRefused, refusedRuledLine, refusedNoneLine}} {
+		for name, refuse := range map[string]func(*Reconciler, *fakeKernel){
+			"a delete refused": func(r *Reconciler, fake *fakeKernel) { r.use(stuckKernel{fake, failed}) },
+			"a listing failed": func(_ *Reconciler, fake *fakeKernel) { fake.failRules = failed },
+		} {
+			t.Run(c.cause.Error()+", "+name, func(t *testing.T) {
+				reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
+				if err := reconciler.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				fake.fallback = nil
+				refuse(reconciler, fake)
+				said := logged(t)
+				if err := reconciler.withdraw(c.cause); !errors.Is(err, failed) {
+					t.Errorf("the stop returned %v, want %v", err, failed)
+				}
+				if !slices.ContainsFunc(slices.Collect(maps.Keys(fake.rules)), func(rule Rule) bool { return rule.Priority == priorityRefused }) {
+					t.Fatalf("the stop left the rules %v, want 5450 among them", fake.rules)
+				}
+				if n := strings.Count(said.String(), c.ruled+fakeWhere+" state=holding"); n != 1 || strings.Contains(said.String(), c.none) {
+					t.Errorf("the stop warned %d times, want once with %q and never %q:\n%s", n, c.ruled, c.none, said)
+				}
+			})
+		}
+	}
+}
+
+// A stop for either failure of a node that is down deletes the switch with no
+// warning, since the down is a stop somebody asked for
+func TestStopForAFailureDeletesTheSwitchOfANodeThatIsDown(t *testing.T) {
+	for _, cause := range []error{ErrMeshFailed, ErrStartRefused} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			reconciler, fake := fallbackHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN})
+			if err := reconciler.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			said := logged(t)
+			reconciler.enabled.Store(false)
+			if err := reconciler.withdraw(cause); err != nil {
+				t.Fatal(err)
+			}
+			if fake.fallback != nil || fake.fallbackDeletes != 1 || strings.Contains(said.String(), "kernel is leaving") {
+				t.Errorf("the stop left %+v after %d deletes, want none after one and no warning:\n%s", fake.fallback, fake.fallbackDeletes, said)
+			}
+		})
 	}
 }
 

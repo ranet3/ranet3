@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -904,7 +905,7 @@ func TestStopNamesTheSwitchASourcedFailureLeaves(t *testing.T) {
 			if answer != c.answer {
 				t.Errorf("a disable behind the stop answered %q, want %q", answer, c.answer)
 			}
-			for _, each := range []string{leftLine, noneLine, unlistedLine, behindLine, unlistedBehindLine} {
+			for _, each := range []string{leftLine, noneLine, ruledLine, unlistedLine, behindLine, unlistedBehindLine} {
 				if n := strings.Count(said.String(), each); n != map[bool]int{true: 1}[each == c.line] {
 					t.Errorf("the stop warned %q %d times, want the warning %q alone:\n%s", each, n, c.line, said)
 				}
@@ -947,6 +948,67 @@ func TestRetriedStopNamesTheSwitchASourcedFailureLeavesOnce(t *testing.T) {
 				if n := strings.Count(said.String(), c.line); n != stop {
 					t.Errorf("behind stop %d, whose withdrawal ran 3 times, the switch was named %d times, want %d:\n%s", stop, n, stop, said)
 				}
+			}
+		})
+	}
+}
+
+// takenKernel is unsafeKernel beside a rule of another program's that answers every overlay lookup as an unreachable network,
+// so a pass writes all it has to and then fails, as the first pass of a start it refuses does
+type takenKernel struct{ unsafeKernel }
+
+func (takenKernel) lookups(reads []RouteRead) ([]BatchAnswer, error) {
+	return slices.Repeat([]BatchAnswer{refused(unix.ENETUNREACH)}, len(reads)), nil
+}
+
+// A refused start's stop that a sourced failure ends takes nothing: the rules of the refused pass stay, 5450 among them, with
+// its routes, its addresses and the switch. Its one warning of the switch names the sourced failure and not the refused start,
+// whose ways out would leave those rules standing.
+func TestRefusedStartsStopThatASourcedFailureEndsTakesNothing(t *testing.T) {
+	foreign := errors.New("another program's rule stands ahead")
+	for name, c := range map[string]struct {
+		unlisted error
+		line     string
+	}{
+		"a switch there":       {line: behindLine},
+		"a listing that fails": {unlisted: errors.New("no buffer space available"), line: unlistedBehindLine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tbl := switchedTable()
+			tbl.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}
+			reconciler, _, kernel := sourcingHarness(t, tbl, ownedAddresses...)
+			reconciler.use(takenKernel{unsafeKernel{&keyedKernel{sourcingKernel: kernel}, foreign}})
+			if err := reconciler.reconcile(); err == nil || !strings.Contains(err.Error(), "is taken by a refusal (network is unreachable)") {
+				t.Fatalf("the pass returned %v, want it refused at its lookup", err)
+			}
+			rules, routes, addresses, sets := maps.Clone(kernel.rules), kernel.snapshot(), kernel.heldAddresses(), kernel.fallback
+			if len(fallbackRules(kernel.fakeKernel)) == 0 || len(routes) == 0 || len(addresses) == 0 || sets == nil {
+				t.Fatalf("the refused pass left the rules %v, the routes %v, the addresses %v and the switch %+v, want some of each", rules, routes, addresses, sets)
+			}
+			kernel.failListing = c.unlisted
+			said := logged(t)
+			if err := reconciler.withdraw(ErrStartRefused); !errors.Is(err, foreign) {
+				t.Errorf("the stop returned %v, want %v", err, foreign)
+			}
+			if !maps.Equal(kernel.rules, rules) {
+				t.Errorf("the stop left the rules %v, want %v", kernel.rules, rules)
+			}
+			if got := kernel.snapshot(); !slices.Equal(got, routes) {
+				t.Errorf("the stop left the routes %v, want %v", got, routes)
+			}
+			if got := kernel.heldAddresses(); !slices.Equal(got, addresses) {
+				t.Errorf("the stop left the addresses %v, want %v", got, addresses)
+			}
+			if kernel.fallback != sets || kernel.fallbackDeletes != 0 {
+				t.Errorf("the stop left the switch %+v after %d deletes, want %+v untouched", kernel.fallback, kernel.fallbackDeletes, sets)
+			}
+			for _, each := range []string{leftLine, noneLine, ruledLine, unlistedLine, refusedLeftLine, refusedNoneLine, refusedRuledLine, refusedUnlistedLine, behindLine, unlistedBehindLine} {
+				if n := strings.Count(said.String(), each); n != map[bool]int{true: 1}[each == c.line] {
+					t.Errorf("the stop warned %q %d times, want the warning %q alone:\n%s", each, n, c.line, said)
+				}
+			}
+			if !strings.Contains(said.String(), c.line+fakeWhere+" state=holding") {
+				t.Errorf("the stop's warning did not carry the state holding:\n%s", said)
 			}
 		})
 	}

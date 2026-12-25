@@ -1936,10 +1936,24 @@ func TestBorderLogsItsStopAtInfo(t *testing.T) {
 	}
 }
 
-// A filter stopped for the mesh's failure reports itself not ready and leaves
-// its chains and sets, and one stopped for any other cause withdraws them
-func TestBorderLeavesItsTableOnlyWhenStoppedForTheMeshsFailure(t *testing.T) {
-	for _, cause := range []error{meshkernel.ErrMeshFailed, fmt.Errorf("stop: %w", meshkernel.ErrMeshFailed), nil, errors.New("another cause")} {
+// A filter stopped for the mesh's failure or a refused start reports itself not
+// ready and leaves its chains and sets, with a warning that names the failure,
+// and one stopped for any other cause withdraws them
+func TestBorderLeavesItsTableOnlyWhenStoppedForAFailure(t *testing.T) {
+	const leaving = `level=WARN msg="antispoof filter is leaving its chains after `
+	for _, test := range []struct {
+		cause error
+		// failure is the warning's word for a cause that leaves the table, empty for one that does not
+		failure string
+	}{
+		{meshkernel.ErrMeshFailed, "the mesh failed"},
+		{fmt.Errorf("stop: %w", meshkernel.ErrMeshFailed), "the mesh failed"},
+		{meshkernel.ErrStartRefused, "the start was refused"},
+		{nil, ""},
+		{errors.New("another cause"), ""},
+	} {
+		var lines strings.Builder
+		logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
 		bus := events.New()
 		be := &fakeBorder{}
 		f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
@@ -1947,15 +1961,22 @@ func TestBorderLeavesItsTableOnlyWhenStoppedForTheMeshsFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancelCause(context.Background())
-		cancel(cause)
+		cancel(test.cause)
 		if err := f.Run(ctx); err != nil {
-			t.Errorf("a filter stopped for %v returned %v", cause, err)
+			t.Errorf("a filter stopped for %v returned %v", test.cause, err)
 		}
-		if left, want := be.withdrawn == 0, errors.Is(cause, meshkernel.ErrMeshFailed); left != want {
-			t.Errorf("a filter stopped for %v left its table %v, want %v", cause, left, want)
+		if left, want := be.withdrawn == 0, test.failure != ""; left != want {
+			t.Errorf("a filter stopped for %v left its table %v, want %v", test.cause, left, want)
+		}
+		warned := 0
+		if test.failure != "" {
+			warned = 1
+		}
+		if strings.Count(lines.String(), leaving) != warned || strings.Count(lines.String(), leaving+test.failure+`"`) != warned {
+			t.Errorf("a filter stopped for %v logged other than %d warnings that it leaves its chains after %q:\n%s", test.cause, warned, test.failure, lines.String())
 		}
 		if got, want := readyMoves(bus), []string{"true", "false"}; !slices.Equal(got, want) {
-			t.Errorf("the antispoof filter's readiness moved %q for %v, want %q", got, cause, want)
+			t.Errorf("the antispoof filter's readiness moved %q for %v, want %q", got, test.cause, want)
 		}
 	}
 }

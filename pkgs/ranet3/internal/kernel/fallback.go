@@ -403,7 +403,7 @@ func (rec *switchRecord) record(sets fallbackSets, clean bool) {
 
 // warnFallbackLeft is the one line for a delete of the switch that failed
 func warnFallbackLeft(form fallbackForm, err error) {
-	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted",
+	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted",
 		"where", form.where, "err", err, "fix", form.fix)
 }
 

@@ -110,12 +110,28 @@ func claimNamespace(t *testing.T) {
 // daemonFiles is a node's files and flags in a directory of the test's own, and the socket its one peer's endpoint is, which
 // counts each datagram the node sends it
 type daemonFiles struct {
-	opts      options
-	peer      net.PacketConn
-	dials     atomic.Int64
+	opts  options
+	peer  net.PacketConn
+	dials atomic.Int64
+	// marks counts the datagrams drained sends, which dials leaves out
+	marks     atomic.Int64
 	document  trustdoc.Document
 	authority string
 	signer    ed25519.PrivateKey
+}
+
+// peerMark is the datagram drained sends, which no node sends
+const peerMark = "mark"
+
+// drained waits until dials holds every datagram that reached the peer's socket before the call, since the socket hands them over in
+// their order
+func (f *daemonFiles) drained(t *testing.T) {
+	t.Helper()
+	marks := f.marks.Load()
+	if _, err := f.peer.WriteTo([]byte(peerMark), f.peer.LocalAddr()); err != nil {
+		t.Fatalf("precondition: mark the peer's socket: %v", err)
+	}
+	waitTill(t, "the count of what reached the peer", func() bool { return f.marks.Load() != marks })
 }
 
 func signDaemonTrust(t *testing.T, path string, signer ed25519.PrivateKey, document trustdoc.Document) {
@@ -182,10 +198,15 @@ func writeDaemonFiles(t *testing.T, caps string) *daemonFiles {
 	go func() {
 		buf := make([]byte, 1<<16)
 		for {
-			if _, _, err := f.peer.ReadFrom(buf); err != nil {
+			n, _, err := f.peer.ReadFrom(buf)
+			if err != nil {
 				return
 			}
-			f.dials.Add(1)
+			if string(buf[:n]) == peerMark {
+				f.marks.Add(1)
+			} else {
+				f.dials.Add(1)
+			}
 		}
 	}()
 	loopback, serial := "127.0.0.1", "0"

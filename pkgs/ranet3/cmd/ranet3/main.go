@@ -555,15 +555,18 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	}
 	dials := awaitFirstPass(ctx, firstPass, firstPassWait)
 	if dials && d.routes != nil && d.routes.Table().Sourced != nil {
+		// ahead of the exit's start
+		refuse := func(err error) {
+			refuseStart(ctx, asked, stop, fail, err)
+			dials = false
+		}
 		select {
 		case <-firstPass:
 			if err := d.routes.FirstPassError(); err != nil {
-				fail("kernel", err)
-				dials = false
+				refuse(err)
 			}
 		default:
-			fail("kernel", fmt.Errorf("sourced protection did not finish its first pass within %s", firstPassWait))
-			dials = false
+			refuse(fmt.Errorf("sourced protection did not finish its first pass within %s", firstPassWait))
 		}
 	}
 	// the exit's run, which returns only once the mesh has closed, so nothing
@@ -686,7 +689,7 @@ func read(ctx context.Context, signals <-chan os.Signal, act func()) {
 // and the translator's chains withdrawn or left as a stopped translator's
 // rules, and only then stops the antispoof filter, so no route into the tun
 // outlives it. The filter withdraws its chains then, and leaves them where the
-// stop is for the mesh's failure.
+// stop is for the mesh's failure or a refused start.
 func stopInOrder(cancel context.CancelFunc, wait, stopBorder func()) {
 	cancel()
 	wait()
@@ -701,6 +704,24 @@ func stopFor(refuse func(), cancel context.CancelCauseFunc) context.CancelCauseF
 		refuse()
 		cancel(cause)
 	}
+}
+
+// refuseStart ends the run of a start its first pass refused with err, and
+// fails it. Where a stop somebody asked for came first the start ends as that
+// stop does, also where the stop has yet to end ctx. The cause is settled ahead
+// of fail, so a signal that comes as the failure is logged changes nothing.
+func refuseStart(ctx context.Context, asked <-chan struct{}, stop context.CancelCauseFunc, fail func(part string, err error), err error) {
+	select {
+	case <-asked:
+		stop(nil)
+	default:
+		stop(kernel.ErrStartRefused)
+	}
+	if context.Cause(ctx) == context.Canceled {
+		slog.Warn("the first pass failed as the start was stopping, which ends as the stop asked for", "err", err)
+		return
+	}
+	fail("kernel", err)
 }
 
 // announceStop has the node refuse up, reload, redial and a start of the

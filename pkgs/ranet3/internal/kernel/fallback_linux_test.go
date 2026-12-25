@@ -1160,7 +1160,7 @@ func TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch(t *testing.T) {
 		}
 		said := logged(t)
 		DeleteFallback(nil)
-		if line := said.String(); !strings.Contains(line, "kernel could not delete a kill switch an earlier instance may have left") ||
+		if line := said.String(); !strings.Contains(line, "kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted") ||
 			!strings.Contains(line, "operation not permitted") ||
 			!strings.Contains(line, tableForm.where) || !strings.Contains(line, tableForm.fix) {
 			t.Errorf("the capability-restricted start logged %q, want the earlier switch warning and the refusal", line)

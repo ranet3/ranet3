@@ -908,9 +908,9 @@ func (f *BorderFilter) Stats() egress.BorderStats {
 }
 
 // Run keeps the filter until ctx is canceled, then reports it not ready,
-// withdraws what it writes and closes the backend. Where ctx's cause is
-// internal/kernel's ErrMeshFailed it leaves that for the next start to take
-// over. NewBorderFilter ran the first pass. Run returns the withdrawal's or
+// withdraws what it writes and closes the backend. What it writes stays for the
+// next start to take over where internal/kernel's StopLeaves says so of ctx's
+// cause. NewBorderFilter ran the first pass. Run returns the withdrawal's or
 // the close's error, never a pass's.
 func (f *BorderFilter) Run(ctx context.Context) error {
 	ticker := time.NewTicker(f.sweep)
@@ -920,10 +920,10 @@ func (f *BorderFilter) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), meshkernel.ErrMeshFailed) {
+			if failure, leaves := meshkernel.StopLeaves(context.Cause(ctx)); leaves {
 				// the sets stay with the chains, so the route source holds back what they may hold
 				f.stopping()
-				slog.Warn("antispoof filter is leaving its chains after the mesh failed", "where", f.Where())
+				slog.Warn("antispoof filter is leaving its chains after "+failure, "where", f.Where())
 				return f.be.Leave()
 			}
 			return f.finish()

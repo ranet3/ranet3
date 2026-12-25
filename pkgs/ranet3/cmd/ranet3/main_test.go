@@ -138,6 +138,39 @@ func TestMeshFailureCancelsForItsCause(t *testing.T) {
 	}
 }
 
+// A start its first pass refuses ends for that and fails, with the cause settled ahead of the failure. Where a stop somebody asked for
+// came first it ends for the stop and fails nothing, whether or not that stop has ended the run's context yet.
+func TestRefusedStartEndsForWhatCameFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		asked, ended bool
+		want         error
+	}{
+		"no stop":                                {want: kernel.ErrStartRefused},
+		"a stop that has yet to end the context": {asked: true, want: context.Canceled},
+		"a stop that ended the context":          {asked: true, ended: true, want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, stop := context.WithCancelCause(context.Background())
+			defer stop(nil)
+			asked := make(chan struct{})
+			if c.asked {
+				close(asked)
+			}
+			if c.ended {
+				stop(nil)
+			}
+			var causes []error
+			refuseStart(ctx, asked, stop, func(string, error) { causes = append(causes, context.Cause(ctx)) }, errors.New("the pass fails for the test"))
+			if cause := context.Cause(ctx); cause != c.want {
+				t.Errorf("the start ends for %v, want %v", cause, c.want)
+			}
+			if failed := !c.asked; len(causes) != 0 != failed || failed && causes[0] != c.want {
+				t.Errorf("the start failed with the causes %v, want it failed %v past its cause", causes, failed)
+			}
+		})
+	}
+}
+
 // The node refuses up, reload and redial before the run's context ends for the stop, so none starts as the stop withdraws,
 // and the cause reaches the context
 func TestStopRefusesTheVerbsBeforeTheContextEnds(t *testing.T) {
