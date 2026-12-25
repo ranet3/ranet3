@@ -152,8 +152,8 @@ func (s *Session) questionHeld(outstanding, held bool) SeenNotAsked {
 	return ""
 }
 
-// askedWithin reports whether the last question first went out within seenAskInterval, with no change of the host's network since
-// a change leaves its answer worthless for the path now, so waiting would only keep this end without one
+// askedWithin reports whether the last question first went out within seenAskInterval, at the network count the hub still has
+// a change of the host's default route or addresses moves the count and leaves the answer worthless for the path now, so waiting would only keep this end without one
 func (s *Session) askedWithin() bool {
 	s.seenMu.Lock()
 	defer s.seenMu.Unlock()
@@ -161,7 +161,7 @@ func (s *Session) askedWithin() bool {
 }
 
 // Run reports the claim before the first send, which can block.
-// The interval starts at firstOut, possibly on a retry, and expires at equality or with a change of the host's network.
+// The interval starts at firstOut, possibly on a retry, and expires at equality or once the hub's network count moves.
 func (s *Session) startQuestion(told func(SeenAsk)) (*pendingRequest, error) {
 	question := []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_SEEN_ADDRESS})}}
 	answered := make(chan struct{})
@@ -222,7 +222,7 @@ func (s *Session) noteSeen(question *pendingRequest, inner []RawPayload, endpoin
 	}
 	s.seenMu.Unlock()
 	if stale {
-		slog.Debug("ike dropped an answer to a question whose send began before the host's network changed", "peer", s.mux.Endpoint(), "address", seen)
+		slog.Debug("ike dropped an answer to a question whose send began before this node last counted a network change", "peer", s.mux.Endpoint(), "address", seen)
 		return
 	}
 	s.emit("ike.seen", slog.String("address", seen.String()), slog.String("local", localText), slog.String("nat", nat.String()))

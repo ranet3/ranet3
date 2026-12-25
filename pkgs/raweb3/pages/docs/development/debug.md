@@ -1132,8 +1132,9 @@ replaces any previous `nat` result with `unknown`. In `Run`, the session records
 observation as
 `ike the peer's answer to where this end's packets come from does not read` at
 warning level. It logs a stale observation from a question whose first send
-began before the host's last network change as
-`ike dropped an answer to a question whose send began before the host's network changed`
+began before this node last [counted](../design/limits.md#ike) a network change
+as
+`ike dropped an answer to a question whose send began before this node last counted a network change`
 at debug level.
 
 An `ike.message.fragmented` is recorded each time a session cuts an IKE message

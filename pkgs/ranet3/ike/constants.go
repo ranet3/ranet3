@@ -154,7 +154,7 @@ const (
 	SeenOutstanding SeenNotAsked = "outstanding"
 	// SeenHeld is a session whose liveness checks are held back
 	SeenHeld SeenNotAsked = "held"
-	// SeenInterval is a session whose last question first went out within seenAskInterval, with no change of the host's network since
+	// SeenInterval is a session whose last question first went out within seenAskInterval, with no change of the host's default route or addresses counted since
 	SeenInterval SeenNotAsked = "interval"
 	// SeenLate covers cancellation and a deadline reached by the time Run checks the handoff.
 	SeenLate SeenNotAsked = "late"
