@@ -667,7 +667,8 @@ before a failed rekey is retried ends the session, as
 [limits](design/limits.md#esp) describes. At the default `retry`, set `bytes` to
 at least what the link carries in 1 direction in 1 minute, such as 7.5 GB at 1
 Gbit/s. That is calculated from the settings: the last tenth of it lasts 6
-seconds, and a first failed rekey is retried within 5.
+seconds, and a first failed rekey is retried within 5 of its refusal, so that
+refusal has 1 second to arrive.
 
 `jitter` also delays the rekey a reload forces on an SA whose transform the new
 lists leave out, as [how the lists are used](#how-the-lists-are-used) describes.
