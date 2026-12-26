@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-27
 order: 50
 ---
 
@@ -1196,15 +1196,14 @@ exit by its segment list rather than by the default route Babel selects.
 [Segment routing](segment-routing.md#egress-segments) describes the segment and
 its `allow` list. This page covers what the exit does with the inner packet.
 
-A leaf chooses the exit for its own traffic with `cap.exit.via`, on macOS with
-`fallback = "uplink"` written, the SIDs of any waypoints and then this exit's
-egress segment, as [mode 3](routing.md#mode-3-on-linux) describes. For a leaf to
-use it, the exit writes the segment with `deliver = "egress"` and an `allow`
-that holds the leaf's outer source and every inner source it sends, and
-originates the SID's `/128` while it is ready, as below. A LAN reaches the
-internet through the exit by a subnet router that announces the LAN and names
-its link in `forward`, and the exit's `allow` lists the LAN beside the router's
-overlay address, as
+A leaf chooses the exit for its own traffic with `cap.exit.via`, the SIDs of any
+waypoints and then this exit's egress segment, as
+[mode 3](routing.md#mode-3-on-linux) describes. For a leaf to use it, the exit
+writes the segment with `deliver = "egress"` and an `allow` that holds the
+leaf's outer source and every inner source it sends, and originates the SID's
+`/128` while it is ready, as below. A LAN reaches the internet through the exit
+by a subnet router that announces the LAN and names its link in `forward`, and
+the exit's `allow` lists the LAN beside the router's overlay address, as
 [the configuration reference](configuration-reference.md#capsegmentlocal) gives.
 
 A leaf sees one state for both families, the SID's `/128` the exit originates as
