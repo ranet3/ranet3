@@ -1415,11 +1415,28 @@ before it reaches the switch.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
   `ranet3 down` withdraws them. With RANet3 stopped, the operator removes the
-  switch by deleting the chains and the rules of `cap.table.proto` in both
-  families: `nft delete chain inet ranet3 routed`,
-  `nft delete chain inet ranet3 fallback`,
-  `nft delete chain inet ranet3 output`, `ip rule flush protocol 155` and
-  `ip -6 rule flush protocol 155` at the default protocol.
+  switch by deleting its chains, `nft delete chain inet ranet3 routed`,
+  `nft delete chain inet ranet3 fallback` and
+  `nft delete chain inet ranet3 output`, and then its rules. `ip -4 rule` and
+  `ip -6 rule` list a rule of the switch in one of these two forms and with
+  nothing more, where `<link>` is `lo` or a link `forward` names and 155 is
+  `cap.table.proto`:
+
+  ```text
+  5445: from all to <prefix> lookup main proto 155
+  5450: from all iif <link> unreachable proto 155
+  ```
+
+  Linux deletes
+  [the first rule that matches](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/core/fib_rules.c?id=940de590b839f71d6dc846160534bf202401b8b7)
+  what the delete names, whatever else that rule selects by. So a rule of
+  another program at 5450 with the same protocol and link that also selects
+  `ipproto tcp` can go in place of the switch's. The operator deletes a rule at
+  one of these priorities only where every rule listed there has its form and
+  none is listed twice, and otherwise leaves that priority as it is until the
+  other program has withdrawn its rule. The other rules of the protocol stay,
+  since they refuse the overlay and hold
+  [sourced routing](#sourced-routing-on-linux).
 - Nothing outlives a reboot, so the switch holds from RANet3's start, not from
   boot.
 
@@ -1958,8 +1975,10 @@ A start with no `cap.table` deletes no rule of the down set, only
 once, as [watching it](#watching-it) gives, of each such rule at a prefix of its
 `overlay` under protocol 155. A rule left under another protocol, after a change
 of `cap.table.proto`, or at a prefix the file no longer holds goes unnamed. Such
-a rule stays after an uninstall too. Each is deleted by
-`ip -4 rule del priority <priority> to <prefix> protocol <proto>`, or
+a rule stays after an uninstall too. Where no other rule at its priority names
+its prefix, since a delete can otherwise take that one, as
+[the kill switch](#the-kill-switch-on-linux) gives for its own rules, each is
+deleted by `ip -4 rule del priority <priority> to <prefix> protocol <proto>`, or
 `ip -6 rule del priority <priority> to <prefix> protocol <proto>` for an IPv6
 prefix.
 
@@ -2068,9 +2087,9 @@ The reconciler deletes and withdraws only what it owns. For
 protocol alone cannot distinguish a foreign lookalike. On Linux it owns the
 routes in its own table that carry its protocol and leave by its tun, and its
 holds and throws there. It also owns the ordinary rules of its protocol and the
-addresses it added to the tun, and the chains `fallback` and `output` and their
-sets in the nftables table `inet ranet3` by their names, whoever wrote them,
-which it writes, reads back and deletes as
+addresses it added to the tun, and the chains `fallback`, `output` and `routed`
+and their sets in the nftables table `inet ranet3` by their names, whoever wrote
+them, which it writes, reads back and deletes as
 [the kill switch](#the-kill-switch-on-linux) gives. On macOS it is the routes of
 its own shape out of its own utun, and on `lo0` the reject routes of the
 switch's shape at the switch's keys and the overlay's, whoever wrote them, as
