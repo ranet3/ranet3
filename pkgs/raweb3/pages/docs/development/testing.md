@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-22
+updated: 2026-12-27
 order: 20
 ---
 
@@ -210,11 +210,17 @@ rules into the main ruleset and puts back the ones it found.
 The kill switch's tests in `internal/kernel` write
 [the rejects and the holds](../routing.md#the-kill-switch-on-macos) on `lo0` and
 send at them, so for a few seconds the Mac's unbound traffic beyond its
-connected networks is refused, which is why a run starts detached from the
-session that started it. One test kills a helper, the test binary run again as
-`TestDarwinSwitchCrashHelper`, with `SIGKILL`, and reads what the crash left.
-The helper skips unless `RANET3_DARWIN_SWITCH_HELPER=1` is set, as the test sets
-it. `TestDarwinBoundNameserverSocketLeavesByTheSelectedInterface` dials a socket
+connected networks is refused. Start a run where the end of a login session
+cannot end it, such as in a terminal multiplexer or at the Mac's console. A run
+that is killed or ends at `-timeout` can leave the rejects, and that traffic
+stays refused until they are deleted as
+[the kill switch on macOS](../routing.md#the-kill-switch-on-macos) gives, or
+until a reboot. Three tests kill a helper, the test binary run again as
+`TestDarwinSwitchCrashHelper`, with `SIGKILL`, and check what the crash left.
+The helper skips unless the test sets `RANET3_DARWIN_SWITCH_HELPER`, to `1` for
+a helper that holds the switch or to `full` for one under `fallback = "uplink"`
+that holds a `/32` and a `/128` of the overlay.
+`TestDarwinBoundNameserverSocketLeavesByTheSelectedInterface` dials a socket
 with the daemon's prepare toward a nameserver beyond the LAN, while the switch
 passes, while it holds and after the crash, and toward one only a second utun
 routes. That the resolver's own dial hands each query's socket toward a
