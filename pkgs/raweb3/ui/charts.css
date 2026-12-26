@@ -456,6 +456,10 @@
     & tr:first-child :is(th,td) {
       padding-top: 1.5rem;
     }
+    /* less the bottom padding of the figures, to center on them */
+    & tr:first-child th {
+      padding-top: .875rem;
+    }
     & td:last-child {
       @apply font-normal text-mute;
     }
