@@ -30,20 +30,7 @@ func symlinkSite(t *testing.T, page bool) string {
 		}
 	}
 	files := map[string]string{
-		"site.yaml": `title: Example
-url: https://example.com
-metas:
-  go-import: example.com git https://example.com/repo
-  go-source: example.com https://example.com/repo https://example.com/tree https://example.com/blob
-analytics:
-  src: https://example.com/analytics
-  domain: example.com
-cta:
-  title: Home
-  href: /
-footer:
-  title: Example
-`,
+		"site.yaml":           buildConfig,
 		"pages/docs/index.md": front,
 		"static/favicon.svg":  "<svg/>",
 		"static/docs.js":      "",

@@ -2,32 +2,60 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
 title: "Contact"
-description: "Email RANet3 for a demo, early access, partnerships or investment."
+description: "Contact RANet3 about deployment, early access or investment. Report issues or join the launch discussions."
 created: 2026-10-22
-updated: 2026-11-30
-vetted: 2026-12-01
+updated: 2026-12-26
+vetted: 2026-12-26
 layout: bare
 ---
 
-<div class="hero items-center gap-x-16 pb-24">
+<h1>Contact</h1>
+<div class="contact-lead">
 <div>
-<h1 class="text-[clamp(32px,6vw,52px)] leading-[1.1] font-bold tracking-[-.01em] text-fg">Talk to us</h1>
-<p class="mt-6 max-w-[60ch] text-fg2 max-lg:mx-auto">For a demo, early access, partnerships or investment, email us. Tell us a little about your network and what you want it to do.</p>
-<p class="mt-8 text-[1.2em]"><a href="mailto:mesh@ranet3.com" class="link">mesh@ranet3.com</a></p>
-<div class="mt-9 flex flex-wrap gap-3 max-lg:justify-center">
-<a href="mailto:mesh@ranet3.com?subject=Requesting%20RANet3%20demo" class="btn-primary">Request a demo</a>
-<a href="https://github.com/ranet3/ranet3" class="btn-secondary arrow">GitHub</a>
+<p class="address"><a class="arrow" href="mailto:mesh@ranet3.com">mesh@ranet3.com</a></p>
+<p class="intro">Deployment questions, early access and investment inquiries.</p>
+</div>
+<div class="orbit" aria-hidden="true">
+<svg viewBox="0 0 494 330" fill="none" stroke="var(--line)" stroke-linecap="round" stroke-dasharray="0 1">
+<circle cx="247" cy="165" r="152" pathLength="164" stroke-width="2.6"/>
+<circle cx="247" cy="165" r="174" pathLength="192" stroke-width="2.3"/>
+<circle cx="247" cy="165" r="196" pathLength="216" stroke-width="2"/>
+<circle cx="247" cy="165" r="218" pathLength="240" stroke-width="1.7"/>
+<circle cx="247" cy="165" r="240" pathLength="264" stroke-width="1.4"/>
+</svg>
+<pre>
+              <span class="text-mute">..::----::..</span>
+          <span class="text-mute">.:-++++++++++++++-:.</span>
+        <span class="text-mute">:=+++-:..      ..:-+++=:</span>
+      <span class="text-mute">:=++-.                .-+-.</span>
+    <span class="text-mute">.=++-.</span>       ::::::       <span class="text-mute">.</span>   .::.
+   <span class="text-mute">:++=.</span>     :+#@@@@@@@@#+:      *@@@@=
+  <span class="text-mute">:++=</span>     -#@@%*+-::-+*%@@#-   :@@@@@@
+ <span class="text-mute">.++=</span>    .*@@#-          -#@@*. .#@@@@*
+ <span class="text-mute">-++.</span>   .#@@=              =@@#.  -++:
+<span class="text-mute">.++-</span>    *@@-      <span class="text-acc">:++:</span>      -@@*
+<span class="text-mute">:++.</span>   .@@#     <span class="text-acc">-%@@@@%-</span>     #@@.   <span class="text-mute">.--:</span>
+<span class="text-mute">-++</span>    .++:     <span class="text-acc">%@@@@@@%</span>     +@@:    <span class="text-mute">++-</span>
+<span class="text-mute">-++</span>             <span class="text-acc">%@@@@@@%</span>     +@@:    <span class="text-mute">++-</span>
+<span class="text-mute">:++.</span>    .=+-.   <span class="text-acc">-%@@@@%-</span>     #@@.   <span class="text-mute">.++:</span>
+<span class="text-mute">.++-</span>   :%@@@%:    <span class="text-acc">:++:</span>      -@@*    <span class="text-mute">-++.</span>
+ <span class="text-mute">-++.</span>  =@@@@@=             =@@#.   <span class="text-mute">.++-</span>
+ <span class="text-mute">.++=</span>   +%@%+            -#@@*.    <span class="text-mute">=++.</span>
+  <span class="text-mute">:++=</span>         =*+-::-+*%@@#-     <span class="text-mute">=++:</span>
+   <span class="text-mute">:++=.</span>      .#@@@@@@@@#+:     <span class="text-mute">.=++:</span>
+    <span class="text-mute">.=++-.</span>       ::::::       <span class="text-mute">.-++=.</span>
+      <span class="text-mute">:=++-.                .-++=:</span>
+        <span class="text-mute">:=+++-:..      ..:-+++=:</span>
+          <span class="text-mute">.:-++++++++++++++-:.</span>
+              <span class="text-mute">..::----::..</span>
+</pre>
 </div>
 </div>
-<div class="hero-mark">
-<ui-ascii-mark></ui-ascii-mark>
-</div>
-</div>
+<nav class="contacts" aria-label="Project links">
+<a class="arrow" href="https://github.com/ranet3/ranet3/issues"><strong>Issues</strong>Bug reports and feature requests</a>
+<a class="arrow" href="https://www.linkedin.com/company/ranet3"><strong>LinkedIn</strong>Company page</a>
+<a class="arrow" href="https://news.ycombinator.com/item?id=50141436"><strong>Hacker News</strong>Launch discussion</a>
+<a class="arrow" href="https://lobste.rs/s/np6czp/high_performance_policy_routed_ipsec"><strong>Lobsters</strong>Launch discussion</a>
+</nav>
 
-<div class="split">
-<h2 class="title">Discussions</h2>
-<div class="flex flex-col border-t border-line">
-<a href="https://news.ycombinator.com/item?id=50141436" class="row grid-cols-[minmax(0,1fr)_auto]"><span>Hacker News</span></a>
-<a href="https://lobste.rs/s/np6czp/high_performance_policy_routed_ipsec" class="row grid-cols-[minmax(0,1fr)_auto]"><span>Lobsters</span></a>
-</div>
-</div>
+<p class="mt-4 text-center text-[13px] text-mute">Powering <a class="link" href="https://bgp.tools/as/10779">AS10779</a> and <a class="link" href="https://bgp.tools/as/18932">AS18932</a></p>

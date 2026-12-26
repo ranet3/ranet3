@@ -5,42 +5,39 @@ package pages
 
 import "ranet3.com/pkgs/raweb3/ui"
 
-// Docs is one docs page. From md up the navigation stays beside it and scrolls
-// on its own. Below it is a fold above the page.
 templ Docs(site ui.Site, doc Content) {
-	@frame(site, ui.Page{Title: docsTitle(site, doc), Description: doc.Description, Path: doc.Path, Image: doc.Image, Markdown: doc.Markdown}, doc.Unvetted, "") {
-		<div class="mx-auto flex max-w-6xl gap-10 px-4 md:px-6">
-			// the padding on the left keeps the focus rings and the mark of the
-			// current page inside what scrolls
-			<nav class="sticky top-0 -ml-3 hidden max-h-dvh w-64 shrink-0 self-start overflow-y-auto py-10 pr-2 pl-3 [scrollbar-width:thin] md:block" aria-label="Docs">
-				@navList(doc.Nav)
-			</nav>
-			@navScript()
-			<main id="main" class="min-w-0 flex-1 py-10">
-				<details class="mb-6 border-b border-line pb-4 md:hidden">
-					<summary class="cursor-pointer font-mono text-sm text-fg">Pages</summary>
-					<nav class="mt-4" aria-label="Docs">
-						@navList(doc.Nav)
-					</nav>
-				</details>
-				@search()
-				<article class="prose prose-theme max-w-3xl">
-					<h1 class="font-mono">{ doc.Title }</h1>
-					@pageLine(doc)
-					<p class="lead">{ doc.Description }</p>
-					@templ.Raw(doc.Body)
-				</article>
-			</main>
-		</div>
+	@frame(site, ui.Page{Title: docsTitle(site, doc), Description: doc.Description, Path: doc.Path, Image: doc.Image, Markdown: doc.Markdown}, doc.Unvetted, "docs", doc.Nav...) {
+		<main id="main">
+			<article class="prose prose-theme prose-headings:font-mono prose-pre:rounded-none prose-pre:py-5 max-w-[56rem] text-base leading-normal lg:text-[18px] lg:leading-[1.7]">
+				<h1 class="mb-[.45em] font-mono text-[clamp(1.875rem,3vw,2.75rem)]">{ doc.Title }</h1>
+				@pageLine(doc)
+				<p class="mt-8 text-lg text-fg lg:text-xl">{ doc.Description }</p>
+				@templ.Raw(doc.Body)
+			</article>
+		</main>
 		<script defer src="/docs.js"></script>
 	}
+}
+
+templ directory(nav []Section) {
+	<div class="directory">
+		<details class="pages">
+			<summary>Pages</summary>
+			<nav aria-label="Documentation">@navList(nav)</nav>
+		</details>
+		@search()
+		<nav class="tree" aria-label="Documentation">
+			@navList(nav)
+		</nav>
+		@navScript()
+	</div>
 }
 
 // pageLine is the day a page last changed and its Markdown file. Each part has
 // a divider on its left, which is cut off on the first of a line. The padding
 // keeps the focus rings inside what is cut.
 templ pageLine(doc Content) {
-	<div class="not-prose -m-1 overflow-clip p-1 font-mono text-[13px] text-mute">
+	<div class="not-prose -m-1 overflow-clip p-1 text-sm text-mute lg:text-[15px]">
 		<ul class="-ml-[13px] flex flex-wrap gap-y-1 *:border-l *:border-line *:px-3">
 			<li>
 				Updated{ " " }
@@ -60,13 +57,13 @@ templ pageLine(doc Content) {
 
 templ navList(nav []Section) {
 	for _, s := range nav {
-		<details open class="nav-group mb-5 font-mono text-sm" data-group={ s.Title }>
+		<details open class="nav-group mb-5 text-[15px]" data-group={ s.Title }>
 			<summary class="font-bold text-fg">{ s.Title }</summary>
-			<ul class="mt-2 space-y-1.5 pl-5">
+			<ul class="mt-4 space-y-2.5">
 				for _, l := range s.Links {
 					<li>
 						if l.Current {
-							<a href={ templ.SafeURL(l.Path) } aria-current="page" class="-ml-2.5 block border-l-2 border-acc pl-2 font-bold text-fg">{ l.Title }</a>
+							<a href={ templ.SafeURL(l.Path) } aria-current="page" class="nav-current">{ l.Title }</a>
 							if len(l.Headings) > 0 {
 								<ul class="mt-1.5 mb-3 ml-1.5 space-y-1.5 border-l border-line text-[13px]">
 									for _, h := range l.Headings {
@@ -126,17 +123,21 @@ templ navScript() {
 // search is a field over the index of the docs and the results under it, each
 // made from the template by docs.js.
 templ search() {
-	<search id="search" class="relative mb-8 hidden max-w-3xl font-mono text-sm scripted:block" data-index={ SearchIndex }>
+	<search id="search" class="hidden text-sm scripted:block" data-index={ SearchIndex }>
 		<form>
-			<input type="search" placeholder="Search..." aria-label="Search the docs" role="combobox" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" class="block w-full border border-line bg-bg px-3 py-2 text-base text-fg outline-hidden placeholder:text-mute focus:border-acc sm:text-sm"/>
+			<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="left-0 size-5">
+				<circle cx="10" cy="10" r="8"></circle>
+				<path d="M16 16l7 7"></path>
+			</svg>
+			<input type="search" placeholder="Search" aria-keyshortcuts="/" aria-label="Search documentation" role="combobox" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" class="block w-full border-b border-line bg-bg py-3 pr-6 pl-8 text-base text-fg placeholder:text-mute caret-acc"/>
 		</form>
-		<div hidden tabindex="-1" class="absolute inset-x-0 top-full z-10 mt-1 max-h-[70dvh] overflow-y-auto overscroll-contain border border-line bg-bg2 shadow-xl">
+		<div hidden tabindex="-1" class="results absolute top-full z-10 mt-1 max-h-[60dvh] overflow-y-auto overscroll-contain border border-line bg-bg2 shadow-xl">
 			<p role="status" class="px-3 py-2 text-[13px] text-mute"></p>
 			<ol id="search-results" role="listbox" aria-label="Results"></ol>
 		</div>
 		<template>
 			<li role="none" class="border-t border-line">
-				<a role="option" tabindex="-1" aria-selected="false" class="block px-3 py-2.5 aria-selected:bg-bg">
+				<a role="option" tabindex="-1" aria-selected="false" class="block px-3 py-2.5 aria-selected:border-l-[.25rem] aria-selected:border-acc aria-selected:bg-bg aria-selected:pl-2">
 					<span class="block font-bold text-fg" data-part="heading"></span>
 					<span class="block text-[13px] text-mute" data-part="page"></span>
 					<span class="mt-1 block font-sans text-fg2 [overflow-wrap:anywhere]" data-part="text"></span>

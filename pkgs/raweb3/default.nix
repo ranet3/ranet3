@@ -68,7 +68,7 @@ runCommand "ranet3.com"
           ./pages
           ./static
           ./site.yaml
-          ./ui/style.css
+          (fileFilter (file: file.hasExt "css") ./ui)
           # the class names tailwind compiles are read from the components
           (fileFilter (file: file.hasExt "templ") ./.)
         ];

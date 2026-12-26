@@ -1,0 +1,302 @@
+/* SPDX-FileCopyrightText: 2026 Yifei Sun */
+/* SPDX-License-Identifier: FSL-1.1-ALv2 */
+
+.examples {
+  @apply relative mt-10 grid gap-y-8 border-b border-line pb-8 sm:grid-cols-2;
+  column-gap: clamp(1.5rem, 4vw, 4rem);
+  & section {
+    container-type: inline-size;
+    @media (width >= 40rem) {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-row: span 6;
+      row-gap: 0;
+    }
+  }
+  & h2 {
+    @apply text-xl text-fg;
+    letter-spacing: -.025em;
+    & a::after {
+      color: var(--acc);
+      font-size: .8em;
+    }
+  }
+  & h2 + p {
+    margin-top: .75rem;
+    text-wrap: pretty;
+  }
+  & pre {
+    @apply max-sm:overflow-x-auto;
+    margin-top: 1.25rem;
+    font-size: clamp(.8125rem, 3.75cqi, 1rem);
+    line-height: 1.6;
+  }
+}
+.playback {
+  @apply absolute -top-2 right-0 z-10 min-h-11 items-center gap-2 text-sm
+    text-mute;
+  &:not([hidden]) {
+    display: flex;
+  }
+  &::before {
+    content: "";
+    border-block: .4em solid transparent;
+    border-left: .65em solid currentColor;
+  }
+  .running &::before {
+    width: .65em;
+    height: .8em;
+    border-block: 0;
+    border-inline: .2em solid currentColor;
+  }
+}
+@media (width < 20rem) {
+  .playback {
+    position: static;
+    justify-self: end;
+    margin-bottom: -1.5rem;
+  }
+}
+.key {
+  @apply col-span-full max-w-[88ch] text-sm text-mute;
+}
+.network {
+  --left: 9%;
+  --right: max(14%, 2.375rem);
+  --radius: .48rem;
+  --rise: clamp(5rem, 25cqi, 7rem);
+  position: relative;
+  margin-top: 1rem;
+  padding: 5.875rem var(--right) 5.875rem var(--left);
+  background: radial-gradient(circle, color-mix(in srgb,var(--line)
+    42%,transparent) 1px, transparent 1.5px) center / 18px 18px;
+  color: var(--acc);
+  font-size: clamp(.8125rem, 3.7cqi, 1rem);
+  & svg {
+    position: absolute;
+    width: calc(100% - var(--left) - var(--right));
+    stroke: currentColor;
+    stroke-width: 2.25;
+    overflow: visible;
+  }
+  & svg,
+  & ol {
+    height: var(--rise);
+  }
+  & ol {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+  }
+  & li {
+    position: relative;
+    width: 0;
+    height: 0;
+    display: grid;
+    justify-content: center;
+    align-content: start;
+    --offset: calc(var(--radius) + .5rem);
+    transform: translateY(var(--offset));
+    white-space: nowrap;
+    text-align: center;
+    font-weight: 600;
+    color: var(--fg);
+    &::before {
+      content: "";
+      position: absolute;
+      top: calc(-1 * var(--offset));
+      left: 0;
+      transform: translate(-50%, -50%);
+      width: calc(2 * var(--radius));
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 2px solid var(--acc);
+      background: radial-gradient(circle, var(--acc) 35%, var(--bg) 40%);
+    }
+    &:nth-child(2) {
+      align-self: flex-start;
+      align-content: end;
+      --offset: calc(-1 * var(--radius) - .5rem);
+    }
+  }
+  & strong {
+    color: var(--acc);
+    font-weight: 600;
+  }
+  & code,
+  & small {
+    font-size: .875em;
+    font-weight: 400;
+    color: var(--mute);
+  }
+  & > span {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    font: .9em/1.35 var(--mono);
+  }
+  & .ab {
+    left: 9%;
+  }
+  & .bc {
+    left: 61%;
+  }
+  & .ac {
+    left: calc(var(--left) + (100% - var(--right) - var(--left)) / 3);
+    top: calc(50% + var(--rise) / 2 - 2em);
+  }
+  /* keep the static lines even and scale the dashes in use with each path */
+  & path {
+    vector-effect: non-scaling-stroke;
+  }
+  & use {
+    display: none;
+  }
+}
+@container (width < 16.5rem) {
+  .network {
+    --left: 2em;
+    --right: 3em;
+    --rise: 10em;
+    font-size: min(.8125rem, 7cqi);
+    & li:last-child {
+      align-content: end;
+      --offset: calc(-1 * var(--radius) - .5rem);
+    }
+  }
+  .history,
+  .path {
+    flex-wrap: wrap;
+  }
+  .history .samples {
+    min-width: 5rem;
+  }
+}
+.examples[data-link] use {
+  display: block;
+  stroke: var(--fg);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: .055 1;
+  stroke-dashoffset: -1;
+  animation: packet 5s linear infinite paused;
+}
+.examples.running use {
+  animation-play-state: running;
+}
+@keyframes packet {
+  0%,
+  15% {
+    stroke-dashoffset: .055;
+  }
+  48%,
+  100% {
+    stroke-dashoffset: -1;
+  }
+}
+.examples:not([data-link=loss]) .loss,
+.examples:not([data-link=down]) .offline,
+.examples:not([data-link=loss],[data-link=down]) .detour,
+.examples:is([data-link=loss],[data-link=down]) .up {
+  display: none;
+}
+.examples > section:first-of-type,
+.examples:is([data-link=loss],[data-link=down]) .unsteered {
+  & path.direct {
+    stroke: var(--bar);
+    stroke-dasharray: .016 .018;
+    stroke-width: 1.5;
+  }
+  & .ac {
+    color: var(--mute);
+  }
+  & use.direct {
+    visibility: hidden;
+  }
+}
+.examples:not([data-link=loss],[data-link=down]) .unsteered {
+  & path.via {
+    stroke: var(--bar);
+    stroke-dasharray: .016 .018;
+    stroke-width: 1.5;
+  }
+  & .ab,
+  & .bc {
+    color: var(--mute);
+  }
+  & use.via {
+    visibility: hidden;
+  }
+}
+.examples[data-link=down] {
+  & path.direct {
+    visibility: hidden;
+  }
+  & .ac .offline {
+    color: var(--bad);
+    &::after {
+      content: "\00d7";
+      position: absolute;
+      font-size: 1.4em;
+      top: calc(100% + .95em);
+      left: 50%;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+.history {
+  @apply flex items-center justify-between gap-3 pb-3 text-sm text-mute;
+  & > span:not(.samples) {
+    min-width: min(100%, 10em);
+    text-align: right;
+  }
+  & .samples {
+    display: flex;
+    flex: 1;
+    max-width: 7rem;
+    justify-content: space-between;
+    align-items: flex-end;
+    height: .75rem;
+  }
+  & i {
+    width: 3px;
+    height: 100%;
+    background: var(--acc);
+  }
+  [data-link=loss] & i:nth-child(odd) {
+    height: 3px;
+    background: var(--bad);
+  }
+  [data-link=down] & i {
+    height: 3px;
+    background: var(--bar);
+  }
+}
+.path {
+  @apply flex items-center justify-between border-y border-line py-2.5 text-acc;
+  & strong {
+    font-weight: 500;
+  }
+  & span {
+    font: var(--text-small) var(--mono);
+  }
+}
+/* keep the metric and Hello count on stable rows as the link changes */
+@container (width < 10rem) {
+  .history {
+    font-size: min(.875rem, 10cqi);
+  }
+  .path {
+    display: grid;
+  }
+}
+.overview {
+  @apply mt-10 max-w-[68ch] space-y-4 text-pretty;
+  font-size: var(--text-lead);
+}
+@media (width < 40rem) {
+  .overview {
+    font-size: 1rem;
+  }
+}
