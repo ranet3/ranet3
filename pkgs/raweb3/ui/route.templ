@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package ui
+
+// Route shows the same links with and without a segment list
+templ Route(id string, steered bool) {
+	<div class="network">
+		<svg viewBox="0 0 300 92" preserveAspectRatio="none" fill="none" aria-hidden="true">
+			<path class="via" id={ id } pathLength="1" d="M0 92C52 92 48 0 100 0S148 92 200 92H300"></path>
+			<path class="direct" id={ id + "-direct" } pathLength="1" d="M0 92H300"></path>
+			<path d="M200 92H300"></path>
+			<use class="via" href={ "#" + id }></use>
+			if !steered {
+				<use class="direct" href={ "#" + id + "-direct" }></use>
+			}
+		</svg>
+		<ol aria-label="Nodes">
+			<li>
+				A<code>3fff::1</code>
+				if steered {
+					<small>Headend</small>
+				} else {
+					<small>Source</small>
+				}
+			</li>
+			<li>
+				if steered {
+					<strong>B / SID 1</strong><code>3fff::2</code><small>End</small>
+				} else {
+					B<code>3fff::2</code><small>Transit</small>
+				}
+			</li>
+			<li>
+				if steered {
+					<strong>C / SID 2</strong><code>3fff::3</code><small>End.DT46</small>
+				} else {
+					C<code>3fff::3</code><small>Gateway</small>
+				}
+			</li>
+			<li>Subnet<code>3fff:1::/64</code></li>
+		</ol>
+		<span class="ab"><span class="sr-only">A to B cost </span>96</span>
+		<span class="bc"><span class="sr-only">B to C cost </span>96</span>
+		<span class="ac">
+			<span class="sr-only">A to C </span>
+			<span class="up"><span class="sr-only">cost </span>96</span>
+			<span class="loss">Loss<br/><span class="sr-only">cost </span>384</span>
+			<span class="offline">Down</span>
+		</span>
+	</div>
+	<p class="history">
+		A &harr; C
+		<span class="samples" aria-hidden="true">
+			for range 16 {
+				<i></i>
+			}
+		</span>
+		<span class="up">16/16 Hellos each way</span>
+		<span class="loss">8/16 Hellos each way</span>
+		<span class="offline">Link down</span>
+	</p>
+	<p class="path">
+		if steered {
+			<strong>A &rarr; B &rarr; C</strong> <span>SRv6 policy</span>
+		} else {
+			<strong class="up">A &rarr; C</strong> <span class="up">Metric 96</span>
+			<strong class="detour">A &rarr; B &rarr; C</strong> <span class="detour">Metric 192</span>
+		}
+	</p>
+}
