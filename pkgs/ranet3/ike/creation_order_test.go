@@ -230,3 +230,34 @@ func TestForcedRekeyOfALaterChildSAOutlastsTheCreationThatHeldTheSlot(t *testing
 		}))
 	}
 }
+
+// a rekey of this end installs its replacement just as a reload is checked, after the check found the replaced SA left out and before the rekey it forces is recorded
+// the lists hold the replacement, so none is owed for it, and the session makes no other once the peer deletes it
+func TestForcedRekeyIsNotOwedForAListedReplacement(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		const local, remote = 0x10203040, 0x10203041
+		// the delay is drawn between the check and the record
+		r := startReloading(t, func(s *Session) time.Duration {
+			replaced := s.Child()
+			if err := s.replaceChild(ChildSA{EncrID: encrAES256.ID, EncrKeyBits: encrAES256.KeyLengthBits, LocalSPI: local, RemoteSPI: remote}, s.current.suite.entry()); err != nil {
+				t.Error(err)
+			}
+			if err := s.retireChild(replaced.RemoteSPI); err != nil {
+				t.Error(err)
+			}
+			return time.Second
+		})
+		answeredCreation(t, r.ask(t, CREATE_CHILD_SA, childCreation(orderedRemoteSPI)), "the session had no creation of its own")
+		r.reload(Suites{espCipher: []Transform{encrAES256}})
+		if child := r.s.Child(); child.LocalSPI != local {
+			t.Fatalf("the session holds Child SA %08x once the reload was checked, want the replacement %08x", child.LocalSPI, uint32(local))
+		}
+		r.deletes(t, remote)
+		if err := r.conn.SetReadDeadline(time.Now().Add(creationsSettled)); err != nil {
+			t.Fatal(err)
+		}
+		if n, _, err := r.conn.ReadFromUDP(make([]byte, 2048)); err == nil {
+			t.Errorf("the session sent %d octets after the peer deleted a Child SA the lists hold, want nothing", n)
+		}
+	})(t)
+}

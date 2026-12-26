@@ -92,7 +92,7 @@ func started(run func() error) <-chan error {
 	return result
 }
 
-// creating starts a creation of s and returns once its request is about to go out
+// creating starts a creation of s and returns once it holds its SPI, with only Run's start of its request left
 func creating(s *Session) <-chan error {
 	created := make(chan error, 1)
 	go func() { created <- s.RekeyChild() }()
@@ -137,13 +137,19 @@ func (c *creationCrossing) answered(t *testing.T, created [2]<-chan error, origi
 	if err := <-created[1-original]; !temporaryRefusal(err) {
 		t.Errorf("the creation of the original responder ended with %v, want TEMPORARY_FAILURE", err)
 	}
+	c.stands(t, 1-original)
+}
+
+// stands checks that both ends keep the one Child SA they hold after the creations, and that the end by can rekey it
+func (c *creationCrossing) stands(t *testing.T, by int) {
+	t.Helper()
 	made := c.child(t)
 	time.Sleep(creationsSettled)
 	if after := c.child(t); after.LocalSPI != made.LocalSPI {
 		t.Errorf("the ends hold Child SA %08x in the end, want %08x, which both held after the creations", after.LocalSPI, made.LocalSPI)
 	}
-	if err := c.ends[1-original].RekeyChild(); err != nil {
-		t.Errorf("the original responder's rekey of the Child SA ended with %v", err)
+	if err := c.ends[by].RekeyChild(); err != nil {
+		t.Errorf("the rekey of the Child SA by end %d ended with %v", by, err)
 	}
 	c.child(t)
 }
@@ -210,71 +216,90 @@ func TestCreationsThatCrossAtTheEndOfAnIKESARekeyLeaveTheOriginalInitiators(t *t
 	}
 }
 
-// the original initiator's own creation starts after it read the peer's request and before it has a Child SA for it, and its request arrives before its answer does
-func TestCreationThatStartsWhileThePeersIsAnsweredIsTheOneThatCompletes(t *testing.T) {
-	for answersFirst := range 2 {
-		t.Run(fmt.Sprintf("end %d answers first", answersFirst), bubble.Run(func(t *testing.T) {
-			c := startCreationCrossing(t)
-			var own <-chan error
-			create := func() {
-				if !c.ends[1].childRekeying.Load() {
-					t.Error("the original initiator read its lists before the peer's creation ran")
-				}
-				own = creating(c.ends[0])
+// the original initiator's own creation starts after it read the peer's request and before it has a Child SA for it, so it waits for Run, which answers the peer's first, and is never sent
+func TestCreationThatStartsWhileThePeersIsAnsweredIsNeverSent(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		c := startCreationCrossing(t)
+		var own <-chan error
+		create := func() {
+			if !c.ends[1].childRekeying.Load() {
+				t.Error("the original initiator read its lists before the peer's creation ran")
 			}
-			c.onLists.Store(&create)
-			c.path.holdAnswers()
-			peers := started(c.ends[1].RekeyChild)
-			if c.onLists.Load() != nil {
-				t.Fatal("the peer's request had the original initiator read no lists")
-			}
-			c.answered(t, [2]<-chan error{own, peers}, 0, answersFirst)
-		}))
-	}
+			own = creating(c.ends[0])
+		}
+		c.onLists.Store(&create)
+		if err := c.ends[1].RekeyChild(); err != nil {
+			t.Fatalf("the peer's creation ended with %v", err)
+		}
+		if c.onLists.Load() != nil {
+			t.Fatal("the peer's request had the original initiator read no lists")
+		}
+		if err := <-own; !errors.Is(err, errChildReplaced) {
+			t.Errorf("the creation that waited ended with %v, want %v", err, errChildReplaced)
+		}
+		c.stands(t, 1)
+	})(t)
 }
 
-// a peer that asks for an additional key exchange gets no Child SA either
-// its request opens no chain once the original initiator's creation is on its way, and a chain that opens just as that creation starts ends at its last exchange
+// a peer that asks for an additional key exchange gets no Child SA either, and its request opens no chain once the original initiator's creation is on its way
 func TestPeersChildChainGivesWayToTheCreationOfTheOriginalInitiator(t *testing.T) {
-	for _, first := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the creation is on its way before the request %t", first), bubble.Run(func(t *testing.T) {
-			s, _ := initiatingSession(t, chainSuite, chainLists)
-			peer, request := newPeerChildRekey(t, s, childOffer, drawnOctets(t, 32))
-			var own <-chan error
-			if first {
+	bubble.Run(func(t *testing.T) {
+		s, _ := initiatingSession(t, chainSuite, chainLists)
+		peer, request := newPeerChildRekey(t, s, childOffer, drawnOctets(t, 32))
+		own := creating(s)
+		creation := requested(t, s, own, CREATE_CHILD_SA)
+		if err := creation.starts(); err != nil {
+			t.Errorf("the creation did not start: %v", err)
+		}
+		answer := peer.rekey(t, s.handleChildRekey, s.current, request)
+		if !notified(answer, N_TEMPORARY_FAILURE, nil) || findType(answer, PayloadKE) != nil {
+			t.Errorf("the peer's creation drew %v, want TEMPORARY_FAILURE alone", payloadTypes(answer))
+		}
+		if kind := s.chainKind(); kind != "" || s.Child().LocalSPI != 0 {
+			t.Errorf("the session holds a chain of the %q and Child SA %08x, want neither", kind, s.Child().LocalSPI)
+		}
+		ending := errors.New("the test ends the creation")
+		creation.result <- requestResult{err: ending}
+		if err := <-own; !errors.Is(err, ending) {
+			t.Errorf("the creation ended with %v, want %v", err, ending)
+		}
+	})(t)
+}
+
+// a creation that still waits as the peer's opens its chain does not start while that chain is open, so the chain makes the one Child SA and no other is there to retire
+func TestCreationThatWaitsBehindThePeersChildChainDoesNotStart(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		s, _ := initiatingSession(t, chainSuite, chainLists)
+		peer, request := newPeerChildRekey(t, s, childOffer, drawnOctets(t, 32))
+		var own <-chan error
+		var read atomic.Bool
+		s.suites = func() Suites {
+			if !read.Swap(true) {
 				own = creating(s)
-			} else {
-				var read atomic.Bool
-				s.suites = func() Suites {
-					if !read.Swap(true) {
-						own = creating(s)
-					}
-					return chainLists
-				}
 			}
-			answer := peer.rekey(t, s.handleChildRekey, s.current, request)
-			if !first {
-				if len(peer.link) != followupLinkLen {
-					t.Fatalf("the peer's creation drew %v, want a chain", payloadTypes(answer))
-				}
-				var err error
-				if answer, err = peer.followup(t, s, s.current, ML_KEM_768, peer.link); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !notified(answer, N_TEMPORARY_FAILURE, nil) || findType(answer, PayloadKE) != nil {
-				t.Errorf("the peer's creation drew %v, want TEMPORARY_FAILURE alone", payloadTypes(answer))
-			}
-			if kind := s.chainKind(); kind != "" || s.Child().LocalSPI != 0 {
-				t.Errorf("the session holds a chain of the %q and Child SA %08x, want neither", kind, s.Child().LocalSPI)
-			}
-			ending := errors.New("the test ends the creation")
-			requested(t, s, own, CREATE_CHILD_SA).result <- requestResult{err: ending}
-			if err := <-own; !errors.Is(err, ending) {
-				t.Errorf("the creation ended with %v, want %v", err, ending)
-			}
-		}))
-	}
+			return chainLists
+		}
+		answer := peer.rekey(t, s.handleChildRekey, s.current, request)
+		if len(peer.link) != followupLinkLen {
+			t.Fatalf("the peer's creation drew %v, want a chain", payloadTypes(answer))
+		}
+		creation := requested(t, s, own, CREATE_CHILD_SA)
+		if err := creation.starts(); err == nil {
+			t.Error("the creation started while the peer's chain was open")
+		}
+		ending := errors.New("the test ends the creation")
+		creation.result <- requestResult{err: ending}
+		if err := <-own; !errors.Is(err, ending) {
+			t.Errorf("the creation ended with %v, want %v", err, ending)
+		}
+		answer, err := peer.followup(t, s, s.current, ML_KEM_768, peer.link)
+		if err != nil || len(answer) != 1 || answer[0].Type != PayloadKE {
+			t.Fatalf("the IKE_FOLLOWUP_KE drew %v, %v, want KEr alone", payloadTypes(answer), err)
+		}
+		if retiring := s.retiringChild(); !peer.installed(s) || retiring.LocalSPI != 0 {
+			t.Errorf("the session holds Child SA %08x and retires %08x, want that of the chain, %08x, and none", s.Child().LocalSPI, retiring.LocalSPI, peer.espR)
+		}
+	})(t)
 }
 
 // a creation that waits for another request of its end has nothing on its way, so the original initiator answers the peer's, whose Child SA ends the one that waits
