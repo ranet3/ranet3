@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-23
+updated: 2026-12-26
 order: 20
 ---
 
@@ -465,8 +465,8 @@ sequence numbers and of `cap.crypto.rekey.bytes` are kept apart.
 Where neither end holds a Child SA and both create one at once, the original
 initiator of the IKE SA, which is the end that rekeyed it last or else dialed
 it, answers `TEMPORARY_FAILURE` while its own request is on its way, and the
-other end answers as usual, so 1 of the 2 Child SAs is made. Section 2.25.1
-names no such case, and
+other end answers as usual, so 2 RANet3 nodes make 1 of the 2 Child SAs. Section
+2.25.1 names no such case, and
 [section 2.25](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.25) asks
 for that error of a request "that cannot be completed due to a temporary
 condition such as a rekeying operation."
