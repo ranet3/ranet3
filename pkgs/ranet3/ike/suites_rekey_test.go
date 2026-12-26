@@ -1082,13 +1082,13 @@ func TestScheduleWithNoIntervalPutBackHoldsNothingForTheLoop(t *testing.T) {
 	far := time.Now().Add(time.Hour)
 	t.Run("a forced delay still running", func(t *testing.T) {
 		schedule := retryOnly("Child SA", "child", func() error { return nil }, func() any { return s.currentChildGeneration() })
-		schedule.forced = true
+		schedule.forced = schedule.counted
 		schedule.reset(forcedRetry)
 		if err := s.rearm(schedule); err != nil {
 			t.Fatal(err)
 		}
-		if !schedule.deadline.IsZero() || schedule.forced {
-			t.Errorf("the schedule holds the deadline %v and forced %v, want neither", schedule.deadline, schedule.forced)
+		if !schedule.deadline.IsZero() || schedule.forced != nil {
+			t.Errorf("the schedule holds the deadline %v and a rekey forced on %v, want neither", schedule.deadline, schedule.forced)
 		}
 		time.Sleep(forcedRetry + quietPeriod)
 		if wake := schedule.wake(far, time.Now()); !wake.Equal(far) {
@@ -1100,7 +1100,7 @@ func TestScheduleWithNoIntervalPutBackHoldsNothingForTheLoop(t *testing.T) {
 	})
 	t.Run("a forced delay that fell due", func(t *testing.T) {
 		schedule := retryOnly("Child SA", "child", func() error { return nil }, func() any { return s.currentChildGeneration() })
-		schedule.forced = true
+		schedule.forced = schedule.counted
 		schedule.reset(0)
 		time.Sleep(quietPeriod)
 		if schedule.poll(); !schedule.due {

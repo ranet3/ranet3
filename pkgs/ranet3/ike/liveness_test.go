@@ -106,6 +106,49 @@ func TestNextDueRekeyPreservesChildPriority(t *testing.T) {
 	}
 }
 
+// a check of the lists forces no rekey of an SA one is forced for already, nor of the counted SA while the schedule's own rekey of that SA runs, is due or backs off, and a later SA is owed one all the same
+func TestScheduleKeepsTheRekeyOfOneSA(t *testing.T) {
+	const counted, later = uint64(1), uint64(2)
+	for _, test := range []struct {
+		name     string
+		schedule rekeySchedule
+		on       uint64
+		want     bool
+	}{
+		{name: "nothing asked for", schedule: rekeySchedule{counted: counted}, on: counted},
+		{name: "forced for the counted SA", schedule: rekeySchedule{counted: counted, forced: counted}, on: counted, want: true},
+		{name: "forced for a later SA", schedule: rekeySchedule{counted: counted, forced: later}, on: later, want: true},
+		{name: "forced for the SA before", schedule: rekeySchedule{counted: later, forced: counted}, on: later},
+		{name: "running for the counted SA", schedule: rekeySchedule{counted: counted, running: true}, on: counted, want: true},
+		{name: "running, a later SA", schedule: rekeySchedule{counted: counted, running: true}, on: later},
+		{name: "due for the counted SA", schedule: rekeySchedule{counted: counted, due: true}, on: counted, want: true},
+		{name: "due, a later SA", schedule: rekeySchedule{counted: counted, due: true}, on: later},
+		{name: "backing off for the counted SA", schedule: rekeySchedule{counted: counted, failures: 1}, on: counted, want: true},
+		{name: "backing off, a later SA", schedule: rekeySchedule{counted: counted, failures: 1}, on: later},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.schedule.keeps(test.on); got != test.want {
+				t.Errorf("keeps(%d) = %t, want %t", test.on, got, test.want)
+			}
+		})
+	}
+}
+
+// the schedule comes to count another SA while the result of its rekey is still out
+// that rekey made the SA, or its worker was started for the SA and sent nothing, so a check of the lists finds no rekey of the SA kept
+func TestScheduleKeepsNoRekeyOfTheSAItComesToCount(t *testing.T) {
+	work, r := localChildSchedule(t, time.Hour)
+	s := work.session
+	r.running = true
+	advanceScheduledChild(s)
+	if _, err := s.settleChildRekeys(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if later := s.currentChildGeneration(); r.counted != later || r.keeps(later) {
+		t.Errorf("the schedule counts SA %v and keeps a rekey of SA %d: %t, want that SA counted and no rekey of it kept", r.counted, later, r.keeps(later))
+	}
+}
+
 func localChildSchedule(t *testing.T, interval time.Duration) (*scheduledChildRekey, *rekeySchedule) {
 	t.Helper()
 	// With no remote SPI even a worker that starts stops before negotiation.
@@ -268,17 +311,18 @@ func TestScheduledChildRekeySelectsTargetAtSlotRelease(t *testing.T) {
 
 func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		forced   bool
+		name string
+		// forced and counted are SAs by their generations, of which the current one is 1
+		forced   any
 		counted  any
 		unlisted bool
 		want     bool
 	}{
-		{"forced unlisted", true, nil, true, true},
-		{"forced listed", true, uint64(1), false, false},
-		{"retry counted", false, uint64(1), false, true},
-		{"retry replaced", false, uint64(0), false, false},
-		{"retry unlisted replacement", false, uint64(0), true, true},
+		{"forced unlisted", uint64(1), nil, true, true},
+		{"forced listed", uint64(1), uint64(1), false, false},
+		{"retry counted", nil, uint64(1), false, true},
+		{"retry replaced", nil, uint64(0), false, false},
+		{"retry unlisted replacement", nil, uint64(0), true, true},
 	} {
 		for _, move := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/moved_%t", tt.name, move), func(t *testing.T) {
@@ -286,7 +330,7 @@ func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 				s := work.session
 				advanceScheduledChild(s)
 				r.forced, r.counted = tt.forced, tt.counted
-				if !r.forced {
+				if r.forced == nil {
 					r.failures = 1
 				}
 				if tt.unlisted {

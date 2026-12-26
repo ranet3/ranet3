@@ -96,15 +96,14 @@ func (s *Session) halfClosedBy(answer []RawPayload, spi uint32) bool {
 
 // replaceChild installs child, keyed from the SK_d of an IKE SA of keying alone
 func (s *Session) replaceChild(child ChildSA, keying kexEntry) error {
-	return s.replaceKeyedChild(child, keying, kexEntry{}, nil)
+	return s.replaceKeyedChild(child, keying, kexEntry{}, false)
 }
 
 // replaceKeyedChild installs child keyed from the SK_d of an IKE SA of keying and the key exchanges of entry
 // the zero entry is a Child SA SK_d alone keyed
-// from is the IKE SA of the peer's exchange that made child, and nil where this end's own made it
+// held says that the peer's exchange made child
 // a Child SA the lists in force refuse under pq required is never installed, and the session checks its SAs against them
-func (s *Session) replaceKeyedChild(child ChildSA, keying, entry kexEntry, from *ikeContext) error {
-	held := from != nil
+func (s *Session) replaceKeyedChild(child ChildSA, keying, entry kexEntry, held bool) error {
 	s.childMu.Lock()
 	defer s.childMu.Unlock()
 	// read under childMu, which PQUnmet takes once a reload has stored its lists, so a Child SA either meets the lists that reload stored or is in place for its check of the session
@@ -115,10 +114,8 @@ func (s *Session) replaceKeyedChild(child ChildSA, keying, entry kexEntry, from 
 	if held && child.LocalSPI == s.pendingChildSPI {
 		return fmt.Errorf("ike: Child SA SPI %08x is reserved by a local exchange", child.LocalSPI)
 	}
-	// negotiateChild checks the generation and marks its creation in one step under childMu, so of two creations that cross the original initiator either refuses the peer's or installs it and never sends its own
-	if held && !from.responder && s.pendingCreation {
-		return fmt.Errorf("ike: this end has a creation of its own on its way")
-	}
+	// a Child SA of the peer's never comes here under a mark of the original initiator's, since handleChildRekey refuses one read after the mark and startCreation sets none while a chain of the peer's is open
+	// startCreation checks the generation as it sets the mark, so of two creations that cross the original initiator either refuses the peer's or installs it and never sends its own, and the original responder can install the peer's under its own mark
 	child.ByteLimit = s.timing.ChildByteLimit
 	// generations only grow, so the one an SA is installed under tells it from every SA before it under its SPI
 	child.Serial = s.childGeneration + 1

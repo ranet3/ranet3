@@ -819,12 +819,16 @@ func (s *Session) childEntryLocked() kexEntry {
 // unlisted names the suite of each SA holding a transform the lists in force left out
 // it is empty for an SA they hold
 // prf reports that the IKE SA's PRF is among those left out
-func (s *Session) unlisted() (child, ikeSA string, prf bool) { return s.unlistedBy(s.lists()) }
+func (s *Session) unlisted() (child, ikeSA string, prf bool) {
+	child, _, ikeSA, prf = s.unlistedBy(s.lists())
+	return child, ikeSA, prf
+}
 
 // unlistedBy is unlisted judged against lists, so a check that also asks pqUnmet judges every SA by one read of the lists in force
-func (s *Session) unlistedBy(lists Suites) (child, ikeSA string, prf bool) {
+// generation is that of the Child SA it judged
+func (s *Session) unlistedBy(lists Suites) (child string, generation uint64, ikeSA string, prf bool) {
 	if s.suites == nil {
-		return "", "", false
+		return "", 0, "", false
 	}
 	if suite := s.currentContext().suite; !lists.holdsIKE(suite) {
 		ikeSA, prf = ikeSuite(suite).IKE(), !lists.holdsPRF(suite.PRFID)
@@ -835,7 +839,7 @@ func (s *Session) unlistedBy(lists Suites) (child, ikeSA string, prf bool) {
 		cipher, kex := childSuite(s.child, entry)
 		child = Suite{ESPCipher: cipher, ESPKex: kex}.ESP()
 	}
-	return child, ikeSA, prf
+	return child, s.childGeneration, ikeSA, prf
 }
 
 func transformName(t Transform) string {

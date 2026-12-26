@@ -229,7 +229,7 @@ type Session struct {
 	childGeneration uint64
 	// pendingChildSPI owns the mux route until the local exchange installs or releases it
 	pendingChildSPI uint32
-	// pendingCreation marks that local exchange as one that replaces no Child SA
+	// pendingCreation marks that local exchange as one that replaces no Child SA, from the start of its request until it ends or fails
 	pendingCreation bool
 	// childKex is the kex entry of the key exchanges whose secrets keyed the Child SA holding its SPI
 	childKex  keyedEntry
