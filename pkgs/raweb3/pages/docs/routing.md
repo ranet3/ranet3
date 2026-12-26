@@ -1409,11 +1409,13 @@ before it reaches the switch.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
   `ranet3 down` withdraws them. With RANet3 stopped, the operator removes the
-  switch by deleting the chains and the rules of `cap.table.proto` in both
-  families: `nft delete chain inet ranet3 routed`,
-  `nft delete chain inet ranet3 fallback`,
-  `nft delete chain inet ranet3 output`, `ip rule flush protocol 155` and
-  `ip -6 rule flush protocol 155` at the default protocol.
+  switch by deleting its chains, `nft delete chain inet ranet3 routed`,
+  `nft delete chain inet ranet3 fallback` and
+  `nft delete chain inet ranet3 output`, and each rule at 5445 and 5450 that
+  `ip -4 rule` and `ip -6 rule` list with `cap.table.proto`, such as
+  `ip -4 rule del priority 5450 iif lo protocol 155` at the default protocol.
+  The other rules of that protocol stay, since they refuse the overlay and hold
+  [sourced routing](#sourced-routing-on-linux).
 - Nothing outlives a reboot, so the switch holds from RANet3's start, not from
   boot.
 
