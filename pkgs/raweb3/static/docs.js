@@ -38,7 +38,7 @@ const NEAR_ONE = 4;
 const NEAR_TWO = 8;
 const NEAR_WORDS = 3;
 
-const navs = [...document.querySelectorAll('nav[aria-label="Docs"]')];
+const navs = [...document.querySelectorAll('nav[aria-label="Documentation"]')];
 
 function markHeadings() {
   const links = navs.flatMap((n) => [...n.querySelectorAll(".nav-heading")]);
@@ -419,6 +419,18 @@ function search() {
     return run();
   };
 
+  document.addEventListener("keydown", (e) => {
+    if (
+      e.key !== "/" || e.defaultPrevented || e.isComposing || e.ctrlKey ||
+      e.metaKey || e.altKey || e.target.isContentEditable ||
+      e.target.closest(
+        "input,textarea,select,button,summary,[role],[contenteditable]",
+      ) ||
+      input.closest("[inert]")
+    ) return;
+    e.preventDefault();
+    input.focus();
+  });
   input.addEventListener("focus", () => {
     load().catch(console.error);
     show();

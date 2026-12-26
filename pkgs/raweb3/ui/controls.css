@@ -1,0 +1,148 @@
+/* SPDX-FileCopyrightText: 2026 Yifei Sun */
+/* SPDX-License-Identifier: FSL-1.1-ALv2 */
+
+:root {
+  --sans:
+    -apple-system, BlinkMacSystemFont, avenir next, avenir, segoe ui, helvetica
+    neue, Cantarell, Ubuntu, roboto, noto, helvetica, arial, sans-serif;
+  --mono: Menlo, Consolas, Monaco, Liberation Mono, Lucida Console, monospace;
+
+  --color-nord-0: #2e3440;
+  --color-nord-1: #3b4252;
+  --color-nord-2: #434c5e;
+  --color-nord-3: #4c566a;
+  --color-nord-4: #d8dee9;
+  --color-nord-5: #e5e9f0;
+  --color-nord-6: #eceff4;
+  --color-nord-7: #8fbcbb;
+  --color-nord-8: #88c0d0;
+  --color-nord-9: #81a1c1;
+  --color-nord-10: #5e81ac;
+  --color-nord-11: #bf616a;
+  --color-nord-12: #d08770;
+  --color-nord-13: #ebcb8b;
+  --color-nord-14: #a3be8c;
+  --color-nord-15: #b48ead;
+}
+
+/* the roles the pages color by, light shade first: polar night under snow
+   storm text in dark, the reverse in light, frost for the accent and aurora
+   for the states. Where a nord color falls short of 4.5:1 for text, 3:1 for a
+   meter on its track or 2:1 for a divider, the shade is that color mixed
+   toward another nord color only as far as it takes. In light the accent and
+   the states instead keep their nord color's hue and go darker and more
+   saturated until they reach 4.5:1, since no nord accent reaches it on snow
+   storm and a shade mixed that far reads gray. The scheme follows the system
+   unless the theme selector sets data-theme to light or dark */
+:root {
+  color-scheme: light dark;
+  --text-small: .875rem;
+  --text-body: 1.0625rem;
+  --text-lead: 1.25rem;
+  --space: .25rem;
+  --gutter: calc(6 * var(--space));
+  --feedback: 140ms;
+  --ease: cubic-bezier(.22, .61, .36, 1);
+  --bg: light-dark(var(--color-nord-6), var(--color-nord-0));
+  --bg2: light-dark(var(--color-nord-4), var(--color-nord-1));
+  --line: light-dark(#a3aab9, #576174);
+  --track: light-dark(var(--color-nord-4), var(--color-nord-1));
+  --bar: light-dark(#757d8f, #858e9e);
+  --mute: light-dark(var(--color-nord-3), #a7aebd);
+  --fg2: light-dark(var(--color-nord-1), var(--color-nord-4));
+  --fg: light-dark(var(--color-nord-0), var(--color-nord-6));
+  --acc: light-dark(#2e63a2, var(--color-nord-8));
+  --accl: color-mix(in srgb, var(--acc) 40%, transparent);
+  --tint: light-dark(
+    color-mix(in srgb, var(--acc) 8%, transparent),
+    color-mix(in srgb, var(--acc) 10%, transparent)
+  );
+  --hint: light-dark(#c33d00, var(--color-nord-13));
+  --good: light-dark(#4b7805, var(--color-nord-14));
+  --bad: light-dark(#c23b52, #cc8a92);
+  /* the marks of a chart, one color for each thing it compares: --mark for the
+     one the page is about, in the site's accent, then the rest in the order they
+     are compared in. --mark against each of the rest, and each pair drawn side
+     by side, sit at least 15 apart in oklab and 8 under protanopia and
+     deuteranopia, at 3:1 or better on the page. Pairs a chart keeps apart can
+     sit closer, and a name beside the mark or in a key tells those apart. In
+     light the orange, teal, mauve and gold hold their nord color's hue, and
+     violet and brown are additions, since red and green stay with the states.
+     --mark-rest draws a key that names a shape and no series */
+  --mark: var(--acc);
+  --mark-1: light-dark(#e55827, #f5642b);
+  --mark-2: light-dark(#9467d6, #ac77fa);
+  --mark-3: light-dark(#069999, #1dc67f);
+  --mark-4: light-dark(#a67b01, #ab9925);
+  --mark-5: light-dark(#7d2773, #e65fb3);
+  --mark-6: light-dark(#904100, #f5ab77);
+  --mark-rest: light-dark(#7f8799, #7a8394);
+}
+
+/* only keeps a browser's own dark mode from darkening the light theme */
+:root[data-theme="light"] {
+  color-scheme: only light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* the radio keeps native group navigation and the label paints its focus */
+.choices {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space) var(--gutter);
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  font-family: var(--sans);
+  color: var(--fg2);
+}
+.choice {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-height: calc(11 * var(--space));
+  cursor: pointer;
+}
+.choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.choice::after {
+  position: absolute;
+  content: "";
+  bottom: 0;
+  inset-inline: 0;
+  border-bottom: 2px solid currentColor;
+  transform: scaleX(0);
+}
+.choice:hover,
+.choice:has(:checked) {
+  color: var(--acc);
+}
+.choice:has(:checked) {
+  text-shadow: .02em 0 currentColor, -.02em 0 currentColor;
+}
+.choice:has(:checked)::after {
+  transform: none;
+}
+.choice:has(:focus-visible) {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .choice,
+  .choice::after {
+    transition: color var(--feedback) var(--ease), transform var(--feedback)
+      var(--ease);
+  }
+}
