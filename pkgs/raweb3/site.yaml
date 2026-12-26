@@ -11,6 +11,8 @@ analytics:
 nav:
   - title: Benchmark
     href: /benchmark/
+  - title: Design
+    href: /design/
   - title: Documentation
     href: /docs/
   - title: Contact

@@ -3,7 +3,10 @@
 
 package ui
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Head is the inside of a page's head element. Children go after the metas
 // and before the analytics script.
@@ -25,7 +28,7 @@ templ Head(site Site, page Page) {
 	if page.Markdown != "" {
 		<link rel="alternate" type="text/markdown" href={ templ.SafeURL(page.Markdown) }/>
 	}
-	// the dark and light bg, nord-0 and nord-6 in style.css, written out since
+	// the dark and light bg, nord-0 and nord-6 in controls.css, written out since
 	// a meta reads no variable
 	<meta name="theme-color" content="#2E3440" media="(prefers-color-scheme: dark)"/>
 	<meta name="theme-color" content="#ECEFF4" media="(prefers-color-scheme: light)"/>
@@ -44,10 +47,15 @@ templ Head(site Site, page Page) {
 	}
 	if page.Image != "" {
 		<meta property="og:image" content={ site.URL + page.Image }/>
+		if strings.HasSuffix(page.Image, ".png") {
+			<meta property="og:image:type" content="image/png"/>
+		}
 		<meta property="og:image:width" content={ OGWidth }/>
 		<meta property="og:image:height" content={ OGHeight }/>
 		<meta property="og:image:alt" content={ page.Title }/>
 		<meta name="twitter:card" content="summary_large_image"/>
+		<meta name="twitter:image" content={ site.URL + page.Image }/>
+		<meta name="twitter:image:alt" content={ page.Title }/>
 	} else {
 		<meta name="twitter:card" content="summary"/>
 	}
@@ -60,60 +68,16 @@ templ Head(site Site, page Page) {
 	<script defer data-domain={ site.Analytics.Domain } src={ site.Analytics.Src }></script>
 }
 
-// Mark is the logo drawn small, the core node and its 2 orbits, size pixels square.
 templ Mark(size int) {
-	<svg viewBox="0 0 100 100" width={ size } height={ size } aria-hidden="true" class="block flex-none">
+	<svg viewBox={ markBox } width={ size } height={ size } aria-hidden="true" class="block flex-none">
 		@mark("var(--mute)", "var(--fg)", "var(--acc)")
 	</svg>
 }
 
-// the mark's 2 orbits on its 100 by 100 grid, broken where each peer sits
-const (
-	orbitOuter = "M90.8 33.5 A44 44 0 1 1 70.7 11.2"
-	orbitInner = "M24.6 61.8 A28 28 0 1 1 38.2 75.4"
-)
-
-// mark draws the logo in the given colors, inside an svg of viewBox 0 0 100 100.
+// the 1024px app artwork with 45px between each peer and its track
 templ mark(mute, fg, acc string) {
-	<path d={ orbitOuter } style={ "fill:none;stroke:" + mute + ";stroke-width:6;stroke-linecap:round" }></path>
-	<circle cx="82.7" cy="20.6" r="7" style={ "fill:" + fg }></circle>
-	<path d={ orbitInner } style={ "fill:none;stroke:" + fg + ";stroke-width:7;stroke-linecap:round" }></path>
-	<circle cx="30.2" cy="69.8" r="7" style={ "fill:" + fg }></circle>
-	<circle cx="50" cy="50" r="12" style={ "fill:" + acc }></circle>
+	<path fill={ mute } d="M852.491 375.052 A367 367 0 1 1 683.789 187.689 A23 23 0 0 1 662.257 228.338 A321 321 0 1 0 809.814 392.217 A23 23 0 0 1 852.491 375.052 Z"></path>
+	<path fill={ fg } d="M276.404 562.748 A241 241 0 1 1 461.252 747.596 A27 27 0 0 1 472.623 694.807 A187 187 0 1 0 329.193 551.377 A27 27 0 0 1 276.404 562.748 Z"></path>
+	<path fill={ fg } d="M715.642 281.819 a52 52 0 1 0 104 0 a52 52 0 1 0 -104 0 Z M311.679 663.321 a49 49 0 1 0 98 0 a49 49 0 1 0 -98 0 Z"></path>
+	<path fill={ acc } d="M422.000 512.000 a90 90 0 1 0 180 0 a90 90 0 1 0 -180 0 Z"></path>
 }
-
-// ASCIIMark is the logo drawn in text, as large as the font size it inherits.
-templ ASCIIMark() {
-	<pre class="m-0 cursor-default text-left leading-none text-fg select-none" role="img" aria-label="The RANet3 logo, a core node inside 2 broken orbits, each carrying a peer">
-		@templ.Raw(asciiMark)
-	</pre>
-}
-
-// asciiMark is the art of ASCIIMark, markup in a string since templ collapses
-// the whitespace of a pre's text
-const asciiMark = `
-              <span class="text-mute">..::----::..</span>
-          <span class="text-mute">.:-++++++++++++++-:.</span>
-        <span class="text-mute">:=+++-:..      ..:-+++=:</span>
-      <span class="text-mute">:=++-.                .-+-.</span>
-    <span class="text-mute">.=++-.</span>       ::::::       <span class="text-mute">.</span>   .::.
-   <span class="text-mute">:++=.</span>     :+#@@@@@@@@#+:      *@@@@=
-  <span class="text-mute">:++=</span>     -#@@%*+-::-+*%@@#-   :@@@@@@
- <span class="text-mute">.++=</span>    .*@@#-          -#@@*. .#@@@@*
- <span class="text-mute">-++.</span>   .#@@=              =@@#.  -++:
-<span class="text-mute">.++-</span>    *@@-      <span class="text-acc">:++:</span>      -@@*
-<span class="text-mute">:++.</span>   .@@#     <span class="text-acc">-%@@@@%-</span>     #@@.   <span class="text-mute">.--:</span>
-<span class="text-mute">-++</span>    .++:     <span class="text-acc">%@@@@@@%</span>     +@@:    <span class="text-mute">++-</span>
-<span class="text-mute">-++</span>             <span class="text-acc">%@@@@@@%</span>     +@@:    <span class="text-mute">++-</span>
-<span class="text-mute">:++.</span>    .=+-.   <span class="text-acc">-%@@@@%-</span>     #@@.   <span class="text-mute">.++:</span>
-<span class="text-mute">.++-</span>   :%@@@%:    <span class="text-acc">:++:</span>      -@@*    <span class="text-mute">-++.</span>
- <span class="text-mute">-++.</span>  =@@@@@=             =@@#.   <span class="text-mute">.++-</span>
- <span class="text-mute">.++=</span>   +%@%+            -#@@*.    <span class="text-mute">=++.</span>
-  <span class="text-mute">:++=</span>         =*+-::-+*%@@#-     <span class="text-mute">=++:</span>
-   <span class="text-mute">:++=.</span>      .#@@@@@@@@#+:     <span class="text-mute">.=++:</span>
-    <span class="text-mute">.=++-.</span>       ::::::       <span class="text-mute">.-++=.</span>
-      <span class="text-mute">:=++-.                .-++=:</span>
-        <span class="text-mute">:=+++-:..      ..:-+++=:</span>
-          <span class="text-mute">.:-++++++++++++++-:.</span>
-              <span class="text-mute">..::----::..</span>
-`

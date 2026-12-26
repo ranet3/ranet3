@@ -20,18 +20,10 @@ templ OG(site Site, c Card) {
 		</defs>
 		<rect width={ OGWidth } height={ OGHeight } fill="#2E3440"></rect>
 		<rect width={ OGWidth } height={ OGHeight } fill="url(#dots)"></rect>
-		// the mark again, large and faint behind the text
-		<svg x="600" y="-65" width="760" height="760" viewBox="0 0 100 100">
-			<path d={ orbitOuter } fill="none" stroke="#3B4252" stroke-width="1.2" stroke-linecap="round"></path>
-			<circle cx="82.7" cy="20.6" r="1.8" fill="#4C566A"></circle>
-			<path d={ orbitInner } fill="none" stroke="#434C5E" stroke-width="1.4" stroke-linecap="round"></path>
-			<circle cx="30.2" cy="69.8" r="1.8" fill="#4C566A"></circle>
-			<circle cx="50" cy="50" r="3.4" fill="#88C0D0" fill-opacity=".85"></circle>
+		<svg x="72" y="58" width="56" height="56" viewBox={ markBox }>
+			@mark("#A7AEBD", "#ECEFF4", "#88C0D0")
 		</svg>
-		<svg x="72" y="64" width="44" height="44" viewBox="0 0 100 100">
-			@mark("#8D929A", "#ECEFF4", "#88C0D0")
-		</svg>
-		<text x="130" y="97.6" font-size="30" font-weight="700" fill="#ECEFF4">{ site.Name }</text>
+		<text x="144" y="97.6" font-size="30" font-weight="700" fill="#ECEFF4">{ site.Name }</text>
 		if c.Label != "" {
 			<text x="72" y="201.7" font-size="24" font-weight="700" letter-spacing="1.92" fill="#88C0D0">{ c.Label }</text>
 		}

@@ -122,7 +122,9 @@ func Build(ctx context.Context, root, out string, tools Tools) (retErr error) {
 			if err != nil {
 				return err
 			}
-			if kind := mime.TypeByExtension(path.Ext(p)); kind == "image/svg+xml" || strings.HasPrefix(kind, "text/javascript") {
+			// keep downloadable artwork byte for byte
+			kind := mime.TypeByExtension(path.Ext(p))
+			if kind == "image/svg+xml" && !strings.HasPrefix(p, "assets/") || strings.HasPrefix(kind, "text/javascript") {
 				if b, err = m.Bytes(kind, b); err != nil {
 					return fmt.Errorf("%s/%s: %w", src.dir, p, err)
 				}
