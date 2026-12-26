@@ -23,11 +23,13 @@ const (
 	newsDir = "news"
 	// indexFile is the file a directory path serves
 	indexFile = "index.html"
-	// markdownFile is a docs page's Markdown file, beside its indexFile
+	// markdownFile is a page's Markdown file, beside its indexFile
 	markdownFile = "index.md"
-	// docsListFile lists the Markdown files of the docs, at the root under the
-	// name readers of such a list look for
+	// docsListFile lists every page, at the root under the name readers of such
+	// a list look for
 	docsListFile = "llms.txt"
+	// topGroup is the title the list gives the pages at the top of pagesDir
+	topGroup = "Website"
 	// ogFile is a page's Open Graph image, beside its indexFile
 	ogFile = "og.png"
 	// notFoundFile is the page GitHub Pages serves for a path it has no file for

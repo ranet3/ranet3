@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-21
+updated: 2026-12-22
 order: 10
 ---
 
@@ -154,16 +154,22 @@ headings and section text to make `/docs/index.json`. `internal/site/Render` in
 `site.go` adds it to the site's output. `static/docs.js` loads that index when
 search is first used, matching typed text, stems and then nearby spellings.
 
-`internal/site/markdown` in `markdown.go` makes an `index.md` beside every docs
-page's `index.html` from its source Markdown, with short frontmatter, its
-description and any unvetted notice. It rewrites links to docs pages to the
-absolute address of their `index.md`, and other links into the site to absolute
-addresses. `internal/site/Render` in `site.go` includes these files in the
-output, and `internal/pages/Docs` in `docs.templ` offers Copy as Markdown and
-View as Markdown beside the updated date. `ui/Head` in `head.templ` names the
-Markdown file as an alternate. `internal/site/docsList` in `markdown.go` makes
-`/llms.txt`, which `Render` includes with every docs page grouped by directory,
-linked to its `index.md` and followed by its description.
+`internal/site/markdown` in `markdown.go` makes an `index.md` beside the
+`index.html` of each docs page, news post and page in the page layout from its
+source Markdown, with short frontmatter, its description and any unvetted
+notice. A page in the bare layout has none, since its source is HTML, and
+neither has `/news/`, whose posts its layout lists. In the file, a Markdown link
+to a page with an `index.md` becomes the absolute address of that file, and one
+to another page or file of the site an absolute address. A fragment alone stays
+as written. `internal/site/Render` in `site.go` includes these files in the
+output. On a docs page, `internal/pages/Docs` in `docs.templ` offers Copy as
+Markdown and View as Markdown beside the updated date, and `ui/Head` in
+`head.templ` names the Markdown file as an alternate.
+
+`internal/site/docsList` in `markdown.go` makes `/llms.txt`, which `Render`
+includes with every page of the site grouped by directory, each linked to its
+`index.md`, or to the page itself where it has none, and followed by its
+description.
 
 `internal/site/Build` in `build.go` writes `Render`'s outputs to disk and copies
 `static/docs.js` to the site.
@@ -200,13 +206,14 @@ a code block in a language chroma has no lexer for, and a `ui-` element that
 names no component or holds content. A relative link to a `.md` file serves as
 the path of that page.
 
-In a docs page, write a link to another page or file of the site as
-`[text](destination)`, for example `[Testing](testing.md)`. The build refuses a
-reference link such as `[Testing][test]` with `[test]: testing.md`, or an
-angle-bracket destination such as `[Testing](<testing.md>)`.
+In a page with an `index.md`, write a link to another page or file of the site
+as `[text](destination)`, for example `[Testing](testing.md)`. The build refuses
+a reference link such as `[Testing][test]` with `[test]: testing.md`, an
+angle-bracket destination such as `[Testing](<testing.md>)`, or an image or
+another link in the text, such as `[![Testing](testing.png)](testing.md)`.
 `internal/site/newSourceLink` in `markdown.go` checks this form when a
-destination resolves to a path beginning with `/`, including protocol-relative
-off-site addresses. Other off-site links may take any form.
+destination resolves to a path on the site. A link off the site, one that begins
+with `//` included, may take any form.
 
 `.github/workflows/pages.yaml` deploys `raweb3` to GitHub Pages when a push to
 `master` of `ranet3/ranet3` changes `pkgs/raweb3`, the workflow, `flake.nix`,
