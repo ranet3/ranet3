@@ -107,12 +107,6 @@ var markdown = goldmark.New(
 	),
 )
 
-// components are the ui components a page places with an empty element of
-// their name, such as <ui-ascii-mark></ui-ascii-mark>
-var components = map[string]templ.Component{
-	"ascii-mark": ui.ASCIIMark(),
-}
-
 var componentTag = regexp.MustCompile(`<ui-([a-z0-9-]+)></ui-([a-z0-9-]+)>`)
 
 // loadPages reads and renders every page in files. Every page is parsed
@@ -321,7 +315,7 @@ func (p *page) render(bySrc map[string]*page, files fs.FS) []error {
 	if err := markdown.Renderer().Render(&b, p.body, p.root); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
 	}
-	out, err := place(b.String())
+	out, err := p.place(b.String())
 	if err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", p.src, err))
 	}
@@ -348,10 +342,14 @@ var htmlTag = regexp.MustCompile(`<[^>]*>`)
 // docs page carry the day they last changed at the bottom, a news post its
 // day and reading time.
 func (p *page) newCard() error {
-	label, meta := p.front.OG.Label, ""
+	label, title, meta := p.front.OG.Label, p.front.Title, ""
 	switch p.layout {
 	case layoutDocs:
-		label = cmp.Or(label, "Docs")
+		if p.path == "/docs/" {
+			title = pages.DocsName
+		} else {
+			label = cmp.Or(label, pages.DocsName)
+		}
 		meta = "Updated " + p.front.Updated.Format(pages.DateFormat)
 	case layoutPage:
 		meta = "Updated " + p.front.Updated.Format(pages.DateFormat)
@@ -360,7 +358,7 @@ func (p *page) newCard() error {
 		meta = fmt.Sprintf("%s \u00b7 %d min read", p.front.Created.Format(pages.DateFormat), p.minutes)
 	}
 	var err error
-	p.card, err = ui.NewCard(label, cmp.Or(p.front.OG.Title, p.front.Title), p.front.Description, cmp.Or(p.front.OG.Meta, meta))
+	p.card, err = ui.NewCard(label, cmp.Or(p.front.OG.Title, title), p.front.Description, cmp.Or(p.front.OG.Meta, meta))
 	return err
 }
 
@@ -386,7 +384,21 @@ func (p *page) imageOf(files fs.FS) error {
 // place renders each component the page's HTML names in place of its
 // element. Rendered markdown carries a raw < only in markup, so a <ui- left
 // over is an element that is not empty.
-func place(rendered string) (string, error) {
+func (p *page) place(rendered string) (string, error) {
+	if !strings.Contains(rendered, "<ui-") {
+		return rendered, nil
+	}
+	components := map[string]templ.Component{
+		"ascii-mark":  ui.ASCIIMark(),
+		"mark":        ui.Mark(60),
+		"srv6-route":  ui.Route("srv6", true),
+		"babel-route": ui.Route("babel", false),
+	}
+	if p.layout == layoutBare {
+		if err := addSeries(components, []byte(rendered)); err != nil {
+			return "", err
+		}
+	}
 	var errs []error
 	out := componentTag.ReplaceAllStringFunc(rendered, func(tag string) string {
 		m := componentTag.FindStringSubmatch(tag)

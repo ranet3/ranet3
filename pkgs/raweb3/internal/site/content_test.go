@@ -56,7 +56,7 @@ const front = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026
 
 const landing = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\nlayout: bare\n---\n"
 
-const buildConfig = "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\ncta:\n  title: Contact\n  href: /\nfooter:\n  title: Test\n"
+const buildConfig = "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\n"
 
 func writePages(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -152,14 +152,14 @@ func TestCodeBlocksEscapeHTML(t *testing.T) {
 
 func TestLoadPagesPlacesComponentsNamedByEmptyElements(t *testing.T) {
 	dir := writePages(t, map[string]string{
-		"index.md": landing + "<div class=\"text-[13px]\">\n<ui-ascii-mark></ui-ascii-mark>\n</div>\n",
+		"index.md": landing + "<div class=\"text-[13px]\">\n<ui-mark></ui-mark>\n</div>\n",
 	})
 	ps, err := loadPages(os.DirFS(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ps[0].html, `<div class="text-[13px]">`+"\n"+`<pre class="m-0`) || !strings.Contains(ps[0].html, "..::----::..") {
-		t.Errorf("renders without the ascii mark in place:\n%s", ps[0].html)
+	if !strings.Contains(ps[0].html, `<div class="text-[13px]">`+"\n"+`<svg `) {
+		t.Errorf("renders without the mark in place:\n%s", ps[0].html)
 	}
 	if strings.Contains(ps[0].html, "<ui-") {
 		t.Errorf("renders the component's element:\n%s", ps[0].html)
@@ -237,8 +237,12 @@ func TestLoadPagesRefusesBrokenSources(t *testing.T) {
 			map[string]string{"index.md": landing + "<ui-nope></ui-nope>\n"},
 			"<ui-nope></ui-nope> names no component",
 		},
+		"chart with data only in a code block": {
+			map[string]string{"index.md": landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n```html\n" + results + "\n```\n"},
+			"<ui-chart-delay></ui-chart-delay> names no component",
+		},
 		"component element with content": {
-			map[string]string{"index.md": landing + "<ui-ascii-mark>x</ui-ascii-mark>\n"},
+			map[string]string{"index.md": landing + "<ui-mark>x</ui-mark>\n"},
 			"a component takes none",
 		},
 		"news post without authors": {
@@ -284,20 +288,7 @@ func TestLoadPagesRefusesSymlinkedMarkdownEntry(t *testing.T) {
 func siteRoot(t *testing.T) string {
 	t.Helper()
 	return writePages(t, map[string]string{
-		"site.yaml": `title: Example
-url: https://example.com
-metas:
-  go-import: example.com git https://example.com/repo
-  go-source: example.com https://example.com/repo https://example.com/tree https://example.com/blob
-analytics:
-  src: https://example.com/analytics
-  domain: example.com
-cta:
-  title: Home
-  href: /
-footer:
-  title: Example
-`,
+		"site.yaml": buildConfig,
 	})
 }
 
@@ -539,5 +530,34 @@ func TestRenderIgnoresLinkShapedProse(t *testing.T) {
 	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}, files: fstest.MapFS{}}
 	if _, err := s.Render(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSeriesNamesAreLocalToEachPage(t *testing.T) {
+	out := renderPages(t, map[string]string{
+		"docs/index.md": front,
+		"index.md":      landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n" + results,
+		"other.md":      landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n" + strings.Replace(results, "2.50", "2.25", 1),
+	})
+	other, _, _ := strings.Cut(string(out["other/index.html"]), "</table>")
+	if !strings.Contains(other, "2.25") {
+		t.Error("other page lacks its own measurement")
+	}
+	chart, _, _ := strings.Cut(string(out["index.html"]), "</table>")
+	for _, want := range []string{"Pooled p99", "ms", "One", "Two kernel", "2.50", "2-3", "50%", "80%"} {
+		if !strings.Contains(chart, want) {
+			t.Errorf("chart lacks %q", want)
+		}
+	}
+}
+
+func TestDocsIndexCardNamesTheSection(t *testing.T) {
+	p := page{layout: layoutDocs, path: "/docs/"}
+	p.front.Title = "RANet3"
+	if err := p.newCard(); err != nil {
+		t.Fatal(err)
+	}
+	if p.card.Label != "" || strings.Join(p.card.Lines, " ") != "Documentation" {
+		t.Errorf("docs index card = %+v", p.card)
 	}
 }

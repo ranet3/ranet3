@@ -127,9 +127,6 @@ func loadConfig(path string) (config, error) {
 		{"url", c.URL},
 		{"analytics.src", c.Analytics.Src},
 		{"analytics.domain", c.Analytics.Domain},
-		{"cta.title", c.CTA.Title},
-		{"cta.href", c.CTA.Href},
-		{"footer.title", c.Footer.Title},
 	} {
 		if f.value == "" {
 			errs = append(errs, fmt.Errorf("%s: %s missing", path, f.name))
@@ -146,21 +143,6 @@ func loadConfig(path string) (config, error) {
 	for i, l := range c.Nav {
 		if l.Title == "" || l.Href == "" {
 			errs = append(errs, fmt.Errorf("%s: nav entry %d wants a title and an href", path, i+1))
-		}
-	}
-	for _, g := range []struct {
-		name  string
-		facts []ui.Fact
-	}{{"stack", c.Footer.Stack}, {"project", c.Footer.Project}} {
-		for i, f := range g.facts {
-			if f.Label == "" || len(f.Parts) == 0 {
-				errs = append(errs, fmt.Errorf("%s: footer.%s entry %d wants a label and parts", path, g.name, i+1))
-			}
-			for j, p := range f.Parts {
-				if p.Text == "" || p.Cite && p.Href == "" {
-					errs = append(errs, fmt.Errorf("%s: footer.%s entry %d part %d wants a text, and an href when it cites", path, g.name, i+1, j+1))
-				}
-			}
 		}
 	}
 	if strings.HasSuffix(c.URL, "/") {
