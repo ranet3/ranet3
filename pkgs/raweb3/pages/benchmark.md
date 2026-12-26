@@ -1,20 +1,78 @@
 ---
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
-title: "Benchmarks"
+title: "Benchmark"
 description: "How RANet3 compares with wireguard-go, Tailscale, NetBird userspace, NetBird kernel, kernel WireGuard and kernel IPsec on 2 hosts connected with 10 GbE."
 created: 2026-10-21
-updated: 2026-11-30
-vetted: 2026-12-01
+updated: 2026-12-26
+vetted: 2026-12-26
 layout: bare
 ---
 
+<section class="summary">
+<h1>Benchmark</h1>
+<p class="conditions">10 GbE / 10 runs / 1 Nov 2026 <code>2026.912.0+8167592</code></p>
+<fieldset class="choices views">
+<legend class="sr-only">Benchmark</legend>
+<label class="choice"><input type="radio" name="measure" value="tcp" checked><span class="max-sm:hidden">Throughput</span><span class="sm:hidden">TCP</span></label>
+<figure>
+<figcaption>
+<h2>TCP throughput</h2><span class="unit">Gbit/s</span>
+<p>TCP, 8 streams, one way</p>
+<span><span class="sm:hidden">Median / </span>Higher is better</span>
+</figcaption>
+<ui-chart-tcp></ui-chart-tcp>
+<p>The TCP payload limit for ESP in UDP is 8.84 Gbit/s.</p>
+</figure>
+<label class="choice"><input type="radio" name="measure" value="udp"><span class="max-sm:hidden">Packet rate</span><span class="sm:hidden">UDP</span></label>
+<figure>
+<figcaption>
+<h2>Packet rate</h2><span class="unit">Mpps</span>
+<p>UDP, 64 bytes, 8 streams, GSO off</p>
+<span><span class="sm:hidden">Median / </span>Higher is better</span>
+</figcaption>
+<ui-chart-udp></ui-chart-udp>
+<p>64-byte inner IPv6/UDP packets, one way.</p>
+</figure>
+<label class="choice"><input type="radio" name="measure" value="rtt"><span class="max-sm:hidden">Latency</span><span class="sm:hidden">RTT p99</span></label>
+<figure>
+<figcaption>
+<h2>RTT p99</h2><span class="unit">ms</span>
+<p>TCP, 1 saturated stream, one way</p>
+<span><span class="sm:hidden">Pooled p99 / </span>Lower is better</span>
+</figcaption>
+<ui-chart-rtt></ui-chart-rtt>
+<p>Pings pooled across 10 runs. The range shows the p99 of each run, from lowest to highest.</p>
+</figure>
+<label class="choice"><input type="radio" name="measure" value="cpu"><span class="max-sm:hidden">CPU cost</span><span class="sm:hidden">CPU</span></label>
+<figure>
+<figcaption>
+<h2>CPU cost</h2><span class="unit">cores/Gbit/s</span>
+<p>TCP, 8 streams, 3 Gbit/s offered</p>
+<span><span class="sm:hidden">Median / </span>Lower is better</span>
+</figcaption>
+<ui-chart-cpu></ui-chart-cpu>
+<p>Busy cores across both hosts per Gbit/s received, one way.</p>
+</figure>
+<label class="choice"><input type="radio" name="measure" value="rss"><span class="max-sm:hidden">Memory</span><span class="sm:hidden">RSS</span></label>
+<figure>
+<figcaption>
+<h2>Peak RSS</h2><span class="unit">MiB</span>
+<p>Peak sender RSS, 8 saturated TCP streams</p>
+<span><span class="sm:hidden">Median / </span>Lower is better</span>
+</figcaption>
+<ui-chart-rss></ui-chart-rss>
+<p>Process RSS excludes kernel memory.</p>
+</figure>
+</fieldset>
+<nav aria-label="Benchmark details"><a class="arrow down" href="#all-figures">All figures</a><a class="arrow down" href="#setup">Test setup</a></nav>
+</section>
+
 <section class="section">
-<h1 class="text-[2em] font-bold text-fg">Benchmarks</h1>
 <p class="note">Measured on November 1, 2026</p>
 <p class="mt-[.6em] text-fg2">How RANet3 compares with wireguard-go, Tailscale, NetBird userspace, NetBird kernel, kernel WireGuard and kernel IPsec on 2 hosts connected with 10 GbE. The result of each test is the median of its 10 runs. Latency is the RTT p99 of the pings pooled over the 10 runs, and ping loss is the share of those pings lost.</p>
 <p class="note mt-[1.5em] flex flex-wrap gap-x-[2ch]"><a href="#head-to-head" class="link">Head to head</a> <a href="#throughput" class="link">Throughput</a> <a href="#packet-rate" class="link">Packet rate</a> <a href="#latency" class="link">Latency</a> <a href="#cpu-cost" class="link">CPU cost</a> <a href="#memory" class="link">Memory</a> <a href="#all-figures" class="link">All figures</a> <a href="#setup" class="link">Setup</a></p>
-<h2 id="head-to-head" class="mt-[3em] text-[1.5em] font-bold text-fg">Head to head</h2>
+<h2 id="head-to-head" class="mt-[3em] text-[1.5em] text-fg">Head to head</h2>
 <p class="mt-[.6em] text-fg2">In every saturated TCP test RANet3 carries the most. Its CPU cost is lower than that of each WireGuard dataplane, apart from 1 of 6 tests against Tailscale. It trails NetBird kernel and kernel WireGuard on packet rate one way, kernel IPsec on CPU cost, and the kernel dataplanes on latency under saturation.</p>
 <div class="overflow-x-auto mt-[1em]" tabindex="0">
 <table class="data-table data-table-left data-table-ruled max-sm:whitespace-normal">
@@ -38,9 +96,9 @@ layout: bare
 </table>
 </div>
 <p class="note">Each range is RANet3's result divided by the other dataplane's across 6 tests. A bar right of the center tick is where RANet3 is ahead, on a log scale from 8x behind to 8x ahead, with the range solid and the stretch from the tick to the range pale.</p>
-<h2 id="throughput" class="mt-[3em] text-[1.5em] font-bold text-fg">Throughput</h2>
+<h2 id="throughput" class="mt-[3em] text-[1.5em] text-fg">Throughput</h2>
 <p class="mt-[.6em] text-fg2">A userspace dataplane copies each packet into its own process, a cost the kernel dataplanes avoid. One way RANet3 stays at the 10 GbE limit from 1 to 16 streams, and both ways it reaches 16.09 to 16.65 Gbit/s of the 18.77 that plain TCP carries without a tunnel. The userspace WireGuard dataplanes and kernel IPsec lose throughput as streams rise. Kernel WireGuard holds 5.2 to 5.3 Gbit/s one way.</p>
-<div class="mt-[2em] grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 lg:grid-cols-2">
+<div class="mt-[2em] grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 xl:grid-cols-2">
 <figure>
 <figcaption class="mb-[.6em] flex flex-wrap gap-x-[1.5ch] text-fg"><b>One way</b><span class="text-mute">Gbit/s received, out</span><span class="text-hint">Higher is better</span></figcaption>
 <div class="lines" role="img" aria-label="Gbit/s received one way by stream count. At the limit RANet3 holds 8.77 to 8.80, and the others stay at 7.08 or below.">
@@ -61,7 +119,7 @@ layout: bare
 </figure>
 </div>
 <p class="note">Every dataplane's flow arrives on 1 NIC receive queue. At 1 stream one way, kernel IPsec's receiving host stays at 1.2 busy cores with that queue's softirq at 1.0, where the others spread the work over 3.6 to 4.6.</p>
-<h2 id="packet-rate" class="mt-[3em] text-[1.5em] font-bold text-fg">Packet rate</h2>
+<h2 id="packet-rate" class="mt-[3em] text-[1.5em] text-fg">Packet rate</h2>
 <p class="mt-[.6em] text-fg2">These tests send UDP with GSO off, at a rate above what any dataplane carries. At 64 bytes one way RANet3 receives 0.32 Mpps, behind NetBird kernel at 0.39 and kernel WireGuard at 0.53, and level with kernel IPsec at 0.31. With traffic both ways it carries the most at both sizes, 0.62 and 0.52 Mpps, against 0.45 and 0.40 for kernel WireGuard, which leads one way.</p>
 <figure class="mt-[2em]">
 <figcaption class="mb-[.6em] flex flex-wrap gap-x-[1.5ch] text-fg"><b>64 byte packets</b><span class="text-mute">Mpps received, one way / both ways</span><span class="text-hint">Higher is better</span></figcaption>
@@ -91,7 +149,7 @@ layout: bare
 </div>
 </figure>
 <p class="note">Sizes are of the inner packet, IPv6 and UDP headers included. Busy cores under this load do not measure the cost of a packet, because iperf3 asks for 10 Gbit/s each way and manages a different rate through each dataplane.</p>
-<h2 id="latency" class="mt-[3em] text-[1.5em] font-bold text-fg">Latency</h2>
+<h2 id="latency" class="mt-[3em] text-[1.5em] text-fg">Latency</h2>
 <p class="mt-[.6em] text-fg2">Under saturation RANet3's RTT p99 is <span class="whitespace-nowrap">0.3-0.9x</span> the userspace WireGuard dataplanes' and <span class="whitespace-nowrap">1.5-7.8x</span> the kernel dataplanes'. At 3 Gbit/s offered it falls to <span class="whitespace-nowrap">0.81-1.58</span> ms, <span class="whitespace-nowrap">0.5-1.9x</span> the kernel dataplanes'. With 100 kbit/s of UDP RANet3 is the highest of the 7 at 1.04 ms, against <span class="whitespace-nowrap">0.92-0.99</span> for the WireGuard dataplanes and 0.38 for kernel IPsec.</p>
 <figure class="mt-[2em]">
 <figcaption class="mb-[.6em] flex flex-wrap gap-x-[1.5ch] text-fg"><b>1 stream</b><span class="text-mute">RTT p99, ms, one way out</span><span class="text-hint">Lower is better</span></figcaption>
@@ -122,7 +180,7 @@ layout: bare
 </figure>
 <p class="note">At 1 stream every dataplane except kernel IPsec has a lower p99 at 3 Gbit/s than at 100 kbit/s.</p>
 <p class="callout text-[.9em]">These figures count the replies that came back. At 8 streams the kernel dataplanes lost <span class="whitespace-nowrap">0.66-1.90%</span> of their pings under saturation and <span class="whitespace-nowrap">0.87-1.76%</span> at 3 Gbit/s, against at most 0.21% and 0.00% for RANet3. Where the loss passes 1%, a p99 over every ping sent would be a lost ping, which makes the kernel figures here a lower bound.</p>
-<h2 id="cpu-cost" class="mt-[3em] text-[1.5em] font-bold text-fg">CPU cost</h2>
+<h2 id="cpu-cost" class="mt-[3em] text-[1.5em] text-fg">CPU cost</h2>
 <p class="mt-[.6em] text-fg2">CPU cost is measured at 3 Gbit/s offered, where RANet3 uses <span class="whitespace-nowrap">0.96-1.23</span> busy cores per Gbit/s over both hosts. That is <span class="whitespace-nowrap">0.86-1.02x</span> the userspace WireGuard dataplanes and <span class="whitespace-nowrap">0.61-0.72x</span> NetBird kernel and kernel WireGuard. Kernel IPsec costs the least, at <span class="whitespace-nowrap">0.52-0.82.</span></p>
 <figure class="mt-[2em]">
 <figcaption class="mb-[.6em] flex flex-wrap gap-x-[1.5ch] text-fg"><b>CPU cost at 3 Gbit/s offered</b><span class="text-mute">Busy cores per Gbit/s, both hosts</span><span class="text-hint">Lower is better</span></figcaption>
@@ -139,7 +197,7 @@ layout: bare
 </div>
 </figure>
 <p class="note">In the both ways tests kernel IPsec carried 4.72 and 4.14 of the 6 Gbit/s offered, and NetBird kernel 5.96 at 8 streams.</p>
-<h2 id="memory" class="mt-[3em] text-[1.5em] font-bold text-fg">Memory</h2>
+<h2 id="memory" class="mt-[3em] text-[1.5em] text-fg">Memory</h2>
 <p class="mt-[.6em] text-fg2">The <code>ranet3</code> process peaks at <span class="whitespace-nowrap">155-180</span> MiB at 8 streams saturated. Under the same load wireguard-go peaks at <span class="whitespace-nowrap">94-959</span> MiB, Tailscale at <span class="whitespace-nowrap">57-91</span> and NetBird userspace at <span class="whitespace-nowrap">166-825</span>, depending on the direction and the host.</p>
 <figure class="mt-[2em]">
 <figcaption class="mb-[.6em] flex flex-wrap gap-x-[1.5ch] text-fg"><b>Peak memory at 8 streams saturated</b><span class="text-mute">RSS of each process, MiB</span><span class="text-hint">Lower is better</span></figcaption>
@@ -155,20 +213,20 @@ layout: bare
 </div>
 </figure>
 <p class="note">The figure for NetBird kernel is its control process alone. RSS leaves out the kernel's own buffers, and kernel WireGuard and kernel IPsec have no process to measure.</p>
-<h2 id="all-figures" class="mt-[3em] text-[1.5em] font-bold text-fg">All figures</h2>
+<h2 id="all-figures" class="mt-[3em] text-[1.5em] text-fg">All figures</h2>
 <p class="note">The range under a figure spans its lowest and highest run. Each bar is the value over its row's largest.</p>
 <div class="mt-[1em] border-t border-line">
 <details class="fold">
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>Throughput, saturated<small>Gbit/s received at 1 and 8 streams</small></span></summary>
 <div class="sm:pl-1">
 <div class="overflow-x-auto" tabindex="0">
-<table class="data-table data-table-wide max-sm:whitespace-normal [&_:is(td,th)]:px-[.6ch] [&_tbody_th]:pl-0">
+<table data-unit="Gbit/s" data-stat="Median" class="data-table data-table-wide max-sm:whitespace-normal">
 <thead>
 <tr>
 <td></td>
-<th scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
-<th scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
-<th scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
+<th abbr="RANet3" scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
+<th abbr="wireguard-go" scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
+<th abbr="Tailscale" scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-3)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-4)"></i>kernel</small></th>
 <th scope="col"><span class="whitespace-nowrap">WireGuard</span><small><i class="swatch" style="--c:var(--mark-5)"></i>kernel</small></th>
@@ -190,7 +248,7 @@ layout: bare
 </tr>
 </tbody>
 <tbody>
-<tr>
+<tr data-series="tcp" data-max="10">
 <th scope="row">8 streams<small class="block">out</small></th>
 <td class="bg-tint td-best">8.78<small class="block font-normal whitespace-nowrap">8.78-8.80</small><span class="meter" style="--w:100%;--fill:var(--mark)"></span></td><td>6.68<small class="block font-normal whitespace-nowrap">6.39-6.93</small><span class="meter" style="--w:76%;--fill:var(--mark-1)"></span></td><td>6.45<small class="block font-normal whitespace-nowrap">6.39-6.47</small><span class="meter" style="--w:73.4%;--fill:var(--mark-2)"></span></td><td>6.47<small class="block font-normal whitespace-nowrap">6.32-6.73</small><span class="meter" style="--w:73.7%;--fill:var(--mark-3)"></span></td><td>4.00<small class="block font-normal whitespace-nowrap">3.44-4.08</small><span class="meter" style="--w:45.5%;--fill:var(--mark-4)"></span></td><td>5.26<small class="block font-normal whitespace-nowrap">4.38-5.38</small><span class="meter" style="--w:59.9%;--fill:var(--mark-5)"></span></td><td>4.03<small class="block font-normal whitespace-nowrap">4.02-4.04</small><span class="meter" style="--w:45.9%;--fill:var(--mark-6)"></span></td>
 </tr>
@@ -274,13 +332,13 @@ layout: bare
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>Packet rate<small>Mpps received, 8 streams, GSO off</small></span></summary>
 <div class="sm:pl-1">
 <div class="overflow-x-auto" tabindex="0">
-<table class="data-table data-table-wide max-sm:whitespace-normal [&_:is(td,th)]:px-[.6ch] [&_tbody_th]:pl-0">
+<table data-unit="Mpps" data-stat="Median" class="data-table data-table-wide max-sm:whitespace-normal">
 <thead>
 <tr>
 <td></td>
-<th scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
-<th scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
-<th scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
+<th abbr="RANet3" scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
+<th abbr="wireguard-go" scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
+<th abbr="Tailscale" scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-3)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-4)"></i>kernel</small></th>
 <th scope="col"><span class="whitespace-nowrap">WireGuard</span><small><i class="swatch" style="--c:var(--mark-5)"></i>kernel</small></th>
@@ -288,7 +346,7 @@ layout: bare
 </tr>
 </thead>
 <tbody>
-<tr>
+<tr data-series="udp" data-max="0.6">
 <th scope="row">64<small class="block">bytes, out</small></th>
 <td class="bg-tint">0.320<small class="block font-normal whitespace-nowrap">0.307-0.327</small><span class="meter" style="--w:60.8%;--fill:var(--mark)"></span></td><td>0.177<small class="block font-normal whitespace-nowrap">0.176-0.178</small><span class="meter" style="--w:33.7%;--fill:var(--mark-1)"></span></td><td>0.140<small class="block font-normal whitespace-nowrap">0.137-0.150</small><span class="meter" style="--w:26.7%;--fill:var(--mark-2)"></span></td><td>0.174<small class="block font-normal whitespace-nowrap">0.171-0.177</small><span class="meter" style="--w:33.1%;--fill:var(--mark-3)"></span></td><td>0.390<small class="block font-normal whitespace-nowrap">0.269-0.395</small><span class="meter" style="--w:74.1%;--fill:var(--mark-4)"></span></td><td class="td-best">0.526<small class="block font-normal whitespace-nowrap">0.375-0.540</small><span class="meter" style="--w:100%;--fill:var(--mark-5)"></span></td><td>0.308<small class="block font-normal whitespace-nowrap">0.299-0.312</small><span class="meter" style="--w:58.5%;--fill:var(--mark-6)"></span></td>
 </tr>
@@ -368,13 +426,13 @@ layout: bare
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>Latency under saturation<small>RTT p99 in ms, with the lowest and highest run's own p99 under it</small></span></summary>
 <div class="sm:pl-1">
 <div class="overflow-x-auto" tabindex="0">
-<table class="data-table data-table-wide max-sm:whitespace-normal [&_:is(td,th)]:px-[.6ch] [&_tbody_th]:pl-0">
+<table data-unit="ms" data-stat="Pooled p99" class="data-table data-table-wide max-sm:whitespace-normal">
 <thead>
 <tr>
 <td></td>
-<th scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
-<th scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
-<th scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
+<th abbr="RANet3" scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
+<th abbr="wireguard-go" scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
+<th abbr="Tailscale" scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-3)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-4)"></i>kernel</small></th>
 <th scope="col"><span class="whitespace-nowrap">WireGuard</span><small><i class="swatch" style="--c:var(--mark-5)"></i>kernel</small></th>
@@ -382,7 +440,7 @@ layout: bare
 </tr>
 </thead>
 <tbody>
-<tr>
+<tr data-series="rtt" data-max="6">
 <th scope="row">1 stream<small class="block">out</small></th>
 <td class="bg-tint">3.58<small class="block font-normal whitespace-nowrap">2.74-4.12</small><span class="meter" style="--w:65.7%;--fill:var(--mark)"></span></td><td>5.45<small class="block font-normal whitespace-nowrap">3.61-6.13</small><span class="meter" style="--w:100%;--fill:var(--mark-1)"></span></td><td>5.29<small class="block font-normal whitespace-nowrap">4.52-5.72</small><span class="meter" style="--w:97.1%;--fill:var(--mark-2)"></span></td><td>5.26<small class="block font-normal whitespace-nowrap">3.12-6.38</small><span class="meter" style="--w:96.5%;--fill:var(--mark-3)"></span></td><td>1.26<small class="block font-normal whitespace-nowrap">1.07-1.34</small><span class="meter" style="--w:23.1%;--fill:var(--mark-4)"></span></td><td>1.15<small class="block font-normal whitespace-nowrap">1.07-1.40</small><span class="meter" style="--w:21.1%;--fill:var(--mark-5)"></span></td><td class="td-best">0.77<small class="block font-normal whitespace-nowrap">0.71-0.95</small><span class="meter" style="--w:14.1%;--fill:var(--mark-6)"></span></td>
 </tr>
@@ -546,13 +604,13 @@ layout: bare
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>CPU cost<small>Busy cores per Gbit/s at 3 Gbit/s offered, both hosts</small></span></summary>
 <div class="sm:pl-1">
 <div class="overflow-x-auto" tabindex="0">
-<table class="data-table data-table-wide max-sm:whitespace-normal [&_:is(td,th)]:px-[.6ch] [&_tbody_th]:pl-0">
+<table data-unit="cores/Gbit/s" data-stat="Median" class="data-table data-table-wide max-sm:whitespace-normal">
 <thead>
 <tr>
 <td></td>
-<th scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
-<th scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
-<th scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
+<th abbr="RANet3" scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
+<th abbr="wireguard-go" scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
+<th abbr="Tailscale" scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-3)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-4)"></i>kernel</small></th>
 <th scope="col"><span class="whitespace-nowrap">WireGuard</span><small><i class="swatch" style="--c:var(--mark-5)"></i>kernel</small></th>
@@ -574,7 +632,7 @@ layout: bare
 </tr>
 </tbody>
 <tbody>
-<tr>
+<tr data-series="cpu" data-max="2">
 <th scope="row">8 streams<small class="block">out</small></th>
 <td class="bg-tint">1.194<small class="block font-normal whitespace-nowrap">1.164-1.212</small><span class="meter" style="--w:64.3%;--fill:var(--mark)"></span></td><td>1.361<small class="block font-normal whitespace-nowrap">1.348-1.378</small><span class="meter" style="--w:73.3%;--fill:var(--mark-1)"></span></td><td>1.239<small class="block font-normal whitespace-nowrap">1.220-1.250</small><span class="meter" style="--w:66.8%;--fill:var(--mark-2)"></span></td><td>1.383<small class="block font-normal whitespace-nowrap">1.359-1.406</small><span class="meter" style="--w:74.5%;--fill:var(--mark-3)"></span></td><td>1.856<small class="block font-normal whitespace-nowrap">1.824-1.915</small><span class="meter" style="--w:100%;--fill:var(--mark-4)"></span></td><td>1.726<small class="block font-normal whitespace-nowrap">1.696-1.846</small><span class="meter" style="--w:93%;--fill:var(--mark-5)"></span></td><td class="td-best">0.817<small class="block font-normal whitespace-nowrap">0.809-0.825</small><span class="meter" style="--w:44%;--fill:var(--mark-6)"></span></td>
 </tr>
@@ -595,19 +653,19 @@ layout: bare
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>Memory<small>Peak RSS of each process in MiB, at 8 streams saturated</small></span></summary>
 <div class="sm:pl-1">
 <div class="overflow-x-auto" tabindex="0">
-<table class="data-table data-table-wide max-sm:whitespace-normal [&_:is(td,th)]:px-[.6ch] [&_tbody_th]:pl-0">
+<table data-unit="MiB" data-stat="Median" class="data-table data-table-wide max-sm:whitespace-normal">
 <thead>
 <tr>
 <td></td>
-<th scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
-<th scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
-<th scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
+<th abbr="RANet3" scope="col" class="bg-acc font-bold text-bg">RANet3<small class="text-bg">user</small></th>
+<th abbr="wireguard-go" scope="col"><span class="whitespace-nowrap">wireguard-go</span><small><i class="swatch" style="--c:var(--mark-1)"></i>user</small></th>
+<th abbr="Tailscale" scope="col"><span class="whitespace-nowrap">Tailscale</span><small><i class="swatch" style="--c:var(--mark-2)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-3)"></i>user</small></th>
 <th scope="col"><span class="whitespace-nowrap">NetBird</span><small><i class="swatch" style="--c:var(--mark-4)"></i>kernel</small></th>
 </tr>
 </thead>
 <tbody>
-<tr><th scope="row">Sender, out</th><td>168<small class="block">162-172</small></td><td>94<small class="block">68-162</small></td><td>57<small class="block">55-59</small></td><td>166<small class="block">112-237</small></td><td>60<small class="block">59-61</small></td></tr>
+<tr data-series="rss" data-max="200"><th scope="row">Sender, out</th><td>168<small class="block">162-172</small></td><td>94<small class="block">68-162</small></td><td>57<small class="block">55-59</small></td><td>166<small class="block">112-237</small></td><td>60<small class="block">59-61</small></td></tr>
 <tr><th scope="row">Receiver, out</th><td>155<small class="block">154-156</small></td><td>777<small class="block">607-1350</small></td><td>77<small class="block">71-84</small></td><td>673<small class="block">602-772</small></td><td>60<small class="block">59-60</small></td></tr>
 </tbody>
 <tbody>
@@ -821,7 +879,7 @@ layout: bare
 </section>
 
 <section class="section">
-<h2 id="setup" class="text-[1.5em] font-bold text-fg">Setup</h2>
+<h2 id="setup" class="text-[1.5em] text-fg">Setup</h2>
 <h3 class="subhead mt-[1em]">Dataplanes</h3>
 <div class="overflow-x-auto mt-[.8em]" tabindex="0">
 <table class="data-table data-table-left max-sm:whitespace-normal">
