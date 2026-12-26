@@ -4,7 +4,7 @@
 title: "Benchmark"
 description: "How RANet3 compares with wireguard-go, Tailscale, NetBird userspace, NetBird kernel, kernel WireGuard and kernel IPsec on 2 hosts connected with 10 GbE."
 created: 2026-10-21
-updated: 2026-12-26
+updated: 2026-12-27
 vetted: 2026-12-26
 layout: bare
 ---
@@ -18,7 +18,7 @@ layout: bare
 <figure>
 <figcaption>
 <h2>TCP throughput</h2><span class="unit">Gbit/s</span>
-<p>TCP, 8 streams, one way</p>
+<p>TCP, 8 streams, one way out</p>
 <span><span class="sm:hidden">Median / </span>Higher is better</span>
 </figcaption>
 <ui-chart-tcp></ui-chart-tcp>
@@ -32,13 +32,13 @@ layout: bare
 <span><span class="sm:hidden">Median / </span>Higher is better</span>
 </figcaption>
 <ui-chart-udp></ui-chart-udp>
-<p>64-byte inner IPv6/UDP packets, one way.</p>
+<p>64-byte inner IPv6/UDP packets, one way out.</p>
 </figure>
 <label class="choice"><input type="radio" name="measure" value="rtt"><span class="max-sm:hidden">Latency</span><span class="sm:hidden">RTT p99</span></label>
 <figure>
 <figcaption>
 <h2>RTT p99</h2><span class="unit">ms</span>
-<p>TCP, 1 saturated stream, one way</p>
+<p>TCP, 1 saturated stream, one way out</p>
 <span><span class="sm:hidden">Pooled p99 / </span>Lower is better</span>
 </figcaption>
 <ui-chart-rtt></ui-chart-rtt>
@@ -52,17 +52,17 @@ layout: bare
 <span><span class="sm:hidden">Median / </span>Lower is better</span>
 </figcaption>
 <ui-chart-cpu></ui-chart-cpu>
-<p>Busy cores across both hosts per Gbit/s received, one way.</p>
+<p>Busy cores across both hosts per Gbit/s received, one way out.</p>
 </figure>
 <label class="choice"><input type="radio" name="measure" value="rss"><span class="max-sm:hidden">Memory</span><span class="sm:hidden">RSS</span></label>
 <figure>
 <figcaption>
 <h2>Peak RSS</h2><span class="unit">MiB</span>
-<p>Peak sender RSS, 8 saturated TCP streams</p>
+<p>Peak sender RSS, 8 saturated TCP streams, one way out</p>
 <span><span class="sm:hidden">Median / </span>Lower is better</span>
 </figcaption>
 <ui-chart-rss></ui-chart-rss>
-<p>Process RSS excludes kernel memory.</p>
+<p>On the receiver, in the other direction and both ways, wireguard-go and NetBird userspace peak above RANet3, as the Memory table under <a href="#all-figures" class="link">All figures</a> shows. Process RSS excludes kernel memory. The figure for NetBird kernel is its control process alone, and kernel WireGuard and kernel IPsec have no process to measure.</p>
 </figure>
 </fieldset>
 <nav aria-label="Benchmark details"><a class="arrow down" href="#all-figures">All figures</a><a class="arrow down" href="#setup">Test setup</a></nav>
@@ -214,7 +214,7 @@ layout: bare
 </figure>
 <p class="note">The figure for NetBird kernel is its control process alone. RSS leaves out the kernel's own buffers, and kernel WireGuard and kernel IPsec have no process to measure.</p>
 <h2 id="all-figures" class="mt-[3em] text-[1.5em] text-fg">All figures</h2>
-<p class="note">The range under a figure spans its lowest and highest run. Each bar is the value over its row's largest.</p>
+<p class="note">The range under a figure spans its lowest and highest run. Each bar in these tables is the value over its row's largest. The bars of each chart at the top share a linear scale that starts at 0.</p>
 <div class="mt-[1em] border-t border-line">
 <details class="fold">
 <summary class="row grid-cols-[minmax(0,1fr)_auto]"><span>Throughput, saturated<small>Gbit/s received at 1 and 8 streams</small></span></summary>
