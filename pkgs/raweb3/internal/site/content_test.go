@@ -241,6 +241,17 @@ func TestLoadPagesRefusesBrokenSources(t *testing.T) {
 			map[string]string{"index.md": landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n```html\n" + results + "\n```\n"},
 			"<ui-chart-delay></ui-chart-delay> names no component",
 		},
+		"chart with data only on another page": {
+			map[string]string{
+				"index.md": landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n" + results,
+				"other.md": landing + "<div><ui-chart-delay></ui-chart-delay></div>\n",
+			},
+			"other.md: <ui-chart-delay></ui-chart-delay> names no component",
+		},
+		"chart value past the end of its scale": {
+			map[string]string{"index.md": landing + "<div><ui-chart-delay></ui-chart-delay></div>\n\n" + strings.Replace(results, "2.50", "6", 1)},
+			`index.md: series "delay" has value "6" outside 0 to 5`,
+		},
 		"component element with content": {
 			map[string]string{"index.md": landing + "<ui-mark>x</ui-mark>\n"},
 			"a component takes none",
@@ -478,6 +489,41 @@ func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
 	}
 }
 
+func TestBuildPublishesStaticAssetsByteForByte(t *testing.T) {
+	const svg, script = "<svg  viewBox=\"0 0 1 1\" >\n</svg>\n", "const  a  =  1 ;\n"
+	files := map[string]string{
+		"site.yaml":             buildConfig,
+		"pages/index.md":        landing,
+		"pages/docs/index.md":   front,
+		"pages/assets/page.svg": svg,
+		"static/docs.js":        script,
+		"static/favicon.svg":    svg,
+		"static/assets/a.svg":   svg,
+		"static/assets/a.js":    script,
+	}
+	tool, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "published")
+	if err := Build(context.Background(), writePages(t, files), out, Tools{Tailwind: tool, Resvg: tool, Font: "test-font"}); err != nil {
+		t.Fatal(err)
+	}
+	for src, body := range files {
+		dir, served, _ := strings.Cut(src, "/")
+		if ext := filepath.Ext(served); ext != ".svg" && ext != ".js" {
+			continue
+		}
+		got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(served)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if asset := dir == staticDir && strings.HasPrefix(served, "assets/"); (string(got) == body) != asset {
+			t.Errorf("%s published as %q, kept as written: %t, want %t", src, got, string(got) == body, asset)
+		}
+	}
+}
+
 func TestRenderRefusesAlternateHTMLLinkAttributes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -544,9 +590,13 @@ func TestSeriesNamesAreLocalToEachPage(t *testing.T) {
 		t.Error("other page lacks its own measurement")
 	}
 	chart, _, _ := strings.Cut(string(out["index.html"]), "</table>")
-	for _, want := range []string{"Pooled p99", "ms", "One", "Two kernel", "2.50", "2-3", "50%", "80%"} {
+	for _, want := range []string{
+		`<th scope="col" aria-label="Pooled p99 (ms)">Pooled p99</th>`,
+		`<tr><th scope="row">One</th><td aria-hidden="true"><div><span style="width:50%;"></span></div></td><td>2.50</td><td>2-3</td></tr>`,
+		`<tr><th scope="row">Two kernel</th><td aria-hidden="true"><div><span style="width:80%;"></span></div></td><td>4</td><td>3-5</td></tr>`,
+	} {
 		if !strings.Contains(chart, want) {
-			t.Errorf("chart lacks %q", want)
+			t.Errorf("chart lacks %s:\n%s", want, chart)
 		}
 	}
 }

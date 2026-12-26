@@ -66,7 +66,7 @@ func addSeries(components map[string]templ.Component, body []byte) error {
 				if err != nil || !(n >= 0 && n <= row.Max && row.Max > 0 && !math.IsInf(row.Max, 1)) {
 					return fmt.Errorf("series %q has value %q outside 0 to %g", row.Name, value, row.Max)
 				}
-				if cell.Range == "" {
+				if strings.TrimSpace(cell.Range) == "" {
 					return fmt.Errorf("series %q has no range for %s", row.Name, name)
 				}
 				bars[i] = ui.Bar{Name: name, Value: value, Range: cell.Range, Width: fmt.Sprintf("%.4g%%", n/row.Max*100)}
