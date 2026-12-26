@@ -2150,6 +2150,8 @@ gives the order for the mirror, its rules and its own lookups.
 - A periodic pass runs every `cap.table.reconcile` (30 seconds by default) and
   corrects drift.
 - A failed pass is retried after 1 second, doubling up to the periodic interval.
+- On macOS each try of a reload that
+  [waits for the kill switch](#the-kill-switch-on-macos) starts a pass.
 - While the last pass wanted a route that
   [counts as a default](#routes-that-count-as-a-default), a pass runs one
   `cap.table.grace` after the most recent pass that found a session live, so
@@ -3055,15 +3057,17 @@ The switch's lifetime:
   once each key holds a reject or a route of the mesh's, read back from a dump,
   so another program's route or a loopback route of another shape at a key holds
   it back. Until then the table in force stays, and the reload is tried again on
-  the retry's backoff. Every pass that asks for it, the reconciler's first among
-  them, which the start waits up to 10 s for before it dials a session, writes a
-  reject at each key no route holds ahead of its route writes and keeps any
-  route of the mesh's over a key that holds neither a reject nor a route of the
-  mesh's. It puts a route of the mesh's at a key in as its halves, and deletes
-  that route and writes the reject there once each half is in. Every pass that
-  no longer asks for it deletes it before the routes. A route of the mesh's
-  never meets a reject at its key. A pass that finds the rejects an earlier
-  instance left takes them over with no warning.
+  a backoff of its own, from 1 second doubling up to `cap.table.reconcile`,
+  which no pass moves and a reload that changes the table again starts over.
+  Every pass that asks for it, the reconciler's first among them, which the
+  start waits up to 10 s for before it dials a session, writes a reject at each
+  key no route holds ahead of its route writes and keeps any route of the mesh's
+  over a key that holds neither a reject nor a route of the mesh's. It puts a
+  route of the mesh's at a key in as its halves, and deletes that route and
+  writes the reject there once each half is in. Every pass that no longer asks
+  for it deletes it before the routes. A route of the mesh's never meets a
+  reject at its key. A pass that finds the rejects an earlier instance left
+  takes them over with no warning.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` delete the rejects, and every stop deletes
   the holds. Where

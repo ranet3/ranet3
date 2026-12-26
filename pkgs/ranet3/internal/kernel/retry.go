@@ -5,8 +5,9 @@ package kernel
 
 import "time"
 
-// RetryTimer is a run loop's retry of a failed pass, on a backoff doubling
-// from minRetryInterval up to the sweep, armed only while the backoff is set
+// RetryTimer is a run loop's retry of a failed pass or of a table that waits
+// for its kill switch, on a backoff doubling from minRetryInterval up to the
+// sweep, armed only while the backoff is set
 type RetryTimer struct {
 	*time.Timer
 	backoff time.Duration

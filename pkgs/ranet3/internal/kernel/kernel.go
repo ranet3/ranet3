@@ -1749,6 +1749,19 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	grace := time.NewTimer(r.table.Reconcile.Duration())
 	grace.Stop()
 	defer grace.Stop()
+	// a pass of the table in force never puts off the next try of a change that waits for its kill switch
+	waiting := NewRetryTimer()
+	defer waiting.Stop()
+	adopt := func() {
+		if r.adopt() {
+			ticker.Reset(r.table.Reconcile.Duration())
+		}
+		if r.unstood != nil {
+			waiting.Failed(r.table.Reconcile.Duration())
+		} else {
+			waiting.Passed()
+		}
+	}
 
 	// The space this reconciler owns comes from the platform: darwin has one
 	// FIB and no rt_proto, so naming a table and a protocol there prints two
@@ -1802,12 +1815,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				firstErr = err
 				slog.Warn("kernel reconcile failed, retrying", "err", err, "retry_in", retry.Failed(r.table.Reconcile.Duration()))
 			} else {
-				// Success on the current table does not settle a pending switch.
-				if r.unstood != nil {
-					retry.Failed(r.table.Reconcile.Duration())
-				} else {
-					retry.Passed()
-				}
+				retry.Passed()
 				if r.stopped {
 					r.stopped = false
 					slog.Info("kernel reconciler started again", "where", r.Where())
@@ -1881,9 +1889,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			r.trigger = "sweep"
 		case <-retry.C:
 			r.trigger = "retry"
-			if r.unstood != nil && r.adopt() {
-				ticker.Reset(r.table.Reconcile.Duration())
-			}
+		case <-waiting.C:
+			r.trigger = "retry"
+			adopt()
 		case <-grace.C:
 			r.trigger = "grace"
 		case replied = <-r.wake:
@@ -1901,9 +1909,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		case <-r.reload:
 			r.trigger = "reload"
-			if r.adopt() {
-				ticker.Reset(r.table.Reconcile.Duration())
-			}
+			// a newer table that has to wait too starts the backoff over
+			waiting.Passed()
+			adopt()
 		case <-r.network:
 			r.trigger = "network"
 		case <-underlay:

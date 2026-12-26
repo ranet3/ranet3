@@ -86,6 +86,11 @@ border readback failure, see
 | `cap.exit.fallback`, `cap.exit.inbound`, `cap.exit.lan`        | applied                                  | The reconciler's next pass writes or deletes [the kill switch's](routing.md#the-kill-switch-on-linux) rules and chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos), or on Linux rewrites the switch's sets, in one pass. A reload to `"uplink"` or without `cap.exit` withdraws the switch. A new order or spelling of `inbound` that lists the same ports, or a new order of `lan`, is no change. Refused on macOS for `inbound`. On Linux a reload that begins to ask for the switch is refused where [this daemon cannot manage it](routing.md#the-kill-switchs-owner-on-linux). |
 | `cap.exit.via`, written, changed or removed                    | applied                                  | The dataplane swaps its steering table. It sets the tun's MTU only if the [calculated MTU](#capsegment-and-linkmtu) changes. The next running pass with the new table installs or withdraws [mode 3's](routing.md#mode-3-on-linux) steered defaults and, with `fallback` unwritten, the kill switch. Nothing restarts. On Linux a reload that begins to ask for the switch is refused where [this daemon cannot manage it](routing.md#the-kill-switchs-owner-on-linux).                                                                                                                                 |
 
+On macOS a reload that asks for the kill switch where the table in force does
+not [can wait for it](routing.md#the-kill-switch-on-macos). Until then the
+reconciler keeps the table it has, and what the rows above leave to its next
+pass waits as well.
+
 See [sourced routing](routing.md#sourced-routing-on-linux) for initial admission
 and removal of `cap.table.sourced`. When both old and new keys exist, a
 different normalized sourced ID refuses the reload with

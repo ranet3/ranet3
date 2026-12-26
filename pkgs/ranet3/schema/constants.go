@@ -27,11 +27,11 @@ const (
 // MinPassInterval is the least interval cap.egress sweep and cap.table
 // reconcile take. Each paces a pass that reads the host's tables again at
 // every turn, changed or not, so the floor bounds how often a quiet host's
-// tables are read. Each also caps the backoff on which
-// internal/kernel's RetryTimer retries a failed pass of the kernel exit or the
-// reconciler, and one under the timer's first delay holds every retry at the
-// period. The refusal names the value, so a unit written wrong, "30ns" for
-// "30s", shows at load.
+// tables are read. Each also caps the backoff on which internal/kernel's
+// RetryTimer retries a failed pass of the kernel exit or the reconciler, or a
+// table that waits for its kill switch, and one under the timer's first delay
+// holds every retry at the period. The refusal names the value, so a unit
+// written wrong, "30ns" for "30s", shows at load.
 const MinPassInterval = time.Second
 
 // UnderlayMark is SO_MARK, on linux and wherever the process may set it, on

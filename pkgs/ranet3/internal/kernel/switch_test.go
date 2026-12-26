@@ -14,10 +14,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+)
+
+const (
+	// otherRouteStands is how long another program's route holds a key against
+	// a reload, past the attempt at which the backoff reaches the sweep
+	otherRouteStands = 5 * time.Minute
+	// passTakes sets a timer that a pass arms for one sweep behind the tick of
+	// the next, as on a host. In no time the two tie and either one goes first.
+	passTakes = time.Millisecond
 )
 
 // rejectingKernel is the covering fake with darwin's switch and overlay holds:
@@ -875,6 +886,116 @@ func TestSwitchReloadWaitsWhileAnotherRouteHoldsAKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The loop takes a reload into fallback = "none" within two sweeps of the
+// moment another program's route leaves a key, however long that route stood
+// and however often a pass of the table in force succeeded meanwhile
+func TestSwitchReloadIsTakenHoweverLongAnotherRouteHeldAKey(t *testing.T) {
+	for name, learned := range map[string]bool{"without a default": false, "with a learned default": true} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			reconciler, table, k := rejectingHarness(t, nil, coverAddresses...)
+			reconciler.now = time.Now
+			reconciler.rt.Sessions = func() int {
+				time.Sleep(passTakes)
+				return 1
+			}
+			if learned {
+				table.Set(netip.Prefix{}, prefix("0.0.0.0/0"), nil)
+			}
+			said := logged(t)
+			tries := func() int { return strings.Count(said.String(), "kernel keeps the cap.table in force") }
+			// one at once, 5 on a backoff still under the sweep and one a sweep behind them
+			most := 6 + int(otherRouteStands/reconciler.Table().Reconcile.Duration())
+			key := openKey(t)
+			k.others[key] = key.String() + " on utun5"
+			runThroughFirstPass(t, reconciler)
+			if err := reconciler.setTable(reconciler.Table().WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(otherRouteStands)
+			synctest.Wait()
+			if n := tries(); strictInForce(reconciler)() || n == 0 || n > most {
+				t.Fatalf("after %d tries in %s with %s held by another route the table in force asks for the switch %v, want 1 to %d tries and mode off", n, otherRouteStands, key, strictInForce(reconciler)(), most)
+			}
+			k.smu.Lock()
+			delete(k.others, key)
+			k.smu.Unlock()
+			time.Sleep(2 * reconciler.Table().Reconcile.Duration())
+			synctest.Wait()
+			if held, _ := k.held(); !strictInForce(reconciler)() || !slices.Equal(held, rejectKeys) {
+				t.Errorf("two sweeps after another route left %s, and %d refused tries in all, the table in force asks for the switch %v with rejects at %v, want it asked for and one at each key", key, tries(), strictInForce(reconciler)(), held)
+			}
+		}))
+	}
+}
+
+// A newer reload replaces the one that waits for its kill switch, so the loop
+// takes the newer one at once and never tries the older one again
+func TestSwitchReloadThatWaitsGivesWayToANewerOne(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		reconciler, _, k := rejectingHarness(t, nil, coverAddresses...)
+		key := openKey(t)
+		k.others[key] = key.String() + " on utun5"
+		runThroughFirstPass(t, reconciler)
+		reload := func(fallback Fallback) *ExitMode {
+			if err := reconciler.setTable(reconciler.Table().WithMode(&ExitMode{Fallback: fallback}), coverOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			return reconciler.Table().Mode()
+		}
+		if mode := reload(FallbackNone); mode != nil {
+			t.Fatalf("with %s held by another route the table in force reads mode %+v, want mode off", key, *mode)
+		}
+		if mode := reload(FallbackUplink); mode == nil || mode.Refuses() {
+			t.Fatalf("the newer reload left mode %+v in force, want the uplink's", mode)
+		}
+		k.smu.Lock()
+		delete(k.others, key)
+		k.smu.Unlock()
+		_, before := k.held()
+		time.Sleep(otherRouteStands)
+		synctest.Wait()
+		held, ops := k.held()
+		if strictInForce(reconciler)() || len(held) != 0 || slices.Contains(opsFrom(ops, len(before)), "stage") {
+			t.Errorf("behind the newer reload the table in force asks for the switch %v with rejects at %v after %v, want neither and no try of the older one", strictInForce(reconciler)(), held, opsFrom(ops, len(before)))
+		}
+	})(t)
+}
+
+// A newer reload into fallback = "none" that replaces one that waits, and is
+// refused too, is tried again after the first delay, not after the one the
+// older reload had reached
+func TestSwitchReloadThatReplacesAWaitingOneStartsTheBackoffOver(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		reconciler, _, k := rejectingHarness(t, nil, coverAddresses...)
+		key := openKey(t)
+		k.others[key] = key.String() + " on utun5"
+		runThroughFirstPass(t, reconciler)
+		reload := func() {
+			t.Helper()
+			if err := reconciler.setTable(reconciler.Table().WithMode(&ExitMode{Fallback: FallbackNone}), coverOverlay, nil); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			if strictInForce(reconciler)() {
+				t.Fatalf("a reload was taken while another route held the key %s", key)
+			}
+		}
+		reload()
+		// between the tries at 15 s and 31 s
+		time.Sleep(20 * time.Second)
+		reload()
+		k.smu.Lock()
+		delete(k.others, key)
+		k.smu.Unlock()
+		time.Sleep(minRetryInterval)
+		synctest.Wait()
+		if held, _ := k.held(); !strictInForce(reconciler)() || !slices.Equal(held, rejectKeys) {
+			t.Errorf("%s after the newer reload was refused the table in force asks for the switch %v with rejects at %v, want it asked for and one at each key", minRetryInterval, strictInForce(reconciler)(), held)
+		}
+	})(t)
 }
 
 // Where another program's route takes a key whose reject is gone, in a pass
