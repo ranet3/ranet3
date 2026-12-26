@@ -175,9 +175,14 @@
       display: none;
     }
   }
+  /* a box here reads as a border on phones, so the icon itself shows focus */
   .menu-button {
-    @apply grid size-11 place-items-center hover:text-acc;
+    @apply grid size-11 place-items-center hover:text-acc focus-visible:text-acc
+      focus-visible:outline-hidden;
     margin-right: -.625rem;
+    &:focus-visible svg {
+      stroke-width: 2.6;
+    }
   }
   .site-links {
     display: grid;
