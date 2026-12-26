@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-24
+updated: 2026-12-27
 order: 40
 ---
 
@@ -526,7 +526,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/org.nixos.ranet3.plist
 A reboot does it as well, since macOS clears `/var/run` as it starts and the
 daemon makes the directory afresh.
 
-The daemon keeps the flag `ranet3 down` writes and `babel.json` in
+The daemon keeps the flag `ranet3 down` writes, `trust.store` and `babel.json`,
+as [the state directory](#the-state-directory) describes each, in
 `/var/db/ranet3`, its default state directory on macOS, and makes the directory
 at mode 0700 the first time, which leaves the job no `--state-dir` to pass.
 
@@ -537,6 +538,12 @@ Where the copies match, the second step asks `launchctl print` for the job in
 the system domain. If the copies differ or either check fails, the step exits 0
 without asking for a reload. Otherwise it runs `ranet3 reload`, with the last
 `--control` that `extraArgs` gives.
+
+Where one activation changes the plist and has a secrets tool install a new
+trust document, the daemon starts before that install and can come up on the
+older document, or on the snapshot in its `trust.store`. Once such an activation
+has ended, run `ranet3 reload`, with the same `--control` where `extraArgs`
+gives one.
 
 The second step runs in `postActivation` past `mkAfter`, after a key or trust
 document that a secrets tool installs there at `mkAfter`. Where the running
