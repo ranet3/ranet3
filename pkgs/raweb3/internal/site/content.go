@@ -389,7 +389,6 @@ func (p *page) place(rendered string) (string, error) {
 		return rendered, nil
 	}
 	components := map[string]templ.Component{
-		"ascii-mark":  ui.ASCIIMark(),
 		"mark":        ui.Mark(60),
 		"srv6-route":  ui.Route("srv6", true),
 		"babel-route": ui.Route("babel", false),
