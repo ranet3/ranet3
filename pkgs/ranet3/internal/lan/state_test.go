@@ -4,10 +4,13 @@
 package lan
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"net/netip"
 	"testing"
 	"time"
+
+	"ranet3.com/pkgs/ranet3/identity"
 )
 
 func lanRandom() *rand.Rand { return rand.New(rand.NewPCG(123, 456)) }
@@ -97,6 +100,76 @@ func TestLateBurstKeepsItsGaps(t *testing.T) {
 	}
 	if gap := link.Next().Sub(at); gap < ordinaryMin || gap > ordinaryMax {
 		t.Fatalf("ordinary interval after the burst: %v", gap)
+	}
+}
+
+func TestNeighborsStayVisibleAllDay(t *testing.T) {
+	const seconds = int(24 * time.Hour / time.Second)
+	for _, n := range []int{2, 24} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			links := make([]Link, n)
+			ids := make([]identity.Identity, n)
+			sources := make([]netip.Addr, n)
+			random := lanRandom()
+			source := lanSource
+			for i := range links {
+				links[i].Start(lanNow, random)
+				ids[i] = identity.MustParse(fmt.Sprintf("%s%d", lanPeer, i))
+				sources[i] = source
+				source = source.Next()
+			}
+			learned := 0
+			now := lanNow
+			hear := func(to, from int, kind Kind) {
+				if _, ok := links[to].Peer(now, ids[from]); !ok {
+					learned++
+				}
+				links[to].Heard(now, ids[from], Message{Kind: kind, Source: sources[from], Port: 500}, random)
+			}
+			for range seconds {
+				now = now.Add(time.Second)
+				for i := range links {
+					if !links[i].Send(now, random) {
+						continue
+					}
+					for j := range links {
+						if i == j {
+							continue
+						}
+						hear(j, i, Query)
+						if !links[j].AnswerAllowed(now, sources[i]) {
+							t.Fatal("scheduled query went unanswered")
+						}
+						hear(i, j, Answer)
+					}
+				}
+			}
+			if want := n * (n - 1); learned != want {
+				t.Errorf("learned %d times in one day, want %d", learned, want)
+			}
+			for i := range links {
+				if got := len(links[i].Entries(now)); got != n-1 {
+					t.Errorf("link %d ended the day with %d neighbors, want %d", i, got, n-1)
+				}
+			}
+		})
+	}
+}
+
+func TestEntrySurvivesLostSparseExchange(t *testing.T) {
+	var link Link
+	link.Heard(lanNow, lanPeer, Message{Source: lanSource, Port: 500}, lanRandom())
+	next := lanNow.Add(2 * sparseMax)
+	link.Expire(next)
+	if _, ok := link.Peer(next, lanPeer); !ok || len(link.Entries(next)) != 1 {
+		t.Fatal("entry vanished before the second sparse exchange")
+	}
+	after := next.Add(time.Nanosecond)
+	if _, ok := link.Entries(after)[lanPeer]; ok {
+		t.Error("Entries still lists the peer after two maximum sparse intervals")
+	}
+	if _, ok := link.Peer(after, lanPeer); ok {
+		t.Error("Peer still returns the entry after two maximum sparse intervals")
 	}
 }
 

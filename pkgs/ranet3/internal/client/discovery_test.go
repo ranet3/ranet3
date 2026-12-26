@@ -24,6 +24,7 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
@@ -261,54 +262,52 @@ func TestDiscoveryAnswersExpiryAndTrustChange(t *testing.T) {
 	if len(destinations) != 1 {
 		t.Fatal("a refused datagram drew an answer")
 	}
-	if len(c.discovery.entries(discoveryPeer, discoveryNow.Add(lan.EntryLife+time.Nanosecond))) != 0 {
-		t.Fatal("debug entry outlived EntryLife")
-	}
-	d.advance(discoveryNow.Add(lan.EntryLife + time.Nanosecond))
+	expired := discoveryNow.Add(lan.EntryLife + time.Nanosecond)
+	d.advance(expired)
 	if len(discoveryEvents(c.events, "discovery.expired")) != 1 {
 		t.Fatal("silence did not expire an entry")
 	}
-	query2, _ := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow.Add(92*time.Second))
-	d.arrived(discoveryNow.Add(92*time.Second), cm, discoveryRemote, 17000, query2[:])
+	query2, _ := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, expired.Add(time.Second))
+	d.arrived(expired.Add(time.Second), cm, discoveryRemote, 17000, query2[:])
 	oldWire := d.wire
 	successor := discoveryIndex(t, discoveryKey(2))
 	c.serving.Store(discoveryView(successor, true))
-	d.sync(discoveryNow.Add(93 * time.Second))
+	d.sync(expired.Add(2 * time.Second))
 	if d.wire == oldWire || d.wire == nil {
 		t.Fatal("trust successor retained the old wire")
 	}
-	if v := d.wire.Receive(discoveryNow.Add(93*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Accepted || v.Duplicate {
+	if v := d.wire.Receive(expired.Add(2*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Accepted || v.Duplicate {
 		t.Fatalf("successor did not verify again: %+v", v)
 	}
 	c.serving.Store(discoveryView(discoveryIndex(t, nil), true))
-	d.sync(discoveryNow.Add(94 * time.Second))
+	d.sync(expired.Add(3 * time.Second))
 	if len(d.links["link-a"].active) != 0 {
 		t.Fatal("removed node's entry survived the trust change")
 	}
-	if v := d.wire.Receive(discoveryNow.Add(94*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
+	if v := d.wire.Receive(expired.Add(3*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
 		t.Fatalf("removed node's tag survived: %+v", v)
 	}
 	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
-	d.sync(discoveryNow.Add(95 * time.Second))
-	d.arrived(discoveryNow.Add(95*time.Second), cm, discoveryRemote, 17000, query2[:])
+	d.sync(expired.Add(4 * time.Second))
+	d.arrived(expired.Add(4*time.Second), cm, discoveryRemote, 17000, query2[:])
 	if len(d.links["link-a"].active) != 1 {
 		t.Fatal("restored peer did not return")
 	}
 	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2), true), true))
-	d.sync(discoveryNow.Add(96 * time.Second))
+	d.sync(expired.Add(5 * time.Second))
 	if d.wire == nil || len(d.links["link-a"].active) != 0 || len(discoveryEvents(c.events, "discovery.expired")) != 3 {
 		t.Fatal("peer whose key became shared kept its entry")
 	}
-	if v := d.wire.Receive(discoveryNow.Add(96*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
+	if v := d.wire.Receive(expired.Add(5*time.Second), d.arrival(discoveryRemote, 255, 5), query2[:]); v.Reason != lan.Unknown {
 		t.Fatalf("shared peer's tag survived: %+v", v)
 	}
 	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(1)), true))
-	d.sync(discoveryNow.Add(97 * time.Second))
+	d.sync(expired.Add(6 * time.Second))
 	if d.wire != nil || len(d.links) != 0 {
 		t.Fatal("shared local key kept discovery open")
 	}
 	c.serving.Store(discoveryView(discoveryIndex(t, discoveryKey(2)), true))
-	d.sync(discoveryNow.Add(98 * time.Second))
+	d.sync(expired.Add(7 * time.Second))
 	if d.wire == nil || d.links["link-a"] == nil {
 		t.Fatal("clearing shared key did not restart discovery")
 	}
@@ -316,7 +315,7 @@ func TestDiscoveryAnswersExpiryAndTrustChange(t *testing.T) {
 	link := d.links["link-a"]
 	answered := link.answered
 	for i := range 4 {
-		now := discoveryNow.Add(time.Duration(99+i) * time.Second)
+		now := expired.Add(time.Duration(8+i) * time.Second)
 		fresh, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, now)
 		if err != nil {
 			t.Fatal(err)
@@ -354,12 +353,11 @@ func TestDiscoveryOwnEchoOnly(t *testing.T) {
 	}
 }
 
-// a link wakes on its entry's expiry rather than its next query, and the entry's message took it off the sparse schedule its silence had put it on
 func testDiscoveryEntryWakesBeforeNextQuery(t *testing.T) {
 	c, d, _, peer := discoveryFixture(t)
 	link := d.links["link-a"]
-	// the 3 queries of the burst and 6 ordinary ones that hear nothing
 	var due time.Time
+	// The 3 burst queries precede the 6 ordinary queries that make a silent link sparse.
 	for range 9 {
 		due = link.link.Next()
 		d.advance(due)
@@ -380,7 +378,15 @@ func testDiscoveryEntryWakesBeforeNextQuery(t *testing.T) {
 		t.Fatalf("the link recorded %+v, want it sparse and then not", got)
 	}
 	expires := now.Add(lan.EntryLife).Add(time.Nanosecond)
-	if next := d.advance(now); !next.Equal(expires) || !link.link.Next().After(expires) {
+	next := d.advance(now)
+	for next.Before(expires) {
+		if !next.After(now) || next != link.link.Next() {
+			t.Fatalf("next wake %s, want query at %s after %s", next, link.link.Next(), now)
+		}
+		now = next
+		next = d.advance(now)
+	}
+	if !next.Equal(expires) || !link.link.Next().After(expires) {
 		t.Fatalf("next wake %s, want entry expiry %s before the next query %s", next, expires, link.link.Next())
 	}
 	d.advance(expires)
@@ -790,7 +796,7 @@ func TestDiscoveryIgnoresPeerWithOnlyMLDSAKey(t *testing.T) {
 	if d.wire.HasRecord(discoveryPeer) || !d.wire.HasRecord(discoverySelf) {
 		t.Fatal("the wire admitted a peer with no Ed25519 key or lost its own record")
 	}
-	if got := d.entries(discoveryPeer, discoveryNow.Add(time.Second)); len(got) != 0 {
+	if got := d.entries(discoveryPeer); len(got) != 0 {
 		t.Fatalf("entries %v for a peer discovery ignores", got)
 	}
 }
@@ -956,38 +962,54 @@ func TestDiscoveryInitialReason(t *testing.T) {
 }
 
 func TestDiscoveryPeersIncludesGenerated(t *testing.T) {
-	c, d, _, _ := discoveryFixture(t)
-	now := time.Now()
-	link := d.links["link-a"]
-	link.link.Heard(now, discoveryPeer, lan.Message{Source: discoveryRemote, Port: 13000}, d.random)
-	d.observe(link, now)
-	peers := c.Peers()
-	if len(peers) != 1 || !peers[0].Generated || len(peers[0].Discovery) != 1 || peers[0].Discovery[0].Address != discoveryRemote {
-		t.Fatalf("generated peer lost its discovery: %+v", peers)
-	}
+	bubble.Run(func(t *testing.T) {
+		const age = 65 * time.Second
+		c, d, _, _ := discoveryFixture(t)
+		heard := time.Now().Add(-age)
+		link := d.links["link-a"]
+		link.link.Heard(heard, discoveryPeer, lan.Message{Source: discoveryRemote, Port: 13000}, d.random)
+		d.observe(link, heard)
+		peers := c.Peers()
+		if len(peers) != 1 || !peers[0].Generated || len(peers[0].Discovery) != 1 || peers[0].Discovery[0].Address != discoveryRemote {
+			t.Fatalf("generated peer lost its discovery: %+v", peers)
+		}
+		view := c.DebugDiscovery()
+		if len(view.Links) != 1 || len(view.Links[0].Entries) != 1 {
+			t.Fatalf("missing discovery entry: %+v", view)
+		}
+		entry := view.Links[0].Entries[0]
+		if entry.Last != heard || entry.Ago != control.Duration(age) || entry != peers[0].Discovery[0] {
+			t.Fatalf("debug entry %+v and peer entry %+v, want the datagram heard %v ago", entry, peers[0].Discovery[0], age)
+		}
+		time.Sleep(lan.EntryLife - age + time.Nanosecond)
+		if len(d.entries(discoveryPeer)) != 0 {
+			t.Fatal("peer entry outlived EntryLife")
+		}
+	})(t)
 }
 
 func TestDiscoveryPlatformRefusalDropsEntriesAndRetries(t *testing.T) {
 	for _, receive := range []bool{false, true} {
 		t.Run(fmt.Sprintf("receive=%t", receive), func(t *testing.T) {
 			c, d, _, peer := discoveryFixture(t)
-			query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, discoveryNow)
+			now := time.Now().Add(-discoveryBindRetryInterval)
+			heard := now.Add(-time.Second)
+			query, err := peer.Send(lan.Query, 13000, discoveryRemote, netip.Addr{}, heard)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cm := &ipv4.ControlMessage{IfIndex: 5, TTL: 255}
-			d.arrived(discoveryNow, cm, discoveryRemote, lan.DiscoveryPort, query[:])
-			if entries := d.entries(discoveryPeer, discoveryNow); len(entries) != 1 || entries[0].Address != discoveryRemote {
+			d.arrived(heard, cm, discoveryRemote, lan.DiscoveryPort, query[:])
+			if entries := d.entries(discoveryPeer); len(entries) != 1 || entries[0].Address != discoveryRemote {
 				t.Fatalf("discovery did not learn the peer: %+v", entries)
 			}
 			d.ready = func() error { return errors.New("platform unavailable") }
-			now := discoveryNow.Add(time.Second)
 			if receive {
 				d.arrived(now, cm, discoveryRemote, lan.DiscoveryPort, query[:])
 			} else {
 				d.sync(now)
 			}
-			if c.DebugDiscovery().Enabled || len(d.entries(discoveryPeer, now)) != 0 {
+			if c.DebugDiscovery().Enabled || len(d.entries(discoveryPeer)) != 0 {
 				t.Fatal("a platform refusal left discovery or its learned peer visible")
 			}
 			retry := now.Add(discoveryBindRetryInterval)
@@ -1001,7 +1023,7 @@ func TestDiscoveryPlatformRefusalDropsEntriesAndRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			d.arrived(retry, cm, discoveryRemote, lan.DiscoveryPort, query[:])
-			if entries := d.entries(discoveryPeer, retry); !c.DebugDiscovery().Enabled || len(entries) != 1 || entries[0].Address != discoveryRemote {
+			if entries := d.entries(discoveryPeer); !c.DebugDiscovery().Enabled || len(entries) != 1 || entries[0].Address != discoveryRemote {
 				t.Fatalf("discovery did not recover its peer after the retry: %+v", entries)
 			}
 		})
