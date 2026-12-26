@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -88,18 +89,68 @@ func binding(message netlink.Message) bool {
 	return false
 }
 
+// chainUse is NFTA_CHAIN_USE of a dumped chain, the count of its rules and of
+// the verdicts that go to it, of which a base chain takes none
+func chainUse(message netlink.Message) uint32 {
+	for kind, value := range message.Attributes(SizeofNfgenmsg) {
+		if kind == unix.NFTA_CHAIN_USE && len(value) == 4 {
+			return binary.BigEndian.Uint32(value)
+		}
+	}
+	return 0
+}
+
 // TableRules is every rule of every chain of the table named table in the
-// nf_tables family proto, which the kernel filters by the table the request
-// names
+// nf_tables family proto. Where memory is short the kernel dumps by the page,
+// and a rule that does not fit one ends its dump as the last rule does
+// (netlink_dump, nf_tables_dump_rules). So each chain is dumped alone, and a
+// base chain that lists fewer rules than the kernel counts fails the read.
 func TableRules(conn *Conn, proto uint8, table string) ([]Installed, error) {
-	replies, err := conn.Dump(Command(unix.NFT_MSG_GETRULE), netlink.PutAttrString(PutNfgenmsg(nil, proto), unix.NFTA_RULE_TABLE, table))
+	for attempt := 1; ; attempt++ {
+		rules, short, err := tableRules(conn, proto, table)
+		if err != nil || short == "" {
+			return rules, err
+		}
+		if attempt == rulesAttempts {
+			return nil, fmt.Errorf("nftables: dump rules: %s", short)
+		}
+		time.Sleep(rulesPause)
+	}
+}
+
+func tableRules(conn *Conn, proto uint8, table string) (out []Installed, short string, err error) {
+	chains, err := conn.Dump(Command(unix.NFT_MSG_GETCHAIN), PutNfgenmsg(nil, proto))
 	if err != nil {
-		return nil, fmt.Errorf("nftables: dump rules: %w", err)
+		return nil, "", fmt.Errorf("nftables: dump chains: %w", err)
+	}
+	for _, chain := range chains {
+		held, name, _, hook, _ := DecodeChain(chain)
+		if held != table {
+			continue
+		}
+		rules, err := chainRules(conn, proto, table, name)
+		if err != nil {
+			return nil, "", fmt.Errorf("nftables: dump rules: %w", err)
+		}
+		if counted := chainUse(chain); hook != NoHook && uint32(len(rules)) < counted {
+			return nil, fmt.Sprintf("chain %s of table %s lists %d rules, where the kernel counts %d", name, table, len(rules), counted), nil
+		}
+		out = append(out, rules...)
+	}
+	return out, "", nil
+}
+
+// chainRules is the rules of one chain, none where it is not there, which the
+// kernel filters by the table and the chain the request names
+func chainRules(conn *Conn, proto uint8, table, chain string) ([]Installed, error) {
+	replies, err := conn.Dump(Command(unix.NFT_MSG_GETRULE), netlink.PutAttrString(netlink.PutAttrString(PutNfgenmsg(nil, proto), unix.NFTA_RULE_TABLE, table), unix.NFTA_RULE_CHAIN, chain))
+	if err != nil {
+		return nil, err
 	}
 	var out []Installed
 	for _, reply := range replies {
-		if held, rule := decodeInstalled(reply); held == table {
-			out = append(out, rule)
+		if held, installed := decodeInstalled(reply); held == table && installed.Chain == chain {
+			out = append(out, installed)
 		}
 	}
 	return out, nil
@@ -794,20 +845,14 @@ func binder(chain string, listed []string, rules []Installed) string {
 	return chain
 }
 
-// rules dumps each chain's rules alone, which the kernel filters by the table
-// and the chain the request names
 func (c Contents) rules(conn *Conn, proto uint8) ([]Installed, error) {
 	var out []Installed
 	for _, chain := range c.Chains {
-		replies, err := conn.Dump(Command(unix.NFT_MSG_GETRULE), netlink.PutAttrString(netlink.PutAttrString(PutNfgenmsg(nil, proto), unix.NFTA_RULE_TABLE, chain.Table), unix.NFTA_RULE_CHAIN, chain.Name))
+		rules, err := chainRules(conn, proto, chain.Table, chain.Name)
 		if err != nil {
 			return nil, err
 		}
-		for _, reply := range replies {
-			if table, installed := decodeInstalled(reply); table == chain.Table && installed.Chain == chain.Name {
-				out = append(out, installed)
-			}
-		}
+		out = append(out, rules...)
 	}
 	return out, nil
 }

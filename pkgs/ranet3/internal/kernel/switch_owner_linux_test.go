@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -171,6 +173,14 @@ func switchReader(t *testing.T) *nftables.Conn {
 	return conn
 }
 
+// onePage has the kernel dump to conn, which has read nothing yet, by the page, as it does where memory is short. It dumps by more only
+// once the socket has read into more (netlink_recvmsg).
+func onePage(conn *nftables.Conn) *nftables.Conn {
+	buf := reflect.ValueOf(conn).Elem().FieldByName("link").Elem().FieldByName("buf")
+	*(*[]byte)(unsafe.Pointer(buf.UnsafeAddr())) = make([]byte, 1<<10)
+	return conn
+}
+
 // switchStands is how many of the switch's chains conn's namespace holds, and whether anybody holds the lock there
 func switchStands(t *testing.T, conn *nftables.Conn) (chains int, lock nftables.Ownership) {
 	t.Helper()
@@ -246,6 +256,66 @@ func TestNetlinkSwitchLockWithoutAnOwnerIsRefused(t *testing.T) {
 	}
 	if err := o.Take(); err != nil {
 		t.Errorf("take the switch once that table is gone: %v", err)
+	}
+}
+
+// Where the kernel dumps by the page, a line longer than one in another chain, as the sourced filter holds, hides neither mark, and in
+// a chain of the switch's own it fails the read. Either way an older version's switch outlives the delete.
+func TestNetlinkSwitchMarkReadsBesideALineLongerThanAPage(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	another := switchReader(t)
+	long := func(chain nftables.Chain) nftables.Request {
+		t.Helper()
+		request, err := chain.Rule(unix.NFPROTO_INET, "long", slices.Repeat(nftables.MetaCompare(unix.NFT_META_OIFNAME, unix.NFT_CMP_EQ, Loopback), 60))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request
+	}
+	write := func(requests ...nftables.Request) {
+		t.Helper()
+		if err := another.Batch(requests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(nftables.NewTable(unix.NFPROTO_INET, nftables.Table), sourcedCheck.Create(unix.NFPROTO_INET), long(sourcedCheck))
+	outlives := func() error {
+		t.Helper()
+		var never nftables.Hold
+		_, err := never.WithdrawIf(onePage(switchReader(t)), fallbackScope, refuseUnmarked)
+		if chains, _ := switchStands(t, another); chains != len(fallbackChains) {
+			t.Errorf("the delete left %d chains of an older version's switch, want all %d", chains, len(fallbackChains))
+		}
+		return err
+	}
+	for spec, want := range map[string]switchMark{fallbackDrop: switchMarked, unmarkedDrop: switchOlder} {
+		writeLastLines(t, another, spec)
+		if mark, err := readMark(onePage(switchReader(t))); err != nil || mark != want {
+			t.Errorf("behind a long line of another chain %q reads as %d (%v), want %d", spec, mark, err, want)
+		}
+	}
+	writeLastLines(t, another, unmarkedDrop)
+	if err := outlives(); !errors.Is(err, errUnmarked) {
+		t.Errorf("the delete behind a long line of another chain answered %v, want %v", err, errUnmarked)
+	}
+	for _, chain := range fallbackChains {
+		last, err := chain.Rule(unix.NFPROTO_INET, unmarkedDrop, nftables.CountedDrop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(chain.Flush(unix.NFPROTO_INET), long(chain), last)
+	}
+	if mark, err := readMark(onePage(switchReader(t))); err == nil {
+		t.Errorf("behind long lines of its own chains the switch reads as %d, want an error", mark)
+	}
+	if err := outlives(); err == nil {
+		t.Error("the delete behind long lines of the switch's own chains answered no error")
+	}
+	if mark, err := readMark(switchReader(t)); err != nil || mark != switchOlder {
+		t.Errorf("dumped by more than a page the switch reads as %d (%v), want %d", mark, err, switchOlder)
 	}
 }
 

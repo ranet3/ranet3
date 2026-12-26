@@ -118,6 +118,11 @@ const (
 	// withdrawalBudget bounds all netlink work while the last holder holds the
 	// namespace lock, including repeated dumps and generation retries.
 	withdrawalBudget = 3 * time.Second
+	// rulesAttempts is how many times TableRules lists a chain short of the
+	// kernel's count, rulesPause apart, since a transaction another writer is
+	// preparing raises the count ahead of its rules
+	rulesAttempts = 4
+	rulesPause    = 5 * time.Millisecond
 	// retry a failed notification subscription with bounded exponential delay
 	monitorRetryMin = 100 * time.Millisecond
 	monitorRetryMax = 5 * time.Second
