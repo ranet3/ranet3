@@ -340,6 +340,44 @@ func TestNftablesWithdrawalExhaustsGenerationRetries(t *testing.T) {
 	}
 }
 
+// The kernel refuses the last holder's delete while the generation reads as at
+// the listing. The refusal is the withdrawal's error and the hold stays, so a
+// later pass deletes the table.
+func TestNftablesRefusedDeleteKeepsHold(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real nftables path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn := dial(t)
+	var h Hold
+	t.Cleanup(h.Release)
+	chain := Chain{Table: Table, Name: "owned", Hook: NoHook}
+	if err := h.Write(conn, []Request{NewTable(unix.NFPROTO_INET, Table), chain.Create(unix.NFPROTO_INET)}); err != nil {
+		t.Fatal(err)
+	}
+	// nf_tables refuses a batch under any nonzero generation but its own with ERESTART
+	before, err := conn.Generation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedGeneration := func() (uint32, error) { return before + 1, nil }
+	if removed, err := h.withdraw(conn, Scope{Chains: []string{chain.Name}}, refusedGeneration); removed || !errors.Is(err, unix.ERESTART) {
+		t.Errorf("a refused delete answered removed=%v, err=%v, want ERESTART", removed, err)
+	}
+	if after, err := conn.Generation(); err != nil || after != before {
+		t.Fatalf("a refused delete moved the generation from %d to %d, %v", before, after, err)
+	}
+	if got := held(t, conn); !slices.Equal(got, []string{chain.Name}) {
+		t.Fatalf("after a refused delete the table holds %q, want its chain", got)
+	}
+	if counted(t, conn) != 1 || h.ns == (namespace{}) {
+		t.Fatal("a refused delete released the hold on a table that is still there")
+	}
+	if removed, err := h.Withdraw(conn, Scope{Chains: []string{chain.Name}}); !removed || err != nil || !tableGone(t, conn) || counted(t, conn) != 0 {
+		t.Fatalf("the next pass answered removed=%v, err=%v, table gone %v, %d holds", removed, err, tableGone(t, conn), counted(t, conn))
+	}
+}
+
 // A silent socket cannot hold the namespace lock past the withdrawal budget.
 // No transaction is sent, so the owner keeps its hold and the table remains.
 func TestNftablesLastWithdrawalExpiresWithoutDeletingTable(t *testing.T) {

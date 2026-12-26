@@ -242,8 +242,8 @@ func (h *Hold) withdraw(conn *Conn, s Scope, getGeneration func() (uint32, error
 		requests := h.withdrawal(l, s)
 		deleting := last && len(requests) > 0 && requests[len(requests)-1].Kind == Command(unix.NFT_MSG_DELTABLE)
 		if deleting {
-			current, err := getGeneration()
-			if err != nil {
+			var current uint32
+			if current, err = getGeneration(); err != nil {
 				return false, err
 			}
 			if current != generation {
