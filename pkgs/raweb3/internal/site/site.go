@@ -40,8 +40,6 @@ type config struct {
 	Metas     map[string]string `yaml:"metas"`
 	Analytics ui.Analytics      `yaml:"analytics"`
 	Nav       []ui.Link         `yaml:"nav"`
-	CTA       ui.Link           `yaml:"cta"`
-	Footer    ui.Footer         `yaml:"footer"`
 }
 
 // Site is every source of the site, loaded and checked.
@@ -93,8 +91,6 @@ func Load(root string) (*Site, error) {
 		URL:       c.URL,
 		Analytics: c.Analytics,
 		Nav:       c.Nav,
-		CTA:       c.CTA,
-		Footer:    c.Footer,
 	}}
 	for _, name := range slices.Sorted(maps.Keys(c.Metas)) {
 		s.ui.Metas = append(s.ui.Metas, ui.Meta{Name: name, Content: c.Metas[name]})
