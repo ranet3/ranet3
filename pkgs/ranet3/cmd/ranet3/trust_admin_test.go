@@ -341,6 +341,27 @@ func TestTrustAdminStoppedInitTakesNoOtherMesh(t *testing.T) {
 			}
 		}
 	}
+	// what stands in the backup changes nothing: a journal no command can read, or none, as where init stopped before it made that one
+	want, journal := "publisher: issuance stopped, "+filepath.Join(own, "journal")+" holds no whole record\n", filepath.Join(backup, "journal")
+	for _, backed := range []struct {
+		name   string
+		change func() error
+	}{
+		{"a directory as the backup's journal", func() error { return errors.Join(os.Remove(journal), os.Mkdir(journal, 0700)) }},
+		{"no journal in the backup", func() error { return errors.Join(os.Remove(journal), os.Remove(filepath.Join(backup, "head"))) }},
+	} {
+		if err := backed.change(); err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range []int{0, 40} {
+			if err := os.WriteFile(filepath.Join(own, "journal"), first[:size], 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, stderr, err := initMesh("stopped"); err == nil || out != "" || stderr != want {
+				t.Errorf("repeated init behind %d bytes with %s: stdout %q, stderr %q, error %v", size, backed.name, out, stderr, err)
+			}
+		}
+	}
 }
 
 // a mesh whose own journal was lost goes on from its backup by the steps of "Publisher state" on the trust page, in their order, and
