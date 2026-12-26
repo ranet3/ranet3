@@ -106,6 +106,35 @@ func TestNextDueRekeyPreservesChildPriority(t *testing.T) {
 	}
 }
 
+// a check of the lists forces no rekey of an SA one is forced for already, nor of the counted SA while the schedule's own rekey of that SA runs, is due or backs off, and a later SA is owed one all the same
+func TestScheduleKeepsTheRekeyOfOneSA(t *testing.T) {
+	const counted, later = uint64(1), uint64(2)
+	for _, test := range []struct {
+		name     string
+		schedule rekeySchedule
+		on       uint64
+		want     bool
+	}{
+		{name: "nothing asked for", schedule: rekeySchedule{counted: counted}, on: counted},
+		{name: "forced for the counted SA", schedule: rekeySchedule{counted: counted, forced: counted}, on: counted, want: true},
+		{name: "forced for a later SA", schedule: rekeySchedule{counted: counted, forced: later}, on: later, want: true},
+		{name: "forced for the SA before", schedule: rekeySchedule{counted: later, forced: counted}, on: later},
+		{name: "running for the counted SA", schedule: rekeySchedule{counted: counted, started: counted}, on: counted, want: true},
+		{name: "running, its replacement counted", schedule: rekeySchedule{counted: later, started: counted}, on: later},
+		{name: "running for a later SA, the slot perhaps held", schedule: rekeySchedule{counted: counted, started: later}, on: later},
+		{name: "due for the counted SA", schedule: rekeySchedule{counted: counted, due: true}, on: counted, want: true},
+		{name: "due, a later SA", schedule: rekeySchedule{counted: counted, due: true}, on: later},
+		{name: "backing off for the counted SA", schedule: rekeySchedule{counted: counted, failures: 1}, on: counted, want: true},
+		{name: "backing off, a later SA", schedule: rekeySchedule{counted: counted, failures: 1}, on: later},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.schedule.keeps(test.on); got != test.want {
+				t.Errorf("keeps(%d) = %t, want %t", test.on, got, test.want)
+			}
+		})
+	}
+}
+
 func localChildSchedule(t *testing.T, interval time.Duration) (*scheduledChildRekey, *rekeySchedule) {
 	t.Helper()
 	// With no remote SPI even a worker that starts stops before negotiation.
@@ -268,17 +297,18 @@ func TestScheduledChildRekeySelectsTargetAtSlotRelease(t *testing.T) {
 
 func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		forced   bool
+		name string
+		// forced and counted are SAs by their generations, of which the current one is 1
+		forced   any
 		counted  any
 		unlisted bool
 		want     bool
 	}{
-		{"forced unlisted", true, nil, true, true},
-		{"forced listed", true, uint64(1), false, false},
-		{"retry counted", false, uint64(1), false, true},
-		{"retry replaced", false, uint64(0), false, false},
-		{"retry unlisted replacement", false, uint64(0), true, true},
+		{"forced unlisted", uint64(1), nil, true, true},
+		{"forced listed", uint64(1), uint64(1), false, false},
+		{"retry counted", nil, uint64(1), false, true},
+		{"retry replaced", nil, uint64(0), false, false},
+		{"retry unlisted replacement", nil, uint64(0), true, true},
 	} {
 		for _, move := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/moved_%t", tt.name, move), func(t *testing.T) {
@@ -286,7 +316,7 @@ func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 				s := work.session
 				advanceScheduledChild(s)
 				r.forced, r.counted = tt.forced, tt.counted
-				if !r.forced {
+				if r.forced == nil {
 					r.failures = 1
 				}
 				if tt.unlisted {
