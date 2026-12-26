@@ -409,6 +409,45 @@ func TestWaitReadsTheStoreAgainOnceTheKeyIsThere(t *testing.T) {
 	}
 }
 
+// A trust document whose stat fails otherwise is left to the build, as any file is, though the store once stood in for it: the look
+// that finds the key does not stat it again, so the start goes on over a store that holds no snapshot by then
+func TestWaitLeavesADocumentWhoseStatFailedToTheBuild(t *testing.T) {
+	logged := logTo(t)
+	snapshot, _ := trustStores(t)
+	opts, key, s, _ := waitingStart(t, "auth.keys")
+	there, folder := filepath.Join(filepath.Dir(key), "trust.cose"), filepath.Join(filepath.Dir(key), "documents")
+	missing, store := filepath.Join(folder, "trust.cose"), filepath.Join(opts.stateDir, "trust.store")
+	rewrite(t, opts.configPath, there, missing)
+	cfg, err := s.load(opts.configPath)
+	if err := errors.Join(err, os.Mkdir(folder, 0o700), os.Mkdir(opts.stateDir, 0o700), os.WriteFile(store, snapshot, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	w := &wait{path: opts.configPath, store: store, load: s.load, cfg: cfg}
+	if !w.look() {
+		t.Fatal("a start without its key waits for no file")
+	}
+	next := func(with string, want bool) {
+		t.Helper()
+		if ended, err := w.next(); err != nil || ended != want {
+			t.Fatalf("the look with %s ended the wait: %t and %v, want %t:\n%s", with, ended, err, want, logged.String())
+		}
+	}
+	rewrite(t, opts.configPath, missing, there)
+	next("another document named, which is there", false)
+	rewrite(t, opts.configPath, there, missing)
+	if err := errors.Join(os.Remove(folder), os.WriteFile(folder, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	next("a file where the first document's directory was", false)
+	if err := errors.Join(os.Remove(folder), os.Mkdir(folder, 0o700), os.Remove(store), os.WriteFile(key, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	next("the key there", true)
+	if failed := strings.Count(logged.String(), `so the start waits for it no longer" field=auth.trust `); failed != 1 {
+		t.Errorf("the failed stat of auth.trust was logged %d times, want once:\n%s", failed, logged.String())
+	}
+}
+
 // A file rewritten while the start waits is the one the build takes: the wait goes on for the key the new file names rather
 // than the one the file named as it began, and the node is built from the new file
 func TestDaemonBuildsFromTheConfigAsTheWaitLastReadIt(t *testing.T) {

@@ -90,7 +90,7 @@ func warnStoredStart(file, reason string, held *TrustHeld) {
 // logTrustChanged warns when a reload finds the store other than this daemon
 // last read or wrote it, as a reset run beside it or any other writer leaves it
 func logTrustChanged(store string, marker *TrustMarker) {
-	raw, err := readStoreAtReload(store)
+	raw, err := readStoreFile(store)
 	absent := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !absent {
 		slog.Warn("trust store unreadable at reload", "store", store, "err", err.Error())
@@ -117,10 +117,10 @@ func logTrustChanged(store string, marker *TrustMarker) {
 	slog.Warn("trust store changed since this daemon last read or wrote it", attrs...)
 }
 
-// readStoreAtReload is readTrustBytes for a reload's look at the store, which
-// opens without waiting and reads only a regular file, so a FIFO or device at
-// the path cannot hold the reload and the stop that waits behind it
-func readStoreAtReload(path string) ([]byte, error) {
+// readStoreFile is readTrustBytes for the store, which opens without waiting
+// and reads only a regular file, so a FIFO or device at the path cannot hold a
+// start or a reload and the stop that waits behind it
+func readStoreFile(path string) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
