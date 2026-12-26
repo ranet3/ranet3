@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-23
+updated: 2026-12-26
 order: 38
 ---
 
@@ -68,11 +68,13 @@ reset can select a different mesh or a lower height than the stored snapshot. It
 does not enforce the loader's successor, same-mesh or recovery-height checks. It
 retains the store's compromise list. It does not contact or stop a running
 daemon. A daemon that holds the store lock makes it refuse: such a daemon holds
-a shared lock on `<state dir>/trust.store.lock` from before its first store read
-at start until it exits, and reset holds the lock exclusively from before it
-reads the store until after it replaces it, so a daemon starting meanwhile waits
-for the reset to end. Leave the lock file in place, since a reset cannot see a
-daemon holding a removed one. A daemon that cannot open or lock the file warns
+a shared lock on `<state dir>/trust.store.lock` from before its start loads the
+store until it exits, and reset holds the lock exclusively from before it reads
+the store until after it replaces it, so a daemon starting meanwhile waits for
+the reset to end. A start that still
+[waits for a file](service.md#restarts-and-the-network) holds no lock yet. Leave
+the lock file in place, since a reset cannot see a daemon holding a removed one.
+A daemon that cannot open or lock the file warns
 `trust store lock not taken, so trust reset cannot tell this daemon runs` and
 starts without it. Such a daemon does not itself make reset refuse, so a reset
 that passes its own checks, its lock among them, replaces the store under it.
@@ -247,9 +249,11 @@ shorter exact-prefix copy is extended and synced. If the longer copy ends in a
 partial record, issuance stops with `publisher: incomplete issuance journal`,
 even when the other copy is complete. The partial record is not applied, but an
 interrupted append can lose a requested burn bound. Stop signing and restore the
-torn journal by copying the matching complete journal over it. An append that
-fails while the command runs, as on a full disk, is cut back to the last whole
-record.
+torn journal by copying the matching complete journal over it. An append whose
+write fails while the command runs, as on a full disk, is cut back to what the
+journal held before it. If that cut fails too, the journal can end in a partial
+record, as above. If the sync behind a whole write fails, the record can stay,
+and the next command treats it as after a restart.
 
 A journal in the admin state that is empty or holds less than one record is not
 extended, and issuance stops with an error that ends in `holds no whole record`.
@@ -577,8 +581,8 @@ construction. A key in both `auth.authority` (K) and `auth.revoked` (E) is
 refused before a store read. A present unreadable or unsupported-layout store
 refuses a start byte for byte unchanged, before checking whether E would exceed
 the stored list's 64-key cap. The store's held snapshot S verifies under its
-recorded signer k, not under K. An S whose k is in neither K nor L, as after k
-left `auth.authority` without being declared compromised, keeps a held
+recorded signer k, not under K. An S whose k is in none of K, L and E, as after
+k left `auth.authority` without being declared compromised, keeps a held
 snapshot's place in the order, which a write of `trust.store` alone can arrange
 ([R1.11](design/trust-residual-tradeoffs.md#r111-a-store-that-vouches-for-itself)).
 A trust load whose outcome keeps such an S warns
@@ -597,13 +601,14 @@ The loader checks the rest of the configuration against the snapshot it would
 serve. A failing local node, key, endpoint or other membership check refuses the
 load, without publishing F. A valid older F leaves S serving while the rest of a
 valid reload applies, with a refusal diagnostic. An equal F keeps S, including
-its read time, and clears an earlier refusal. Where S's signer is in neither K
-nor L, an equal F takes its place instead: height and digest stay, the signer
-and the read time are F's, and `trust.accepted` records it. A conflicting digest
-at the same height, wrong previous digest or verified file of another mesh fails
-a reload whole. A foreign-mesh file also refuses a start while leaving S on
-disk. An absent or unverified F with a stored S can still allow a start on S,
-but fails a reload. Such a start does not wait for F and serves S until a reload
+its read time, and clears an earlier refusal. Where S's signer is in none of K,
+L and E, an equal F takes its place instead: height and digest stay, the signer
+and the read time are F's, and `trust.accepted` records it. Where that signer is
+in L or E, the recovery below decides on an equal F too. A conflicting digest at
+the same height, wrong previous digest or verified file of another mesh fails a
+reload whole. A foreign-mesh file also refuses a start while leaving S on disk.
+An absent or unverified F with a stored S can still allow a start on S, but
+fails a reload. Such a start does not wait for F and serves S until a reload
 reads F. It logs
 `start serves the stored trust snapshot, since the trust file cannot be used` at
 warn, with the `path` of F, the [reason](#the-reason-of-a-refused-file) and the
@@ -619,10 +624,14 @@ snapshots have the digest and the signer of those in it. Any other D5 or D6
 replaces it. Copy `trust.conflict` before another file is offered. The error of
 the refused start or reload says whether the pair was written, was there
 already, is not known durable or could not be kept, with the path. For a reload,
-the `trust.evidence` event reports the path and offered height, and
-`trust.evidence_failed` adds the persistence error as `reason`. Neither event
-changes the refusal or membership. The file contains the full signed inventory
-and needs the same access restrictions as `trust.store`.
+the `trust.evidence` event reports the path and offered height of a pair it
+wrote, and `trust.evidence_failed` adds the persistence error as `reason`. A
+reload that reads the same pair there records neither, unless syncing its
+directory fails. A file that is missing or over the size limit is replaced. A
+failed directory sync and any other failed read of the file record
+`trust.evidence_failed`. Neither event changes the refusal or membership. The
+file contains the full signed inventory and needs the same access restrictions
+as `trust.store`.
 
 The compromise list grows only at loads reaching its update step. Its keys are
 excluded from F's authority selection even before its write becomes durable. A
@@ -630,9 +639,11 @@ compromised stored signer with a nonzero recorded floor can recover under a
 verified file of the same mesh at or above the greater of that floor and its
 configured height. Otherwise D24 retains S where allowed and reports its floor,
 stored height, file-mesh and reset-readiness facts. The status gives them as
-long as S serves, whatever row refuses a later load. A verified foreign-mesh
-offer at D24 refuses a start and fails reload. An entry expected to outlive a
-node's absence has no time-based expiry.
+long as S serves, whatever row refuses a later load. It compares the stored
+height with the signer's entry in the configuration in force, and a
+`trust.refused` event with the one in the configuration its load read. A
+verified foreign-mesh offer at D24 refuses a start and fails reload. An entry
+expected to outlive a node's absence has no time-based expiry.
 
 `auth.floor` names the least family of a snapshot's signer, `classical` by
 default or `pq`. The family comes from the signer's public key: Ed25519, P-256

@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-23
+updated: 2026-12-26
 order: 40
 ---
 
@@ -397,6 +397,10 @@ Where the file is absent or does not verify, the start serves that snapshot if
 use the file, and reads the file at the next reload. Where a tool can install
 the file after the daemon's start, have it ask for a reload once the file is
 there.
+
+A start with a `trust.store` it cannot read does not wait for `auth.trust`
+either, and [is refused](trust.md#order-and-refusals). Where the store holds
+compromised keys alone, the start waits.
 
 During the wait the daemon answers a `ranet3 reload` it gets over the control
 socket by reading the config file again. It reports the loader's refusal or

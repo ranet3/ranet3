@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-21
+updated: 2026-12-26
 order: 20
 ---
 
@@ -313,13 +313,11 @@ no Vendor ID, and the
 [`SUPPORTED_AUTH_METHODS` allowance](../configuration-reference.md#capcryptoike)
 holds on that path. Between ends that negotiated fragmentation, the request and
 that answer carry the Vendor ID even where they are small enough to go whole. An
-answer that refuses the authentication or the Child SA carries none. Reserving
-space for the 4-octet header and 23 octets of data reduces the alias allowance
-by 27 octets. On upgrade, RANet3 can refuse to start or reload if a previously
-valid configuration exceeds the new limit. See the
-[upgrade rule for `auth.aliases`](../configuration-reference.md#authaliases). A
-peer that does not negotiate fragmentation is never asked, so the ability needs
-IKE fragmentation at both ends. A node that dials always offers it, sending
+answer that refuses the authentication or the Child SA carries none. The limits
+of [`auth.aliases`](../configuration-reference.md#authaliases) keep room for the
+4-octet header and 23 octets of data. A peer that does not negotiate
+fragmentation is never asked, so the ability needs IKE fragmentation at both
+ends. A node that dials always offers it, sending
 `IKEV2_FRAGMENTATION_SUPPORTED` in its `IKE_SA_INIT` request, and no setting
 turns the offer off. A node that answers accepts it, returning the notification,
 exactly where the request offered it. A session asks only where both ends sent
