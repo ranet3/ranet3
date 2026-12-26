@@ -210,10 +210,11 @@ func TestDebugReadsBesidePassesAndAnotherReader(t *testing.T) {
 }
 
 // Reads go on while the exit stops and after Run has returned, which closed
-// the backend's sockets: each reads the rules or finds a table the stop
-// removed between the read's look at the tables and its read of one, and a
-// read after the stop finds no rule held. The mesh device goes ahead of the
-// stop, as a tun goes with the mesh, so the stop withdraws.
+// the backend's sockets: each reads the rules or finds a table, the exit's or
+// its source guard's, that the stop removed between the read's look at the
+// tables and its read of that one, and a read after the stop finds no rule
+// held. The mesh device goes ahead of the stop, as a tun goes with the mesh, so
+// the stop withdraws.
 func TestDebugReadsAcrossTheExitsStop(t *testing.T) {
 	exit, debug, host, _ := debugExit(t, schema.MinPassInterval)
 	stopExit := runDebugExit(t, exit)
@@ -229,7 +230,7 @@ func TestDebugReadsAcrossTheExitsStop(t *testing.T) {
 		t.Fatalf("a debug read after Run returned answers %q and the rules %+v, want none held", after.ReadErr, after.Rules)
 	}
 	for err, reads := range errs {
-		removed := strings.HasPrefix(err, "egress: read table ") && strings.HasSuffix(err, ": "+syscall.ENOENT.Error())
+		removed := (strings.HasPrefix(err, "egress: read table ") || strings.HasPrefix(err, "egress: read source guard: ")) && strings.HasSuffix(err, ": "+syscall.ENOENT.Error())
 		if err != "" && !removed {
 			t.Errorf("%d reads across the stop answered %q, want the rules or a table the stop removed", reads, err)
 		}
