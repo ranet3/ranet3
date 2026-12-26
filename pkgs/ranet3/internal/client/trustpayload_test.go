@@ -282,7 +282,8 @@ func TestTrustStatusGivesTheResetFactsWhileACompromisedSignersSnapshotServes(t *
 			offerReplacement(t, f)
 		}, persistence: refusedWrites, waits: func(f localTrustFixture) string { return keyFingerprint(f.oldKey.DER) + " not persisted" }},
 		{name: "recovery not applied", row: trustdoc.D9, change: func(t *testing.T, f localTrustFixture, next *config.Config) {
-			next.Auth.Revoked = []config.RevokedKey{{Key: text(f.oldKey), Height: 2}}
+			// below the height of the snapshot that recovers, which this key did not sign
+			next.Auth.Revoked = []config.RevokedKey{{Key: text(f.oldKey), Height: 1}}
 			offerReplacement(t, f)
 		}, persistence: syncedTrustStore, apply: "retable", waits: func(f localTrustFixture) string { return "store's signer is " + keyFingerprint(f.newKey.DER) }},
 		{name: "enrolled authority", row: trustdoc.D16, change: func(_ *testing.T, f localTrustFixture, next *config.Config) {
@@ -318,7 +319,7 @@ func TestTrustStatusGivesTheResetFactsWhileACompromisedSignersSnapshotServes(t *
 				t.Fatalf("reload: row %s, applies %t, %v, want %s", result.Row, result.Applies, err, tc.row)
 			}
 			if tc.apply != "" {
-				if status := frozenTrust(result, result.Prepared).Status(&next); status.Reset != nil || status.FloorStatus != "" {
+				if status := frozenTrust(result, result.Prepared).Status(&next); status.Reset != nil || status.FloorStatus != "" || status.StoredHeightStatus != "" {
 					t.Errorf("the status of the snapshot that recovered has reset facts: %+v", status)
 				}
 				result.ApplyFailure(tc.apply)

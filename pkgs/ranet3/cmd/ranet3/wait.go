@@ -35,9 +35,11 @@ type wait struct {
 	load        func(string) (*config.Config, error)
 	mu          sync.Mutex
 	cfg         *config.Config
-	// files holds each file of the last look, true while it is missing and false once its stat failed otherwise
+	// files holds each file whose last stat failed, true while the start waits for it, and false where that is left to the build or the store
 	files map[configured]bool
-	ended bool
+	// stored is the trust document a look left to the store, which can change while the start waits for a key
+	stored configured
+	ended  bool
 }
 
 // await waits until no file the config names is missing, and reports false where asked ends the wait first. The control
@@ -80,9 +82,14 @@ func (w *wait) look() (missing bool) {
 	files = append(files, configured{"auth.trust", w.cfg.Auth.Trust})
 	for _, f := range files {
 		waiting, looked := was[f]
-		if looked && !waiting {
+		// the trust document comes last, so the look that finds every key reads the store again
+		if looked && !waiting && (missing || f != w.stored) {
 			w.files[f] = false
 			continue
+		}
+		if f == w.stored {
+			// this stat decides anew, so one that fails leaves the document to the build
+			w.stored = configured{}
 		}
 		_, err := os.Stat(f.path)
 		switch {
@@ -91,7 +98,7 @@ func (w *wait) look() (missing bool) {
 				// The node verifies the store and the offer together. A present
 				// but invalid store must refuse the start rather than wait.
 				if client.DecidesFromStore(w.store) {
-					w.files[f] = false
+					w.stored, w.files[f] = f, false
 					continue
 				}
 			}

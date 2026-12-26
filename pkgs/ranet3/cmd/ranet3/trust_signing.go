@@ -958,6 +958,10 @@ func openTrustPublisher(options publisherOptions) (_ *trustPublisher, err error)
 		if err != nil && !missing[i] {
 			return nil, err
 		}
+		if i == 0 && !missing[0] && len(journals[0]) < journalRecordBytes {
+			// nothing here tells whose record the backup holds: an init that stopped can have lost its backup to another mesh
+			return nil, fmt.Errorf("publisher: issuance stopped, %s holds no whole record", filepath.Join(dir, "journal"))
+		}
 	}
 	if missing[0] || missing[1] {
 		if !options.initialize || !missing[0] || !missing[1] {
@@ -973,10 +977,6 @@ func openTrustPublisher(options publisherOptions) (_ *trustPublisher, err error)
 				return nil, err
 			}
 		}
-	}
-	if !options.initialize && len(journals[0]) < journalRecordBytes {
-		// nothing here tells whose record the backup holds: an init that stopped can have lost its backup to another mesh
-		return nil, fmt.Errorf("publisher: issuance stopped, %s holds no whole record", filepath.Join(p.dirs[0], "journal"))
 	}
 	long, short := 0, 1
 	if len(journals[1]) > len(journals[0]) {
