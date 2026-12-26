@@ -423,9 +423,7 @@ function search() {
     if (
       e.key !== "/" || e.defaultPrevented || e.isComposing || e.ctrlKey ||
       e.metaKey || e.altKey || e.target.isContentEditable ||
-      e.target.closest(
-        "input,textarea,select,button,summary,[role],[contenteditable]",
-      ) ||
+      e.target.closest("input,textarea,select,[role],[contenteditable]") ||
       input.closest("[inert]")
     ) return;
     e.preventDefault();
