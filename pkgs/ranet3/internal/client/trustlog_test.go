@@ -35,8 +35,8 @@ const storeChanged = "trust store changed since this daemon last read or wrote i
 const (
 	// trustChildTimeout bounds a child process the test runs to dial the control socket
 	trustChildTimeout = 30 * time.Second
-	// reloadBlockLimit is how long a reload may take before it counts as waiting on the store path
-	reloadBlockLimit = 5 * time.Second
+	// loadBlockLimit is how long a trust load may take before it counts as waiting on the store path
+	loadBlockLimit = 5 * time.Second
 )
 
 // trustLog makes the default logger write JSON lines at every level into the returned buffer until t ends
@@ -401,6 +401,52 @@ func TestReloadWarnsOfAStoreItCannotRead(t *testing.T) {
 	})
 }
 
+// pastAFIFO runs load, which meets a FIFO without a writer at store, and fails t where load waits for one
+func pastAFIFO(t *testing.T, store string, load func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- load() }()
+	timer := time.NewTimer(loadBlockLimit)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-timer.C:
+		for end := time.Now().Add(loadBlockLimit); time.Now().Before(end); {
+			// a writer that opens and closes the FIFO releases a reader blocked on it, and finds none otherwise
+			if writer, err := unix.Open(store, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+				unix.Close(writer)
+			}
+			select {
+			case <-done:
+				t.Fatalf("the load waited past %s on a FIFO at the store path", loadBlockLimit)
+			case <-time.After(time.Millisecond):
+			}
+		}
+		t.Fatalf("the load waited past %s with a FIFO at the store path, and no writer there released it", 2*loadBlockLimit)
+	}
+}
+
+func TestStartRefusesAFIFOAtTheStoreWithoutWaitingForAWriter(t *testing.T) {
+	f := localTrustFixtureOf(t)
+	store := filepath.Join(f.dir, trustStoreName)
+	if err := unix.Mkfifo(store, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pastAFIFO(t, store, func() error {
+		if !DecidesFromStore(store) {
+			return errors.New("the start would wait for a trust document over a store it has to refuse")
+		}
+		start, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
+		if want := "store " + store + " unreadable: trust: " + store + " is not a regular file"; err != nil || start.Row != trustdoc.D14 || start.Failure != want {
+			return fmt.Errorf("start over a FIFO: row %s, failure %q, %v, want D14 and %q", start.Row, start.Failure, err, want)
+		}
+		return nil
+	})
+}
+
 func TestReloadWarnsOfAFIFOAtTheStoreWithoutWaitingForAWriter(t *testing.T) {
 	f := localTrustFixtureOf(t)
 	start, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
@@ -414,35 +460,11 @@ func TestReloadWarnsOfAFIFOAtTheStoreWithoutWaitingForAWriter(t *testing.T) {
 	if err := unix.Mkfifo(store, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// a writer that opens and closes the FIFO releases a reader blocked on it, and finds none otherwise
-	release := func() {
-		if writer, err := unix.Open(store, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
-			unix.Close(writer)
-		}
-	}
 	logged := trustLog(t)
-	done := make(chan error, 1)
-	go func() {
+	pastAFIFO(t, store, func() error {
 		_, err := LoadTrust(f.cfg, f.dir, start.Record, start.Prepared, nil)
-		done <- err
-	}()
-	timer := time.NewTimer(reloadBlockLimit)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-timer.C:
-		for {
-			release()
-			select {
-			case <-done:
-				t.Fatalf("reload waited past %s on a FIFO at the store path", reloadBlockLimit)
-			case <-time.After(time.Millisecond):
-			}
-		}
-	}
+		return err
+	})
 	wantOneRecord(t, logged, "trust store unreadable at reload", map[string]string{
 		"level": "WARN", "msg": "trust store unreadable at reload", "store": store, "err": "trust: " + store + " is not a regular file",
 	})
