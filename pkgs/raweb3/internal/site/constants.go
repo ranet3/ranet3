@@ -9,7 +9,7 @@ const (
 	// pagesDir holds the markdown pages, relative to the root, where the
 	// stylesheet's @source looks for the classes they use
 	pagesDir = "pages"
-	// staticDir holds the files served as they are, relative to the root
+	// staticDir holds the files served beside the pages, relative to the root
 	staticDir = "static"
 	// styleInput is the stylesheet tailwind compiles, relative to the root
 	styleInput = "ui/style.css"
@@ -61,6 +61,13 @@ var mediaTypes = map[string]string{
 	".md":   "text/markdown",
 	".txt":  "text/plain",
 	".xml":  "application/xml",
+}
+
+// minifiedTypes are the types of the files a build minifies among those it
+// does not render, by extension, the same on every machine
+var minifiedTypes = map[string]string{
+	".js":  "text/javascript",
+	".svg": "image/svg+xml",
 }
 
 // layouts a page's frontmatter may name
