@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-14
+updated: 2026-12-23
 order: 100
 ---
 
@@ -151,7 +151,7 @@ beside the antispoof filter and the kill switch.
 
 The tun coalesces the packets the mesh writes into the host, TCP on every kernel
 and UDP where the kernel takes UDP segmentation offload on a tun, from Linux
-6.2. The daemon turns neither off, so two kernel bugs reach it:
+6.2. The daemon turns neither off, so three kernel bugs reach it:
 
 - Linux 5.15.165 and 5.15.166, 6.1.103 to 6.1.106, 6.6.44 and 6.6.45, and 6.10.3
   and 6.10.4 carry
@@ -169,6 +169,18 @@ and UDP where the kernel takes UDP segmentation offload on a tun, from Linux
   for a vxlan or geneve interface on the host is lost after the tun takes it,
   and no counter of the daemon's sees the loss. The fix is 6.8.5 or later, or
   6.6.26 or later on 6.6.
+- Linux 6.2 to 6.4.6 carries
+  [`1fd54773c267`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=1fd54773c26787b9aea80e2f62c7d0780ea444d0)
+  without its fix,
+  [`9840036786d9`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=9840036786d90cea11a90d1f30b6dc003b34ee67).
+  A coalesced UDP write the host forwards out of an interface with
+  `tx-udp-segmentation` on in `ethtool -k` can leave cut into pieces that are
+  not its datagrams: only the first holds a UDP header, with the length of the
+  whole write. No counter of the daemon's sees the loss. The range, the
+  interface and how the write is cut are read from the kernel's source. Measured
+  on 6.2.3 and 6.2.5, out of a veth: none of 64 datagrams an exit wrote to the
+  tun in such writes reached a server past it, and on 6.2.5 all 64 did once the
+  tun took each alone. The fix is 6.4.7 or later.
 
 ## macOS
 
