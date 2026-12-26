@@ -75,10 +75,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@2026.1221.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1223.0
         with:
           system: x86_64-linux
-          reclaim: "false"
+          reclaim: "off"
       - name: Sweeps
         id: sweeps
         env:
@@ -108,10 +108,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set Up Nix
-        uses: stepbrobd/atelier/.github/actions/atelier@2026.1221.0
+        uses: stepbrobd/atelier/.github/actions/atelier@2026.1223.0
         with:
           system: x86_64-linux
-          reclaim: "false"
+          reclaim: "off"
       - name: Revisions
         id: revisions
         env:

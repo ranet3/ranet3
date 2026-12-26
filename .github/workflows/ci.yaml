@@ -18,7 +18,7 @@ jobs:
     # a branch of this repository already runs on its push, at the commit that lands and not at a merge of it
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     # by commit, since actions.lock covers no workflow called from another repository
-    uses: stepbrobd/atelier/.github/workflows/discover.yaml@c422861025fe46291cf609915affc1d969c937a5 # 2026.1221.0
+    uses: stepbrobd/atelier/.github/workflows/discover.yaml@7aff4e8555c581b37fe79c804c9df3347c608a8d # 2026.1223.0
     with:
       # what a fork builds never reaches the cache
       push: ${{ github.event_name != 'pull_request' }}
