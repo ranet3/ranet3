@@ -152,13 +152,19 @@ func judgeReset(marker *TrustMarker, held, offered *TrustHeld, notPersisted []tr
 	if floor == 0 {
 		facts.FloorStatus = "floor not yet recorded"
 	}
-	if entry != 0 && held.Verified.Payload.Height > entry {
-		facts.StoredHeightStatus = "stored height above the entry's"
-	}
+	facts.StoredHeightStatus = storedHeightStatus(held, entry)
 	if offered != nil && held.Verified.Payload.Mesh != offered.Verified.Payload.Mesh {
 		facts.FileMeshStatus = "file of another mesh"
 	}
 	return facts
+}
+
+// storedHeightStatus compares held, whose signer is compromised, with the height of that signer's auth.revoked entry, 0 for none
+func storedHeightStatus(held *TrustHeld, entry uint64) string {
+	if entry != 0 && held.Verified.Payload.Height > entry {
+		return "stored height above the entry's"
+	}
+	return ""
 }
 
 func trustReadiness(marker *TrustMarker, held *TrustHeld, notPersisted []trustdoc.CompromisedKey) (ready, waits string) {
@@ -247,6 +253,10 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 			for _, configured := range cfg.Auth.Revoked {
 				if configured.Key == entry.Key {
 					entry.Entry = control.TrustEntry(configured.Height)
+					// the facts of a refused load compare with that load's entry, which this status does not show
+					if held != nil && bytes.Equal(item.Key.DER, held.Verified.Key.DER) {
+						status.StoredHeightStatus = storedHeightStatus(held, configured.Height)
+					}
 					break
 				}
 			}
@@ -265,7 +275,7 @@ func (r TrustResult) Status(cfg *config.Config) *control.TrustStatus {
 	}
 	if r.resetFacts != (resetFacts{}) {
 		status.Reset = &control.TrustReset{Ready: r.ResetReady, Waits: r.ResetWaits}
-		status.FloorStatus, status.StoredHeightStatus, status.FileMeshStatus = r.FloorStatus, r.StoredHeightStatus, r.FileMeshStatus
+		status.FloorStatus, status.FileMeshStatus = r.FloorStatus, r.FileMeshStatus
 	}
 	if r.Refused != nil {
 		status.Refused = &control.TrustRefusalView{

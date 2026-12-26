@@ -138,7 +138,7 @@ func readTrustFile(file *os.File, path string, limit int) ([]byte, error) {
 }
 
 func readTrustStore(path string) (trustdoc.StoreImage, []byte, bool, error) {
-	raw, err := readTrustBytes(path, trustdoc.MaxStoreBytes)
+	raw, err := readStoreFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return trustdoc.StoreImage{}, nil, false, nil
 	}
