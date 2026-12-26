@@ -268,17 +268,18 @@ func TestScheduledChildRekeySelectsTargetAtSlotRelease(t *testing.T) {
 
 func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		forced   bool
+		name string
+		// forced and counted are SAs by their generations, of which the current one is 1
+		forced   any
 		counted  any
 		unlisted bool
 		want     bool
 	}{
-		{"forced unlisted", true, nil, true, true},
-		{"forced listed", true, uint64(1), false, false},
-		{"retry counted", false, uint64(1), false, true},
-		{"retry replaced", false, uint64(0), false, false},
-		{"retry unlisted replacement", false, uint64(0), true, true},
+		{"forced unlisted", uint64(1), nil, true, true},
+		{"forced listed", uint64(1), uint64(1), false, false},
+		{"retry counted", nil, uint64(1), false, true},
+		{"retry replaced", nil, uint64(0), false, false},
+		{"retry unlisted replacement", nil, uint64(0), true, true},
 	} {
 		for _, move := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/moved_%t", tt.name, move), func(t *testing.T) {
@@ -286,7 +287,7 @@ func TestScheduledChildRekeySelectsForcedAndRetryTargets(t *testing.T) {
 				s := work.session
 				advanceScheduledChild(s)
 				r.forced, r.counted = tt.forced, tt.counted
-				if !r.forced {
+				if r.forced == nil {
 					r.failures = 1
 				}
 				if tt.unlisted {

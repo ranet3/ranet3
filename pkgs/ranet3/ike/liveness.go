@@ -45,6 +45,8 @@ type localRequest struct {
 	answered chan struct{}
 	// If set, wentOut receives the attempt's first handoff time when a datagram first succeeds locally.
 	wentOut func(time.Time)
+	// starts, where set, runs on Run's goroutine before the request takes its Message ID, and its error keeps the request from starting
+	starts func() error
 	// claimed, where set, runs once the request holds its Message ID and before its first send, which may block on the socket, and never where the request does not start
 	claimed func()
 	// The floor shortcut needs negotiated fragmentation and a sealed request that fits the family floor.
@@ -109,8 +111,9 @@ type rekeySchedule struct {
 	due      bool
 	failures uint
 	lastErr  error
-	// forced marks a rekey the lists asked for, which runs only while they still leave out its SA, or once that SA is gone
-	forced bool
+	// forced is the SA the lists asked a rekey of, nil where they asked for none, and it can be one the schedule does not count yet, while another rekey holds the slot
+	// that rekey runs only while they still leave out the SA, or once the SA is gone
+	forced any
 	// waiting belongs to a Child worker until settlement supersedes it or the slot opens
 	waiting bool
 }
@@ -151,7 +154,7 @@ func (w *scheduledChildRekey) selectTarget(schedule *rekeySchedule) bool {
 	target := w.session.currentChildGeneration()
 	child, _, _ := w.session.unlisted()
 	// a forced rekey runs only while the lists leave out its SA, and once the peer deleted that SA a creation is due whatever they hold
-	if (schedule.forced && w.session.Child().LocalSPI != 0 || schedule.counted != target) && child == "" {
+	if (schedule.forced != nil && w.session.Child().LocalSPI != 0 || schedule.counted != target && schedule.forced != target) && child == "" {
 		return false
 	}
 	w.target = target
@@ -351,7 +354,7 @@ func (r *rekeySchedule) reset(delay time.Duration) {
 
 // a forced or retry deadline does not carry over to a replacement
 func (s *Session) rearm(schedule *rekeySchedule) error {
-	schedule.forced, schedule.failures, schedule.lastErr = false, 0, nil
+	schedule.forced, schedule.failures, schedule.lastErr = nil, 0, nil
 	counted := schedule.current()
 	if schedule.interval == 0 {
 		schedule.timer.Stop()
@@ -404,7 +407,11 @@ func (s *Session) settleChildRekeys(schedule *rekeySchedule, ended []childOutcom
 		return false, nil
 	}
 	s.childRestored = false
-	if changed {
+	switch {
+	case changed && schedule.forced == generation:
+		// the lists left out the SA that came in while another rekey held the slot, so the rekey they asked for stands, once the peer deleted that SA too
+		schedule.counted, schedule.failures, schedule.lastErr = generation, 0, nil
+	case changed:
 		if err := s.rearm(schedule); err != nil {
 			return false, err
 		}
@@ -590,7 +597,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				}
 			} else {
 				_, ikeSA, _ := s.unlisted()
-				start = (!schedule.forced && !schedule.replaced()) || ikeSA != ""
+				start = (schedule.forced == nil && !schedule.replaced()) || ikeSA != ""
 			}
 			if start {
 				startRekey(schedule)
@@ -605,8 +612,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	// RFC 7296 section 2.8.1: "To reduce the probability of this happening, the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
 	// two ends reloading the same lists at once would otherwise rekey the SA at once and refuse each other's rekey
 	// a schedule backing off from a failed rekey retries on its timer with the lists in force then
-	force := func(schedule *rekeySchedule, sa, suite string) error {
-		if suite == "" || schedule == running || schedule.due || schedule.forced || schedule.failures > 0 {
+	// one that runs, is due or backs off keeps its time for the SA it counts, and an SA on that came in meanwhile is owed a rekey of its own
+	force := func(schedule *rekeySchedule, sa, suite string, on any) error {
+		if suite == "" || schedule.forced == on || schedule.counted == on && (schedule == running || schedule.due || schedule.failures > 0) {
 			return nil
 		}
 		delay, err := s.drawRekeyJitter()
@@ -617,7 +625,11 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		if !schedule.deadline.IsZero() {
 			delay = min(delay, max(time.Until(schedule.deadline), 0))
 		}
-		schedule.forced = true
+		// a schedule may be without a deadline while its own rekey holds the slot, so the margin itself bounds the rekey of an SA that came in meanwhile
+		if end, ok := schedule.lifetimeEnd(); ok {
+			delay = min(delay, max(time.Until(end.Add(-s.timing.RekeyMargin)), 0))
+		}
+		schedule.forced = on
 		schedule.reset(delay)
 		s.emit("ike.suite.unlisted", slog.String("sa", sa), slog.String("suite", suite), slog.String("action", "rekey"))
 		return nil
@@ -643,20 +655,22 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			replace(ErrPQUnmet, sa, suite)
 			return nil, nil
 		}
+		// a replacement installed during the check must not inherit what it finds
+		generation := s.currentChildGeneration()
 		child, ikeSA, prf := s.unlistedBy(lists)
 		// no rekey changes the PRF
 		if prf {
 			replace(ErrPRFUnlisted, "ike", ikeSA)
 			return nil, nil
 		}
-		if err := force(ikeSchedule, "ike", ikeSA); err != nil {
+		if err := force(ikeSchedule, "ike", ikeSA, ikeSchedule.counted); err != nil {
 			return ikeSchedule, err
 		}
 		// RFC 7296 section 2.17: "KEYMAT = prf+(SK_d, Ni | Nr)"
 		// a Child SA rekeys once the IKE SA it takes SK_d from holds listed transforms
 		// or once that IKE SA's rekey failed
 		if ikeSA == "" || ikeSchedule.failures > 0 {
-			if err := force(childSchedule, "child", child); err != nil {
+			if err := force(childSchedule, "child", child, generation); err != nil {
 				return childSchedule, err
 			}
 		}
@@ -1247,6 +1261,11 @@ func (s *Session) startRequest(req *localRequest) (*pendingRequest, error) {
 	// a peer rekey may replace the context after a local caller queued work, and an SA the peer is deleting takes no new negotiation
 	if req.exchange == CREATE_CHILD_SA && retired {
 		return nil, fmt.Errorf("ike: IKE SA changed before Child SA exchange started")
+	}
+	if req.starts != nil {
+		if err := req.starts(); err != nil {
+			return nil, err
+		}
 	}
 	context.localMIDMu.Lock()
 	defer context.localMIDMu.Unlock()
