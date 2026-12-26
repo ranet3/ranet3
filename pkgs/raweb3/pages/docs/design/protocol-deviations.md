@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-24
+updated: 2026-12-27
 order: 20
 ---
 
@@ -360,7 +360,7 @@ session emits `ike.answer` for every matched response. If the question failed or
 the observation is missing, invalid or stale, the session keeps the previous
 `seen` data and emits no `ike.seen`. A network change sets `NAT` to `unknown`
 even for a session whose handshake was still under way. The change does not
-trigger another question. Run `ranet3 debug nat` to ask again.
+trigger another question. Run `ranet3 debug nat --all` to ask again.
 
 ## Endpoint updates
 
@@ -414,10 +414,12 @@ result for this node in each session.
 Where the dialing end keeps the endpoint of a peer that has moved, its ESP
 packets and its own requests go to the old address and are lost. It still
 answers the peer's requests at their source, so the peer's liveness checks
-succeed and the peer does not dial. While the peer's ESP packets arrive, the
-dialing end's own check does not fall due either. What it sends to the peer over
-that session then stays lost until the session ends, as a rule because the Child
-SA is not rekeyed. At
+succeed and the peer does not dial. While the peer's ESP packets arrive and the
+dialing end's `cap.crypto.replay` is not 0, its own check does not fall due
+either. What it sends to the peer over that session then stays lost until the
+session ends, unless the peer's answer to a [question](#the-address-a-peer-sees)
+that reached it before it moved sets `NAT` to `none`. The session ends as a rule
+because the Child SA is not rekeyed. At
 [the defaults](../configuration-reference.md#capcryptorekey) each end's rekey
 falls due 54 to 55 minutes after the Child SA was made. If the dialing end's
 falls due first, it goes unanswered, and the dialing end refuses the peer's
@@ -430,12 +432,14 @@ and the interval begins again, so the loss can last for several of them.
 
 A dialing end that is behind no NAT can lose a peer this way too, since a change
 of its own network leaves its `NAT` at `unknown`. To end the loss sooner, run
-[`ranet3 redial <peer>`](../control-socket.md#acting-on-a-running-node) on the
-dialing end, which closes the session and dials the peer's
-[endpoint](../trust.md#endpoint) at once. That helps where the endpoint in the
-trust document gives the peer's new address, as a hostname can. Where it does
-not, the dial fails, and nothing passes either way until the peer dials this
-node.
+[`ranet3 redial <session>`](../control-socket.md#acting-on-a-running-node) on
+the dialing end, with the path `ranet3 sessions` shows. It closes that session
+and has this node's dialer for the peer dial at once. Under a node name the
+dialer [chooses the endpoint again](../configuration-reference.md#dial), so it
+can be another than that session's. A node's name closes every session with that
+node. The redial helps where the [endpoint](../trust.md#endpoint) it dials gives
+the peer's new address, as a hostname can. Where it does not, the dial fails,
+and nothing passes either way until the peer dials this node.
 
 Where a NAT lets nothing in from the peer's new address, the dialing end hears
 nothing, and its check ends the session after 72 to 82 seconds of silence.
