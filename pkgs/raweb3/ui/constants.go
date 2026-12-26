@@ -4,6 +4,8 @@
 package ui
 
 const (
+	// crop the app tile to the ink and a 28px inset for inline marks
+	markBox = "117 117 790 790"
 	// OGWidth and OGHeight are the size of the Open Graph image ui draws and
 	// the page head declares, which a page's own image matches
 	OGWidth, OGHeight = 1200, 630

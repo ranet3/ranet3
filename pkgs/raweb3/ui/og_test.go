@@ -33,3 +33,19 @@ func TestNewCardTakesTheLargestSizeThatFitsAndBalancesTheLines(t *testing.T) {
 		t.Error("NewCard fits a title of 150 characters")
 	}
 }
+
+func TestShareImagesUseSameAbsoluteAddress(t *testing.T) {
+	site := Site{URL: "https://example.org"}
+	for _, image := range []string{"", "/a/og.png"} {
+		var head strings.Builder
+		if err := Head(site, Page{Image: image}).Render(t.Context(), &head); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"og:image", "twitter:image"} {
+			address := field + `" content="` + site.URL + image + `"`
+			if image == "" && strings.Contains(head.String(), field) || image != "" && !strings.Contains(head.String(), address) {
+				t.Errorf("wrong %s for %q in %s", field, image, head.String())
+			}
+		}
+	}
+}

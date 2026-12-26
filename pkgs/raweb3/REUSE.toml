@@ -9,3 +9,9 @@ path = ["go.sum", "gomod2nix.toml"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Yifei Sun"
 SPDX-License-Identifier = "FSL-1.1-ALv2"
+
+[[annotations]]
+path = ["static/assets/*.svg", "static/assets/*.webp"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Yifei Sun"
+SPDX-License-Identifier = "CC-BY-4.0"

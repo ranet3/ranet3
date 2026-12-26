@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Yifei Sun
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-// Package ui holds what raweb3's pages take: the head, the stylesheet and the
-// logo mark in SVG on every page, the logo mark in text where a page places it,
-// and the Open Graph image drawn for each markdown page whose frontmatter names
-// no image of its own.
+// Package ui holds the site header, page metadata, charts and Open Graph images.
 package ui
 
 import "time"
@@ -20,31 +17,6 @@ type Site struct {
 	Nav []Link
 	// Feed is the absolute path of the site's Atom feed, empty when it has none
 	Feed string
-	// Footer ends every page, with CTA's button beside its title
-	CTA    Link
-	Footer Footer
-}
-
-// Footer is a title beside the button, above the facts of the protocol stack
-// and those of the project.
-type Footer struct {
-	Title   string
-	Stack   []Fact
-	Project []Fact
-}
-
-// Fact is a label and its text, in parts joined by spaces.
-type Fact struct {
-	Label string
-	Parts []Part
-}
-
-// Part is a run of text, a link when Href is set. A cited part links the
-// standard the text before it follows, set in parentheses.
-type Part struct {
-	Text string
-	Href string
-	Cite bool
 }
 
 // Link is a title and the address it leads to.

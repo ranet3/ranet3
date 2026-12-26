@@ -1,16 +1,14 @@
 <!-- SPDX-FileCopyrightText: 2026 Yifei Sun -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-<!-- nord-0, nord-6 and nord-8 of ui/style.css, written out since a favicon reads no variable -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <rect width="100" height="100" fill="#2E3440" />
-  <g transform="translate(14 14) scale(.72)" fill="none" stroke="#ECEFF4"
-    stroke-width="6" stroke-linecap="round">
-    <path d="M89.45 43.39A40 40 0 1 1 75.45 19.14" opacity=".5" />
-    <path d="M26.07 48.23A24 24 0 1 1 39.57 71.61" />
-    <g fill="#ECEFF4" stroke="none">
-      <path d="M77.64 30a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
-      <path d="M22.72 62a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0" />
-      <path d="M41 50a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" fill="#88C0D0" />
-    </g>
-  </g>
+<!-- trim the app tile's margin at tab sizes -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 72 880 880">
+  <rect width="1024" height="1024" fill="#2E3440" />
+  <path fill="#A7AEBD"
+    d="M852.491 375.052 A367 367 0 1 1 683.789 187.689 A23 23 0 0 1 662.257 228.338 A321 321 0 1 0 809.814 392.217 A23 23 0 0 1 852.491 375.052 Z" />
+  <path fill="#ECEFF4"
+    d="M276.404 562.748 A241 241 0 1 1 461.252 747.596 A27 27 0 0 1 472.623 694.807 A187 187 0 1 0 329.193 551.377 A27 27 0 0 1 276.404 562.748 Z" />
+  <path fill="#ECEFF4"
+    d="M715.642 281.819 a52 52 0 1 0 104 0 a52 52 0 1 0 -104 0 Z M311.679 663.321 a49 49 0 1 0 98 0 a49 49 0 1 0 -98 0 Z" />
+  <path fill="#88C0D0"
+    d="M422.000 512.000 a90 90 0 1 0 180 0 a90 90 0 1 0 -180 0 Z" />
 </svg>
