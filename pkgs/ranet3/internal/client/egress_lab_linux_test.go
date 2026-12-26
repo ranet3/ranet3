@@ -69,7 +69,7 @@ var (
 	labDefaults = map[int]netip.Prefix{4: netip.MustParsePrefix("0.0.0.0/0"), 6: netip.MustParsePrefix("::/0")}
 )
 
-// an exit in a namespace of its own, started through New with the border, the reconciler and the translator main builds, holds the tun, the uplink and the loopback and no other link
+// an exit in a namespace of its own, started through New with the border, the reconciler and the translator main builds, holds the tun, the uplink and the links of every new namespace and no other link
 // a synthetic leaf's packets of each family, steered through its egress SID and sent through the default it advertises, leave its one tun and its uplink translated to the exit's uplink address
 // a route sending a lookup's address back into the tun, a rule sending the leaf's address out of the uplink and IPv4 forwarding off on the tun each hold their family not ready with the reason naming it
 // and the rule with strict reverse path filtering on the tun holds IPv4 by its forward lookup, naming the filter
@@ -200,19 +200,24 @@ func TestTUNExitEgressesBothModesThroughItsOneTun(t *testing.T) {
 	})
 
 	t.Run("the exit's links", func(t *testing.T) {
-		var names []string
-		if err := exit.Do(func() error {
-			links, err := net.Interfaces()
-			for _, link := range links {
-				names = append(names, link.Name)
-			}
+		var names, every []string
+		if err := exit.Do(func() (err error) {
+			names, err = linkNames()
 			return err
 		}); err != nil {
 			t.Fatalf("list the exit's links: %v", err)
 		}
-		slices.Sort(names)
-		if want := []string{labTUN, "labx", "lo"}; !slices.Equal(names, want) {
-			t.Errorf("the exit holds the links %v, want %v, the tun, the uplink and the loopback alone", names, want)
+		// beside the loopback, the kernel makes the fallback device of each tunnel module it has loaded in every namespace, at the default of net.core.fb_tunnels_only_for_init_net
+		if err := netnstest.StartThread(t).Do(func() (err error) {
+			every, err = linkNames()
+			return err
+		}); err != nil {
+			t.Fatalf("list the links of a new namespace: %v", err)
+		}
+		made := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(every, name) })
+		slices.Sort(made)
+		if want := []string{labTUN, "labx"}; !slices.Equal(made, want) {
+			t.Errorf("the exit holds the links %v beside those of a new namespace, want %v, the tun and the uplink alone", made, want)
 		}
 	})
 
