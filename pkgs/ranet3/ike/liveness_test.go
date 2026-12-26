@@ -1642,6 +1642,76 @@ func unsendableMux(t *testing.T) *transport.Mux {
 	return mux
 }
 
+func TestDeleteIKEAfterInvalidSyntaxSendsNothing(t *testing.T) {
+	bubble.Run(func(t *testing.T) { testDeleteIKEAfterInvalidSyntax(t, 0) })(t)
+}
+
+func testDeleteIKEAfterInvalidSyntax(t *testing.T, probeID uint32) {
+	t.Helper()
+	s, peer, _ := probedSession(t)
+	ctx := s.current
+	ctx.nextLocalMID = probeID
+	if err := s.mux.RegisterIKE(ctx.spiI); err != nil {
+		t.Fatal(err)
+	}
+	run := runSession(t, s)
+	s.Probe()
+	_, request, _ := readOwnRequest(t, s, peer)
+	if request.MessageID != probeID {
+		t.Fatalf("probe took Message ID %d, want %d", request.MessageID, probeID)
+	}
+	// an unbuffered reply holds endNextSends between clearing serving and closing the mux
+	synctest.Wait()
+	reply := make(chan nextSend)
+	s.nextSendMu.Lock()
+	s.nextSendAsks = append(s.nextSendAsks, reply)
+	s.nextSendMu.Unlock()
+	defer func() {
+		if reply != nil {
+			s.mux.Close()
+			select {
+			case <-reply:
+			case <-run:
+			case <-time.After(answerBudget):
+				t.Error("Run did not finish its pending reply")
+			}
+		}
+	}()
+	answerOwnRequest(t, s, peer, request, invalidSyntaxAnswer)
+	synctest.Wait()
+	next := probeID + 1
+	if s.serving.Load() || s.mux.IsClosed() || ctx.nextLocalMID != next {
+		t.Fatalf("Run did not stop serving with the mux open and Message ID %d next", next)
+	}
+	iv := ctx.sendIV.Load()
+	err := s.DeleteIKE()
+	if next == maxMessageID && !s.mux.IsClosed() {
+		t.Error("DeleteIKE left the mux open at the last Message ID")
+	}
+	<-reply
+	reply = nil
+	if next == maxMessageID {
+		const want = "ike: the last Message ID is reserved, so no Delete was sent"
+		if !errors.Is(err, errMessageIDExhausted) || err.Error() != want {
+			t.Errorf("DeleteIKE returned %v, want %q", err, want)
+		}
+	}
+	if ctx.nextLocalMID != next || ctx.sendIV.Load() != iv {
+		t.Errorf("Delete left Message ID %d and IV %d, want %d and %d", ctx.nextLocalMID, ctx.sendIV.Load(), next, iv)
+	}
+	if err := endedWithin(t, run, "Run"); !errors.Is(err, errAnsweredInvalidSyntax) {
+		t.Errorf("Run returned %v, want %v", err, errAnsweredInvalidSyntax)
+	}
+	for _, raw := range peerReads(t, peer, quietPeriod) {
+		message, err := DecodeMessage(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner, err := DecryptMessage(ctx.suite, ctx.skei, raw, message)
+		t.Errorf("sent Message ID %#x, IKE Delete %v (%v), want no packet", message.Header.MessageID, deletesIKE(inner), err)
+	}
+}
+
 func TestMessageIDExhaustionCannotWrap(t *testing.T) {
 	t.Run("local request", bubble.Run(func(t *testing.T) {
 		mux, _ := lifecycleMuxes(t)
@@ -1662,6 +1732,8 @@ func TestMessageIDExhaustionCannotWrap(t *testing.T) {
 			t.Fatal("IKE SA remained open at local Message ID exhaustion")
 		}
 	}))
+
+	t.Run("direct Delete", bubble.Run(func(t *testing.T) { testDeleteIKEAfterInvalidSyntax(t, maxMessageID-1) }))
 
 	t.Run("peer request", bubble.Run(func(t *testing.T) {
 		mux, elsewhere := lifecycleMuxes(t)

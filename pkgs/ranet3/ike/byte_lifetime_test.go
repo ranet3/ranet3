@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
@@ -32,6 +33,61 @@ func TestChildByteLimitReachesInstalledSA(t *testing.T) {
 	if installed.ByteLimit != 72 || s.Child().ByteLimit != 72 {
 		t.Fatalf("the installed Child SA has byte limits %d and %d, want 72", installed.ByteLimit, s.Child().ByteLimit)
 	}
+}
+
+func TestSessionNamesFirstChildLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second func(*Session, uint32, uint64)
+		reason, cause string
+	}{
+		{"bytes", (*Session).ChildBytesSpent, (*Session).ChildInboundSequenceSpent, "byte lifetime", "reached its byte lifetime"},
+		{"inbound", (*Session).ChildInboundSequenceSpent, (*Session).ChildBytesSpent, "sequence space", "ran out of sequence numbers"},
+		{"outbound", (*Session).ChildSequenceSpent, (*Session).ChildBytesSpent, "sequence space", "ran out of sequence numbers"},
+	} {
+		t.Run(tc.name, bubble.Run(func(t *testing.T) {
+			lines := recordLines(t)
+			pair := dialRefusing(t, func(cfg *PeerConfig) { cfg.ChildByteLimit = 4096 }, func(s, _ *Session) {
+				child := s.Child()
+				tc.first(s, child.LocalSPI, child.Serial)
+				tc.second(s, child.LocalSPI, child.Serial)
+			})
+			err := pair.ended(t, "the spent Child SA did not end the session")
+			if err == nil || !strings.Contains(err.Error(), tc.cause) {
+				t.Errorf("Run returned %v, want %q", err, tc.cause)
+			}
+			const message = "ike deleting the IKE SA"
+			if got := lines.said(slog.LevelWarn, message, "reason"); len(got) != 1 || got[0].String() != tc.reason {
+				t.Errorf("logged reasons %v, want %q once", got, tc.reason)
+			}
+			if got := lines.said(slog.LevelWarn, message, "err"); len(got) != 1 || !strings.Contains(got[0].String(), tc.cause) {
+				t.Errorf("logged errors %v, want %q", got, tc.cause)
+			}
+			want := "ike.sa.closed " + dialedPair + " sa=child reason=" + tc.reason
+			if got := pair.dialed.recorded(); !slices.Contains(got, want) || recordedKind(pair.dialed, "ike.sa.closed") != 1 {
+				t.Errorf("recorded %q, want %q once", got, want)
+			}
+		}))
+	}
+}
+
+func TestChildByteLifetimeKeepsRekeyRejection(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		pair := dialRefusing(t, func(cfg *PeerConfig) { cfg.ChildByteLimit = 4096 }, refuseRekeys)
+		s := pair.initiator
+		err := s.RekeyChildProactively()
+		rejected, ok := errors.AsType[*rejectedError](err)
+		if !ok || rejected.notify.Type != N_TEMPORARY_FAILURE {
+			t.Fatalf("Child SA rekey returned %v, want TEMPORARY_FAILURE", err)
+		}
+		synctest.Wait()
+		child := s.Child()
+		s.ChildBytesSpent(child.LocalSPI, child.Serial)
+		ended := pair.ended(t, "the session went on after the Child SA reached its byte lifetime")
+		if !errors.Is(ended, rejected) || !strings.Contains(ended.Error(), "reached its byte lifetime") {
+			t.Errorf("Run returned %v, want the byte lifetime wrapping %v", ended, rejected)
+		}
+	})(t)
 }
 
 func TestTimeAndByteLifetimesUseTheEarlierLimit(t *testing.T) {
@@ -66,7 +122,7 @@ func TestTimeAndByteLifetimesUseTheEarlierLimit(t *testing.T) {
 					t.Fatalf("byte limit did not stop sending: %v", err)
 				}
 				s.ChildBytesSpent(child.LocalSPI, child.Serial)
-				if !s.currentChildSpent() {
+				if s.currentChildLimit() != childByteLimit {
 					t.Fatal("the byte lifetime did not end the Child SA")
 				}
 				if err := s.expireChild(started.Add(time.Minute)); err != nil {
@@ -88,7 +144,7 @@ func TestTimeAndByteLifetimesUseTheEarlierLimit(t *testing.T) {
 }
 
 // RFC 7296 section 2.8: "If an SA has expired or is about to expire and rekeying attempts using the mechanisms described here fail, an implementation MUST close the IKE SA and any associated Child SAs and then MAY start new ones."
-// the current Child SA's byte lifetime runs out and then the draining SA it replaced reports its own, both before Run reads either, as one receive batch over both SAs does, and with no rekey running the session closes the IKE SA
+// one receive batch can report different limits on the current and draining SAs before Run reads either
 func TestSpentChildSAClosesTheIKESAThoughTheSAItReplacedReportsAfterIt(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		pair := dialRefusing(t, func(cfg *PeerConfig) {
@@ -108,11 +164,11 @@ func TestSpentChildSAClosesTheIKESAThoughTheSAItReplacedReportsAfterIt(t *testin
 		// Run reads the marks under childMu, so holding it puts both reports ahead of Run's read
 		pair.initiator.childMu.Lock()
 		pair.initiator.ChildBytesSpent(made.LocalSPI, made.Serial)
-		pair.initiator.ChildBytesSpent(old.LocalSPI, old.Serial)
+		pair.initiator.ChildInboundSequenceSpent(old.LocalSPI, old.Serial)
 		pair.initiator.childMu.Unlock()
-		err := pair.ended(t, "the session went on with its Child SA's bytes spent and no rekey running once the SA it replaced reported its own")
-		if err == nil || !strings.Contains(err.Error(), "before a rekey replaced it") {
-			t.Errorf("the session ended with %v, want its spent Child SA closing the IKE SA", err)
+		err := pair.ended(t, "the session went on after the current Child SA reached its byte lifetime")
+		if err == nil || !strings.Contains(err.Error(), "reached its byte lifetime") {
+			t.Errorf("the session ended with %v, want the current Child SA's byte lifetime", err)
 		}
 	})(t)
 }
@@ -129,13 +185,13 @@ func TestReplacedSAMadeCurrentAgainStaysSpent(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		s, _, _, old, made, _ := heldSession(t)
 		s.ChildBytesSpent(old.LocalSPI, old.Serial)
-		if s.currentChildSpent() {
+		if s.currentChildLimit() != childUnspent {
 			t.Fatal("the session reads the new SA as spent once the SA it replaced reported its own")
 		}
 		if spis, err := s.deleteChildren([]uint32{made.RemoteSPI}); err != nil || !slices.Equal(spis, []uint32{made.LocalSPI}) {
 			t.Fatalf("the peer's Delete of the SA its rekey made was answered with %08x, %v, want that SA's SPI", spis, err)
 		}
-		if !s.currentChildSpent() {
+		if s.currentChildLimit() != childByteLimit {
 			t.Error("the replaced SA made current again lost its spent mark")
 		}
 	})(t)
@@ -157,7 +213,7 @@ func TestDrainingSAPastItsByteLifetimeIsLoggedOnce(t *testing.T) {
 				wakes++
 			default:
 			}
-			if s.currentChildSpent() {
+			if s.currentChildLimit() != childUnspent {
 				t.Fatal("the session reads its current SA as spent once a draining SA reported its own")
 			}
 		}
@@ -198,7 +254,7 @@ func TestLaterChildSAUnderASpentSAsSPIStartsUnspent(t *testing.T) {
 		if later.Serial == first.Serial {
 			t.Fatalf("the session installed two Child SAs under %08x with serial %d", first.LocalSPI, first.Serial)
 		}
-		if s.currentChildSpent() {
+		if s.currentChildLimit() != childUnspent {
 			t.Error("a later Child SA under a spent SA's SPI reads as spent")
 		}
 	})(t)
@@ -211,7 +267,7 @@ func TestRetiredSAsLateReportLeavesTheSAUnderItsSPIUnspent(t *testing.T) {
 		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
 		first, _ := reuseSPI(t, s, nil)
 		s.ChildBytesSpent(first.LocalSPI, first.Serial)
-		if s.currentChildSpent() {
+		if s.currentChildLimit() != childUnspent {
 			t.Error("a late report from the retired SA marked the later SA under its SPI")
 		}
 	})(t)
@@ -224,7 +280,7 @@ func TestLaterChildSAUnderASpentSAsSPIIsReadSpentOnceItRunsOut(t *testing.T) {
 		s := &Session{mux: mux, childSpent: make(chan struct{}, 1)}
 		_, later := reuseSPI(t, s, func(first ChildSA) { s.ChildBytesSpent(first.LocalSPI, first.Serial) })
 		s.ChildBytesSpent(later.LocalSPI, later.Serial)
-		if !s.currentChildSpent() {
+		if s.currentChildLimit() != childByteLimit {
 			t.Error("the later SA under a spent SA's SPI ran out and is not read as spent")
 		}
 	})(t)
@@ -246,7 +302,7 @@ func TestSpentMarksLastNoLongerThanTheirSAs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !s.currentChildSpent() {
+			if s.currentChildLimit() != childByteLimit {
 				t.Fatalf("spent Child SA %d is not read as spent", i)
 			}
 		}
@@ -284,13 +340,13 @@ func TestReusedSPIsKeepMarksOnlyForTheSAsHeld(t *testing.T) {
 			for _, late := range retired {
 				s.ChildBytesSpent(late.LocalSPI, late.Serial)
 			}
-			s.currentChildSpent()
+			s.currentChildLimit()
 			s.spentMu.Lock()
 			got := slices.Clone(s.spentSAs)
 			s.spentMu.Unlock()
 			want := make([]spentChild, 0, len(held))
 			for _, sa := range held {
-				want = append(want, spentChild{sa.LocalSPI, sa.Serial})
+				want = append(want, spentChild{spi: sa.LocalSPI, limit: childByteLimit, serial: sa.Serial})
 			}
 			if len(got) != len(want) || slices.ContainsFunc(want, func(sa spentChild) bool { return !slices.Contains(got, sa) }) {
 				t.Fatalf("%s: the session keeps marks %v, want %v", step, got, want)

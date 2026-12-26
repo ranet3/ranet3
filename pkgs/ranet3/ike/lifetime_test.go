@@ -1031,7 +1031,7 @@ func TestPeerLastSequenceNumberIsLoggedOncePerSA(t *testing.T) {
 	default:
 		t.Error("the inbound SA that took the peer's last sequence number did not wake the session")
 	}
-	if !s.currentChildSpent() {
+	if s.currentChildLimit() != childSequenceLimit {
 		t.Error("the session reads its Child SA as not spent once its inbound SA took the peer's last sequence number")
 	}
 	var lines []string

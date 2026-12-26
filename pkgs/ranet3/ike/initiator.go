@@ -210,7 +210,8 @@ type Session struct {
 	rechecks chan struct{}
 	// sendFailures counts failed IKE sends since the last that went out, and only Run's goroutine touches it
 	sendFailures int
-	// answeredInvalidSyntax is set once the peer answers a request on the current IKE SA with INVALID_SYNTAX, after which Run returns, and only Run's goroutine touches it
+	// Run sets answeredInvalidSyntax on the current IKE SA and returns on the peer's INVALID_SYNTAX
+	// a direct Delete reads it only with serveMu held and serving false
 	answeredInvalidSyntax bool
 	// endedBy is the first reason the session ended for, an ending of Run's own or a message of the peer's that closed the mux, which Run returns in place of the mux's own error, and only Run's goroutine touches it
 	endedBy error
