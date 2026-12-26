@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-24
+updated: 2026-12-27
 order: 45
 ---
 
@@ -1324,6 +1324,27 @@ without an earlier exception meet the counted drop. The separate
   `self4` and `self6` hold the prefixes 5445 names but the carve-outs, `from4`
   and `from6` the source prefixes 5430 names, and `tcpports` and `udpports` the
   ranges `inbound` lists. The rules and sets come from one derivation each pass.
+- The [far end](platforms.md#moving-hosts) of a point-to-point link, such as a
+  PPP server's address or the peer address of another VPN's tunnel, is no
+  connected network here, and neither is a network routed through such a link.
+  Outside the overlay `lan4` and `lan6` hold one only where they hold a
+  connected network it lies in. What the host sends to any other, or forwards
+  there from a link `forward` names, meets the drop unless another line passes
+  it, inside a private range too. Neither `cap.exit.lan` nor `forward` adds such
+  a network, and status does not name it as left out. Two ways reach it with the
+  switch on:
+  - Where the link can take an address whose prefix holds the network, without a
+    peer address, the network is connected and counts as above.
+  - A network [`cap.route`](configuration-reference.md#caproute) announces with
+    no source passes as this node's own prefix. The node then offers it to the
+    whole mesh, and once the link is gone, what the host sends there, or
+    forwards there from a link `forward` names, can leave by main's default, the
+    uplink's, unless a refusal of [sourced routing](#sourced-routing-on-linux)
+    answers first. This way is for a node without
+    [`cap.table.localize`](configuration-reference.md#captable), which also
+    assigns the announced prefix to the tun: a host prefix, such as the far
+    end's, is then an address of this node, and what the host sends there stays
+    on the host.
 
 On Linux the table carries no owner flag, so the kernel does not delete the
 chains with the process that wrote them. The withdrawals below describe the
