@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Yifei Sun
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package ui
+
+type Bar struct {
+	Name, Value, Range, Width string
+}
+
+templ Comparison(unit, stat string, bars []Bar) {
+	<table class="comparison" aria-label={ stat + " by dataplane (" + unit + ")" }>
+		<thead>
+			<tr>
+				<th scope="col">Dataplane</th>
+				<th aria-hidden="true">{ unit }</th>
+				<th scope="col" aria-label={ stat + " (" + unit + ")" }>{ stat }</th>
+				<th scope="col" aria-label={ "Run range (" + unit + ")" }>Run range</th>
+			</tr>
+		</thead>
+		<tbody>
+			for _, bar := range bars {
+				<tr>
+					<th scope="row">{ bar.Name }</th>
+					<td aria-hidden="true"><div><span style={ "width:" + bar.Width }></span></div></td>
+					<td>{ bar.Value }</td>
+					<td>{ bar.Range }</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
