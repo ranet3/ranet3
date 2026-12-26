@@ -9,8 +9,8 @@ analytics:
   src: https://stats.ysun.co/js/script.file-downloads.hash.outbound-links.js
   domain: ranet3.com
 nav:
-  - title: Benchmarks
-    href: /benchmarks/
+  - title: Benchmark
+    href: /benchmark/
   - title: Documentation
     href: /docs/
   - title: Contact
