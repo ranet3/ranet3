@@ -49,7 +49,7 @@ templ frame(site ui.Site, page ui.Page, unvetted bool, bodyClass string, docs ..
 					}
 					{ children... }
 					<footer>
-						<span>&copy; <span id="year"></span></span>
+						<span>&copy; <span id="year">2026</span></span>
 						<a class="arrow" href="https://github.com/ranet3/ranet3/blob/master/licenses/FSL-1.1-ALv2.txt">FSL-1.1-ALv2</a>
 					</footer>
 				</div>
@@ -204,6 +204,8 @@ templ themeScript() {
 					button.title = "Theme: " + names[mode] + ". Switch to " + names[next[mode]];
 					button.setAttribute("aria-label", button.title);
 				};
+				// another tab can have changed it before the listener below
+				apply(stored());
 				label();
 				button.addEventListener("click", () => {
 					const mode = next[root.dataset.theme];

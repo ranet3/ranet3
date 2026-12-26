@@ -365,6 +365,9 @@
       overflow: hidden;
       &:not([data-theme]) :is(body > a, .rail > .mast, .directory, .content) {
         interactivity: inert;
+        @supports not (interactivity: inert) {
+          visibility: hidden;
+        }
       }
     }
     #menu {
