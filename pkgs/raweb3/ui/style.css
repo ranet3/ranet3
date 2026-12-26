@@ -356,15 +356,28 @@
     .notice {
       anchor-name: --notice;
     }
+    /* the scroll shifts the menu after any max(), so its anchor stops at the
+       top instead */
+    :root:not([data-theme]) .notice + .layout::before {
+      content: "";
+      display: block;
+      position: sticky;
+      top: 0;
+      margin-block: -1rem 1rem;
+      anchor-name: --below;
+    }
     :root:not([data-theme]) .notice + .layout #menu {
-      position-anchor: --notice;
+      position-anchor: --below;
       top: anchor(bottom, 0px);
-      max-height: calc(100dvh - anchor-size(height, 0px));
+      max-height: calc(100dvh - anchor-size(--notice height, 0px));
     }
     html:has(#menu:popover-open) {
       overflow: hidden;
       &:not([data-theme]) :is(body > a, .rail > .mast, .directory, .content) {
         interactivity: inert;
+        @supports not (interactivity: inert) {
+          visibility: hidden;
+        }
       }
     }
     #menu {
