@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-23
+updated: 2026-12-27
 order: 35
 ---
 
@@ -1181,8 +1181,10 @@ programs' rules do beside them.
   each connected network. `lan` adds a network outside the overlay that the
   list's ranges leave out, such as
   `lan = ["198.51.100.0/24", "2001:db8:a::/64"]`. An entry takes the part of a
-  connected network it holds and adds no destination no link is connected to.
-  The order does not matter. On macOS `lan` loads and widens nothing, since
+  connected network it holds and adds no destination no link is connected to. On
+  Linux a point-to-point link's far end is
+  [no connected network](routing.md#the-kill-switch-on-linux). The order does
+  not matter. On macOS `lan` loads and widens nothing, since
   [the kill switch on macOS](routing.md#the-kill-switch-on-macos) passes every
   connected network by its own route.
 - Each `inbound` entry is `"<port>/<protocol>"` or
