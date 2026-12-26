@@ -119,18 +119,23 @@ func TestByteLifetimesOfUnlikeEndsAndFlowsAreRekeyedInTime(t *testing.T) {
 	}
 }
 
-// a sender asks at least a twentieth of the lifetime before its receiver whatever it draws, both ask with at least a tenth of it left, and the draws of two ends seldom meet
+// a sender asks at least a twentieth of the lifetime, rounded down, before its receiver whatever it draws, both ask with at least a tenth of it left, and the draws of two ends seldom meet
 func TestByteMarksPutTheSenderFirst(t *testing.T) {
-	for _, limit := range []uint64{1, 19, 20, limitedPackets * limitedPacketBytes, 1 << 30, math.MaxUint64} {
+	for _, limit := range []uint64{1, 19, 20, 79, 1279, limitedPackets * limitedPacketBytes, 1 << 30, math.MaxUint64} {
 		drawn := make(map[uint64]bool)
 		for range 1000 {
 			sent, received := byteMarks(limit)
 			if received != limit-limit/10 || sent > received-limit/20 || sent < limit-limit/5 {
 				t.Fatalf("a lifetime of %d bytes asks at %d sent and %d received", limit, sent, received)
 			}
+			// the two roundings take the mark less than 2 bytes past 85 percent
+			if most := limit/20*17 + limit%20*17/20 + 2; sent > most {
+				t.Fatalf("a lifetime of %d bytes asks at %d sent, want at most %d", limit, sent, most)
+			}
 			drawn[sent] = true
 		}
-		if limit > 1000 && len(drawn) < 100 {
+		// the mark takes one of limit/20 + 1 values
+		if limit/20 > 100 && len(drawn) < 100 {
 			t.Errorf("1000 draws under a lifetime of %d bytes gave %d marks", limit, len(drawn))
 		}
 	}

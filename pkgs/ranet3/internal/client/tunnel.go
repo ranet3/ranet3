@@ -293,7 +293,7 @@ func (t *tunnel) place(child esp.ChildSA, hold bool) error {
 }
 
 // byteMarks draws the bytes past which an SA with a byte lifetime of limit asks for a rekey, as it sends and as it receives
-// an outbound SA and the inbound SA at its peer count the same packets, so with one limit at both ends the sender asks at least a twentieth of it before the receiver, which its request leaves with nothing to ask for
+// an outbound SA and the inbound SA at its peer count the same packets, so with one limit at both ends the sender asks at least a twentieth of it, rounded down, before the receiver, which its request leaves with nothing to ask for
 // RFC 7296 section 2.8.1: "the timing of rekeying requests SHOULD be jittered (delayed by a random amount of time after the need for rekeying is noticed)."
 // the draw makes it unlikely that two ends that send at the same rate ask at once
 func byteMarks(limit uint64) (sent, received uint64) {
