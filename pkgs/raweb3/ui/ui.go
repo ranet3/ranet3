@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Yifei Sun
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-// Package ui holds the site header, page metadata, charts and Open Graph images.
+// Package ui holds the page head, its metadata, charts and Open Graph images.
 package ui
 
 import "time"
