@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-21
+updated: 2026-12-27
 order: 10
 ---
 
@@ -127,12 +127,12 @@ YAML frontmatter, rendered into templ components and styled with Tailwind.
 | Path             | What it holds                                                                                                                                                               |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pages/`         | the pages by the path they serve at: `index.md` is the front page, `docs/` holds these pages, with `design/` and `development/` beneath, and `news/` the news and its posts |
-| `site.yaml`      | the site's title and address, the `go-import` and `go-source` metas, the analytics, the header links, the call to action and the footer's facts                             |
+| `site.yaml`      | the site's title and address, the `go-import` and `go-source` metas, the analytics and the header links                                                                     |
 | `static/`        | files the site serves as they are, `favicon.svg` among them                                                                                                                 |
 | `cmd/raweb3`     | the `raweb3` binary: `raweb3 build` writes the site to a directory, `raweb3 serve` renders each page as it is asked for                                                     |
 | `internal/site`  | loads `site.yaml` and the pages, checks them, and renders, highlights and minifies every page                                                                               |
 | `internal/pages` | the layouts: the frame every page shares, with its header, theme switch and notice, and the docs, page, bare, news, post and 404 layouts                                    |
-| `ui/`            | what the site's pages take: the head, `style.css` with the colors and components, and the logo mark, drawn in SVG on every page and in text where a page places it          |
+| `ui/`            | what the site's pages take: the head, `style.css` with the stylesheets it imports, the logo mark, the routing drawings, the benchmark charts and the Open Graph images      |
 | `default.nix`    | the generator's build, and the site's, which runs `raweb3 build` with Tailwind                                                                                              |
 | `shell.nix`      | the `raweb3` dev shell                                                                                                                                                      |
 | `.envrc`         | direnv's entry to that shell                                                                                                                                                |
@@ -143,16 +143,17 @@ directory fail the build.
 
 `internal/site/docsGroups` in `markdown.go` groups docs pages by the directories
 under `pages/docs/`, and `internal/site/docsNav` in `content.go` adds the
-current page's second level headings. `internal/pages/Docs` in `docs.templ`
+current page's second level headings. `internal/pages/directory` in `docs.templ`
 places the groups in a sidebar that stays beside the page and scrolls on its own
-from `md` up, and in a fold above the page below that width. Its `navScript`
+from `60rem` up, and in a fold above the page below that width. Its `navScript`
 keeps folded groups and the sidebar's scroll position across pages.
 
-`internal/pages/search` in `docs.templ` puts search above the article.
-`internal/site/searchIndex` in `search.go` takes each docs page's title,
-headings and section text to make `/docs/index.json`. `internal/site/Render` in
-`site.go` adds it to the site's output. `static/docs.js` loads that index when
-search is first used, matching typed text, stems and then nearby spellings.
+`internal/pages/search` in `docs.templ` puts search above the groups in the
+sidebar, and beside the fold below that width. `internal/site/searchIndex` in
+`search.go` takes each docs page's title, headings and section text to make
+`/docs/index.json`. `internal/site/Render` in `site.go` adds it to the site's
+output. `static/docs.js` loads that index when search is first used, matching
+typed text, stems and then nearby spellings.
 
 `internal/site/markdown` in `markdown.go` makes an `index.md` beside every docs
 page's `index.html` from its source Markdown, with short frontmatter, its
@@ -187,8 +188,8 @@ or with a `vetted` older than its `updated`, shows a notice that it may contain
 unreviewed machine generated text.
 
 A page places a component of `ui/` with an empty element named after it, such as
-`<ui-ascii-mark></ui-ascii-mark>` for the logo mark drawn in text, and sets its
-size and where it shows on an element around it.
+`<ui-mark></ui-mark>` for the logo mark, and sets its size and where it shows on
+an element around it.
 
 A fenced code block names its language after the opening fence, and chroma
 splits it into tokens, each colored as Nord's syntax guide colors its kind. A
