@@ -280,9 +280,9 @@ func TestDaemonWaitsForAMissingKeyOrTrustDocument(t *testing.T) {
 	}
 }
 
-// A start whose trust document is missing waits for it over a store that holds only compromised keys, as it does without a
-// store, and builds the node at once over a store it can serve from or has to refuse
-func TestDaemonWaitsForATrustDocumentUnlessTheStoreHoldsASnapshot(t *testing.T) {
+// trustStores is a trust store that holds a snapshot and one that holds a compromised key alone
+func trustStores(t *testing.T) (snapshot, compromised []byte) {
+	t.Helper()
 	private, public := writeTrustTestKey(t, filepath.Join(t.TempDir(), "authority.pem"), 0x42)
 	key, err := trust.ParseAuthorityKey(public)
 	if err != nil {
@@ -307,13 +307,21 @@ func TestDaemonWaitsForATrustDocumentUnlessTheStoreHoldsASnapshot(t *testing.T) 
 		}
 		return body
 	}
+	return encoded(trust.StoreImage{Signed: signed, Signer: key, Verified: &verified}),
+		encoded(trust.StoreImage{Compromised: []trust.CompromisedKey{{Key: key}}})
+}
+
+// A start whose trust document is missing waits for it over a store that holds only compromised keys, as it does without a
+// store, and builds the node at once over a store it can serve from or has to refuse
+func TestDaemonWaitsForATrustDocumentUnlessTheStoreHoldsASnapshot(t *testing.T) {
+	snapshot, compromised := trustStores(t)
 	for _, test := range []struct {
 		name  string
 		store []byte
 		waits bool
 	}{
-		{"compromised keys alone", encoded(trust.StoreImage{Compromised: []trust.CompromisedKey{{Key: key}}}), true},
-		{"snapshot", encoded(trust.StoreImage{Signed: signed, Signer: key, Verified: &verified}), false},
+		{"compromised keys alone", compromised, true},
+		{"snapshot", snapshot, false},
 		{"not a store", []byte("not a store"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -339,6 +347,72 @@ func TestDaemonWaitsForATrustDocumentUnlessTheStoreHoldsASnapshot(t *testing.T) 
 			<-code
 			if began, _ := waitLines(logged, "auth.trust"); began != 0 && !test.waits {
 				t.Errorf("the start waited for auth.trust:\n%s", logged.String())
+			}
+		})
+	}
+}
+
+// A stored snapshot stands in for a missing trust document only as long as the store holds it: the look that finds the key reads
+// the store again, and each look from then on waits for the document where the store holds no snapshot by then
+func TestWaitReadsTheStoreAgainOnceTheKeyIsThere(t *testing.T) {
+	snapshot, compromised := trustStores(t)
+	for _, test := range []struct {
+		name  string
+		store []byte
+		waits bool
+	}{
+		{"snapshot", snapshot, false},
+		{"compromised keys alone", compromised, true},
+		{"no store", nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := logTo(t)
+			opts, key, s, _ := waitingStart(t, "auth.keys")
+			document := filepath.Join(filepath.Dir(key), "trust.cose")
+			store := filepath.Join(opts.stateDir, "trust.store")
+			cfg, err := s.load(opts.configPath)
+			if err := errors.Join(err, os.Remove(document), os.Mkdir(opts.stateDir, 0o700), os.WriteFile(store, snapshot, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			w := &wait{path: opts.configPath, store: store, load: s.load, cfg: cfg}
+			if !w.look() {
+				t.Fatal("a start without its key waits for no file")
+			}
+			if began, _ := waitLines(logged, "auth.trust"); began != 0 {
+				t.Errorf("the start waits for auth.trust with a snapshot stored:\n%s", logged.String())
+			}
+			change := os.Remove(store)
+			if test.store != nil {
+				change = os.WriteFile(store, test.store, 0o600)
+			}
+			if change != nil {
+				t.Fatal(change)
+			}
+			if ended, err := w.next(); err != nil || ended {
+				t.Fatalf("the look without the key ended the wait: %t and %v", ended, err)
+			}
+			if began, _ := waitLines(logged, "auth.trust"); began != 0 {
+				t.Errorf("the start waits for auth.trust before its key is there:\n%s", logged.String())
+			}
+			if err := os.WriteFile(key, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for look := range 3 {
+				if ended, err := w.next(); err != nil || ended == test.waits {
+					t.Fatalf("look %d with the key there ended the wait: %t and %v, want %t", look+1, ended, err, !test.waits)
+				}
+			}
+			if !test.waits {
+				return
+			}
+			if err := os.WriteFile(document, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if ended, err := w.next(); err != nil || !ended {
+				t.Errorf("the wait goes on with both files there: %v", err)
+			}
+			if began, ended := waitLines(logged, "auth.trust"); began != 1 || ended != 1 {
+				t.Errorf("the wait for auth.trust logged its start %d times and its end %d times, want once each:\n%s", began, ended, logged.String())
 			}
 		})
 	}

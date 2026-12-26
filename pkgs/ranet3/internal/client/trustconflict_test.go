@@ -206,10 +206,20 @@ func TestTrustConflictEvidenceIsOfTheLastRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 				var kept []byte
-				for _, told := range []string{", evidence written to ", ", evidence already in "} {
+				for _, told := range []struct {
+					failure string
+					events  []string
+				}{{", evidence written to ", []string{"trust.evidence"}}, {", evidence already in ", nil}} {
 					result, err := LoadTrust(f.cfg, f.dir, nil, nil, nil)
-					if err != nil || result.Row != pair.row || !strings.HasSuffix(result.Failure, told+path) {
-						t.Fatalf("refused start: row %s, failure %q, %v, want %s and %q", result.Row, result.Failure, err, pair.row, told+path)
+					if err != nil || result.Row != pair.row || !strings.HasSuffix(result.Failure, told.failure+path) {
+						t.Fatalf("refused start: row %s, failure %q, %v, want %s and %q", result.Row, result.Failure, err, pair.row, told.failure+path)
+					}
+					var events []string
+					for _, event := range result.Events {
+						events = append(events, event.Kind)
+					}
+					if !slices.Equal(events, told.events) {
+						t.Errorf("a start refused with %q recorded %q, want %q", result.Failure, events, told.events)
 					}
 					raw, err := os.ReadFile(path)
 					if err != nil {

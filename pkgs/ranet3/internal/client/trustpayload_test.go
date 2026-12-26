@@ -197,6 +197,60 @@ func TestTrustStatusKeepsTheResetFactsOverAReloadThatReadsNoTrust(t *testing.T) 
 	}
 }
 
+// A refused load leaves the configuration in force, so the status compares the stored height with the entry of that one, which it
+// shows, while the event of the refusal compares it with the entry of the refused one
+func TestTrustStatusComparesTheStoredHeightWithTheEntryItShows(t *testing.T) {
+	const above = "stored height above the entry's"
+	for _, tc := range []struct {
+		name             string
+		inForce, refused uint64
+		status, event    string
+	}{
+		{"refused entry below the stored height", 3, 1, "", above},
+		{"refused entry above the stored height", 1, 3, above, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := localTrustFixtureOf(t)
+			stored, proof := signedBy(t, f.newProof.Payload, f.oldPrivate, f.oldKey)
+			f.writeStore(t, f.oldKey, stored, proof, nil)
+			f.cfg.Auth.Authority = []string{base64.StdEncoding.EncodeToString(f.newKey.DER)}
+			entry := func(height uint64) []config.RevokedKey {
+				return []config.RevokedKey{{Key: base64.StdEncoding.EncodeToString(f.oldKey.DER), Height: height}}
+			}
+			f.cfg.Auth.Revoked = entry(tc.inForce)
+			if err := os.Remove(f.cfg.Auth.Trust); err != nil {
+				t.Fatal(err)
+			}
+			start, keys, err := loadStartTrust(f.cfg, f.dir, syncedTrustStore)
+			if err != nil || start.Row != trustdoc.D24 || !start.Applies {
+				t.Fatalf("start under a compromised signer: row %s, applies %t, %v", start.Row, start.Applies, err)
+			}
+			c := testClientOf(t, f.cfg, keys[0].Key.(ed25519.PrivateKey), proof.Payload.Document)
+			setSignedServing(c, f.cfg, f.dir, start)
+			next := *f.cfg
+			next.Auth.Revoked = entry(tc.refused)
+			result, err := LoadTrust(&next, f.dir, start.Record, start.Held, nil)
+			if err != nil || result.Row != trustdoc.D24 || result.Applies || len(result.Events) != 1 {
+				t.Fatalf("reload with another entry: row %s, applies %t, events %+v, %v", result.Row, result.Applies, result.Events, err)
+			}
+			if got := result.Events[0].Attrs["stored_height_status"]; got != tc.event {
+				t.Errorf("the event of the refusal says %q of the stored height, want %q", got, tc.event)
+			}
+			for _, refused := range []TrustResult{result, {Record: result.Record, Refused: &TrustRefusal{Reason: "config error"}}} {
+				c.refusedTrust(refused)
+				status := c.Status().Trust
+				if status == nil || status.Reset == nil || len(status.Compromised) != 1 || status.Compromised[0].Entry != control.TrustEntry(tc.inForce) {
+					t.Fatalf("status after a load refused with %q: %+v", refused.Refused.Reason, status)
+				}
+				if status.StoredHeightStatus != tc.status {
+					t.Errorf("after a load refused with %q the status shows entry %d and says %q of the stored height 2, want %q",
+						refused.Refused.Reason, tc.inForce, status.StoredHeightStatus, tc.status)
+				}
+			}
+		})
+	}
+}
+
 // What a reset waits for is a fact about the snapshot in force, so the status gives it at every row that refuses a load
 // while a compromised signer's snapshot serves, and no longer once another snapshot does
 func TestTrustStatusGivesTheResetFactsWhileACompromisedSignersSnapshotServes(t *testing.T) {
