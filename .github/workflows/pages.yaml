@@ -35,7 +35,7 @@ jobs:
       - name: Build
         run: nix build .#raweb3 --accept-flake-config --print-build-logs
       - name: Upload
-        uses: actions/upload-pages-artifact@v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: result/
 
