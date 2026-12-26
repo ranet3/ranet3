@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-15
+updated: 2026-12-27
 order: 38
 ---
 
@@ -206,11 +206,21 @@ What recovery takes depends on what is lost:
   that key. Then remove the lost key from `auth.authority`, or move it to
   `auth.revoked` if it may be compromised.
 - The signer lost with no other listed signer, or both publisher copies lost:
-  the mesh issues no more successors. Create a new mesh with a new signer, put
-  its key in each node's `auth.authority` and the old key in `auth.revoked`, and
-  start or reload each node with that configuration, which records the old key
-  in its `trust.store`. Then stop the node and run `trust reset` with the new
-  snapshot's digest.
+  the mesh issues no more successors. Create a new mesh with a new signer. Where
+  more than one signer has signed, nodes can hold snapshots of different
+  signers, so on each node:
+  1. Read the fingerprint of the stored snapshot's signer in the `Key` row of
+     `ranet3 debug trust`. It is the SHA-256 of the key's DER in base64.
+  2. Put the new signer's key in `auth.authority` in place of the old keys, list
+     the old key with that fingerprint with a `height` of 1 in
+     [`auth.revoked`](configuration-reference.md#revoked-keys), and start or
+     reload the node with the old file still at `auth.trust`. This records the
+     old key in its `trust.store`, although a reload is refused.
+  3. Check that `ranet3 status` notes `Trust: reset store ready for` and that
+     fingerprint. Leave the node running until it does. A note
+     `Trust: reset store waits` gives what is missing.
+  4. Stop the node, install the new snapshot at `auth.trust`, run `trust reset`
+     with the payload digest `trust init` printed, and start the node.
 
 ## Publisher state
 
@@ -766,11 +776,11 @@ ranet3 trust verify trust.cose --authority "$(cat authority.pub)"
 outside the [admin state](#admin-state), which records only its public key.
 `backup` here shares the signing system's disk, so put it on another device to
 guard against losing that disk. Install the same `trust.cose` at both hosts'
-`auth.trust` paths and replace the service example's sample `auth.authority`
-with the public key in `authority.pub`. Keep the authority private key on the
-signing system, not on either node. This initializes a new mesh, not a
-replacement for an existing node's `trust.store`.
-[Trust order](#order-and-refusals) governs later loads.
+`auth.trust` paths. In the service example, set `node` to the host's own `name`
+in the document and replace the sample `auth.authority` with the public key in
+`authority.pub`. Keep the authority private key on the signing system, not on
+either node. This initializes a new mesh, not a replacement for an existing
+node's `trust.store`. [Trust order](#order-and-refusals) governs later loads.
 
 To change the membership, edit `document.json` and sign its successor against
 the snapshot both hosts hold:
