@@ -388,13 +388,13 @@ question. Run `ranet3 debug nat --all` to ask. Until an observation sets `NAT`
 to `none`, a session this node dialed does not follow its peer. Every dialer
 that is waiting out its reconnect delay, or the wait after a dial the host had
 no route for, dials again. A change of links alone probes no session and wakes
-no dialer. On Linux it wakes the reconciler when `cap.exit` or
-[`cap.table.sourced`](routing.md#sourced-routing-on-linux) is active. Either
-change is recorded as a `network.changed` event naming what moved. A dialer that
-finds its session healthy stands down as it does after any wake, and so does one
-behind a [`preferred`](control-socket.md#requests-and-answers) session its own
-dial would not replace. A change the host shows nowhere, such as a captive
-portal that lets nothing through, needs `ranet3 redial --all` instead.
+no dialer. Either change wakes the reconciler, as
+[when a pass runs](routing.md#when-a-pass-runs) gives, and is recorded as a
+`network.changed` event naming what moved. A dialer that finds its session
+healthy stands down as it does after any wake, and so does one behind a
+[`preferred`](control-socket.md#requests-and-answers) session its own dial would
+not replace. A change the host shows nowhere, such as a captive portal that lets
+nothing through, needs `ranet3 redial --all` instead.
 
 The watch also reads the host every 30 seconds whether or not a notification
 came, and acts only where the reading moved, which finds a change whose
