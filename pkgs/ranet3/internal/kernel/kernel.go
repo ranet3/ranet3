@@ -949,8 +949,11 @@ type Reconciler struct {
 	fallbackDropped, fallbackBytes uint64
 	fallbackDropsRead              bool
 	// fallbackState is the switch's state the last pass reported, empty where
-	// none asked for it, the pass's goroutine's
-	fallbackState FallbackState
+	// none asked for it, and fallbackChained says that the switch's chains, or
+	// on darwin its rejects, read back as written then, also where a rule of it
+	// was missing, both the pass's goroutine's
+	fallbackState   FallbackState
+	fallbackChained bool
 	// resolversFailed is a read of systemd-resolved's servers that failed and
 	// was logged, with none succeeding since, shared by the status's readers
 	resolversFailed atomic.Bool
@@ -2157,7 +2160,7 @@ func (r *Reconciler) reconcile() (err error) {
 	if protect {
 		fallbackAttempted = true
 		fallback, fallbackErr = r.standFallback(sets, asked)
-		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.State != FallbackNotHolding
+		canWriteRoutes = fallbackErr == nil && fallback != nil && fallback.chained
 		if canWriteRoutes {
 			ruleSet := r.changeable(rules, derivedRules(r.table.ID, r.rt.Overlay, own, exit))
 			// a switch that stopped being this process's behind its write is no refusal the routes can rest on
@@ -2186,18 +2189,22 @@ func (r *Reconciler) reconcile() (err error) {
 		r.reportExit(status)
 	}
 	if judged && asked {
-		if protect {
-			r.wordFallback(fallback)
-		} else {
+		if !protect {
 			fallbackAttempted = true
-			fallback, fallbackErr = r.applyFallback(sets, asked)
+			fallback, fallbackErr = r.standFallback(sets, asked)
 		}
+		r.wordFallback(fallback)
 	}
 	if judged && r.exitStatus != nil {
 		r.exitStatus.Fallback = fallback
 	}
-	exit.unheld = fallback == nil || fallback.State == FallbackNotHolding
-	err = errors.Join(switchErr, addressErr, routesErr, r.applyRules(rules, own, exit, judged), fallbackErr)
+	exit.unheld = fallback == nil || !fallback.chained
+	rulesErr := r.applyRules(rules, own, exit, judged)
+	if judged && asked {
+		r.wordRules(fallback, rules, own, exit)
+		r.reportFallbackState(fallback)
+	}
+	err = errors.Join(switchErr, addressErr, routesErr, rulesErr, fallbackErr)
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
 			mirrorSourced(*Reconciler, []Route) error
@@ -3628,13 +3635,13 @@ func (r *Reconciler) leaveSwitch(failure string, ways ...any) error {
 
 // waysPastRefusal gives the warning of the switch a refused start leaves, where
 // no node stays to ask, two attributes more than any other: how the switch
-// treats the host's traffic, which only a pass that read it back as written can
-// tell, and the ways past the refusal
+// treats the host's traffic, which only a pass that read its chains back as
+// written can tell, and the ways past the refusal
 func (r *Reconciler) waysPastRefusal() []any {
 	detail := "this start did not read the switch back as written, so the host's own traffic may leave by a link outside the mesh"
-	switch r.fallbackState {
-	case FallbackHolding, FallbackPassing:
-		detail = "the last pass read the switch back as written, so while nothing changes it the host's own traffic leaves by no link outside the mesh but for what it passes"
+	if r.fallbackChained {
+		// the chains alone bear this out, whatever rule of the switch was missing beside them
+		detail = "the last pass read the switch's chains back as written, so while nothing changes them the host's own traffic leaves by no link outside the mesh but for what they pass"
 	}
 	return []any{"detail", detail,
 		"fix", "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +

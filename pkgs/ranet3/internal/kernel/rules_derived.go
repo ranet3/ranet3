@@ -54,7 +54,7 @@ import (
 //     the mesh holds no default, where the filter's drop alone would leave it
 //     waiting
 //
-// While the kill switch does not hold (exit.unheld) it leaves 5405
+// While the kill switch's chains do not hold (exit.unheld) it leaves 5405
 // and 5435 out, so the host's own unmarked lookups from the uplink's addresses
 // and networks meet 5440, 5445 and 5450 rather than main, but for a route of
 // main longer than /0, which 5410 still takes.
@@ -281,8 +281,8 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // address of. The zero value is mode off, whatever it holds beside. fallback
 // is cap.exit fallback = "none", written or unwritten in mode 3, own is the
 // prefixes the mesh's table throws (see thrown), which a pass reads only under
-// it, lan is the prefixes cap.exit lan lists, and unheld is the kill switch
-// not holding, which a pass reads only under fallback.
+// it, lan is the prefixes cap.exit lan lists, and unheld is the kill switch's
+// chains not holding, which a pass reads only under fallback.
 type exitView struct {
 	on          bool
 	network     NetworkState
@@ -317,7 +317,7 @@ func thrown(desired []Route) []netip.Prefix {
 // than a host prefix and each point-to-point far end outside those networks of
 // a link forward leaves out, masked, each sorted and once, none refused. Mode
 // off, a family the tun holds no overlay address of and fallback = "none"
-// while its table does not hold have none.
+// while the switch's chains do not hold have none.
 func (v exitView) sources(family Family, overlay, own []netip.Prefix) (addresses, networks []netip.Prefix) {
 	if !v.on || slices.Contains(v.unaddressed, family) || v.fallback && v.unheld {
 		return nil, nil

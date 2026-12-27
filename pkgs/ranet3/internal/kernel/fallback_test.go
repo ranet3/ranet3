@@ -320,7 +320,7 @@ const (
 	refusedRuledLine    = "kernel found no kill switch to leave after the start was refused, and could not withdraw every rule, so one that stands can still refuse the host's traffic"
 	refusedUnlistedLine = "kernel is leaving any kill switch there after the start was refused, which it could not list"
 	closedClaim         = "the host's own traffic leaves by no link outside the mesh"
-	refusedDetail       = "the last pass read the switch back as written, so while nothing changes it " + closedClaim + " but for what it passes"
+	refusedDetail       = "the last pass read the switch's chains back as written, so while nothing changes them " + closedClaim + " but for what they pass"
 	refusedFix          = "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
 		"or deletes it if the file asks for none. With RANet3 stopped: "
 )

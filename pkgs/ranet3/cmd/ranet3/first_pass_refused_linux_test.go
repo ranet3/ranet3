@@ -41,7 +41,7 @@ const (
 	// closedClaim may stand in that warning only behind a switch the first pass read back as written
 	closedClaim = "the host's own traffic leaves by no link outside the mesh"
 	// refusedDetail and refusedFix are that warning's detail behind such a switch, and its ways out behind any
-	refusedDetail = `detail="the last pass read the switch back as written, so while nothing changes it ` + closedClaim + ` but for what it passes"`
+	refusedDetail = `detail="the last pass read the switch's chains back as written, so while nothing changes them ` + closedClaim + ` but for what they pass"`
 	refusedFix    = `fix="remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, ` +
 		`or deletes it if the file asks for none. With RANet3 stopped: nft delete chain inet ranet3 routed, ` +
 		`nft delete chain inet ranet3 fallback and nft delete chain inet ranet3 output"`

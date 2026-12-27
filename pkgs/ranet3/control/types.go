@@ -560,10 +560,10 @@ type KernelExit struct {
 type KernelFallback struct {
 	// State is holding, passing or not holding, and Reason why it does not
 	// hold, or under the other two the note naming each family the mesh's
-	// default does not carry and a pass that could not list the routes, as
-	// routing.md's "The kill switch's state" gives them. Its "The kill switch
-	// on Linux" lists the chains' lines, and "The kill switch on macOS" the
-	// rejects.
+	// default does not carry, a pass that could not list the routes and each
+	// missing rule at 5445, as routing.md's "The kill switch's state" gives
+	// them. Its "The kill switch on Linux" lists the chains' lines, and "The
+	// kill switch on macOS" the rejects.
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 	// Dropped sums the last lines of the three chains as the last successful read found them, absent until a read by this process succeeds

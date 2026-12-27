@@ -25,13 +25,16 @@ import (
 type FallbackState string
 
 const (
-	// FallbackHolding is the switch reading back as written while no route of
-	// the mesh meets a send of the host's own with no source yet
+	// FallbackHolding is the switch reading back as written, on linux each 5450
+	// with its chains, while no route of the mesh meets a send of the host's own
+	// with no source yet
 	FallbackHolding FallbackState = "holding"
 	// FallbackPassing is the same while one does, which takes it into the tun
 	FallbackPassing FallbackState = "passing"
 	// FallbackNotHolding is a switch that does not read back as written or
-	// cannot be read or written, while on linux 5405 and 5435 stay out
+	// cannot be read or written, while on linux 5405 and 5435 stay out, or on
+	// linux one whose chains read back while a 5450 is missing or not known to
+	// stand, where both stay
 	FallbackNotHolding FallbackState = "not holding"
 )
 
@@ -39,7 +42,8 @@ const (
 type FallbackStatus struct {
 	State FallbackState
 	// Fault is why the switch does not read back, under FallbackNotHolding, and
-	// otherwise the note on the routes the state was read from (switchState)
+	// otherwise the note on the routes the state was read from (switchState) and
+	// on each 5445 that is missing
 	Fault string
 	// Dropped and DroppedBytes sum the last lines of the three chains as the
 	// last successful read found them. DropsRead says a read succeeded.
@@ -61,6 +65,9 @@ type FallbackStatus struct {
 	// prefixes the switch's lines pass, which FallbackResolvers reads
 	tun    string
 	passed []netip.Prefix
+	// chained says the chains read back as written, or on darwin the rejects,
+	// whatever rule of the switch is missing beside them
+	chained bool
 }
 
 // LinkResolver is a DNS server systemd-resolved queries through one link
@@ -238,31 +245,77 @@ func (r *Reconciler) fallbackFor(exit exitView, own []netip.Prefix) (fallbackSet
 // applyFallback writes the switch of sets where the pass asks for it,
 // rewriting it whenever it does not read back as written, and deletes one an
 // earlier pass or instance left where the pass does not ask for it. It
-// reports the switch as the pass leaves it, nil where the pass does not ask
-// for it. reconcile runs it after the route pass where the pass asks for the
-// switch and before it where the pass does not, so on darwin a route of ours
-// out of the tun never meets a reject at its key (see splitAtKeys).
+// reports the switch as its chains, or on darwin its rejects, leave it, nil
+// where the pass does not ask for it. reconcile runs its steps after the route
+// pass where the pass asks for the switch, with the switch's rules between
+// them and the report, and all of it before the route pass where the pass does
+// not, so on darwin a route of ours out of the tun never meets a reject at its
+// key (see splitAtKeys).
 func (r *Reconciler) applyFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
 	status, err := r.standFallback(sets, asked)
-	r.wordFallback(status)
+	if status != nil {
+		r.wordFallback(status)
+		r.reportFallbackState(status)
+	}
 	return status, err
 }
 
-// wordFallback gives a switch standFallback read back its state and note and
-// reports it. Both read the routes, so a pass that writes routes words the
-// switch after them.
+// wordFallback gives a switch standFallback read back its state and note. Both
+// read the routes, so a pass that writes routes words the switch after them.
 func (r *Reconciler) wordFallback(status *FallbackStatus) {
-	if status == nil {
-		return
-	}
-	if status.State != FallbackNotHolding {
+	if status != nil && status.chained {
 		status.State, status.Fault = r.switchState()
 	}
-	r.reportFallbackState(status)
+}
+
+// wordRules words the switch of status by its rules too, as v, the view the
+// pass's rule writes left, shows them. Without a 5450 main's default takes what
+// the chains pass, so while one is missing or not known to stand the switch does
+// not hold. A missing 5445 refuses more and passes nothing, so the state stays
+// the chains' and the note names that rule. Of a view that did not list it knows
+// the refusals refuseBlind put in alone, and asks for no 5445.
+func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.Prefix, exit exitView) {
+	if status == nil || v == nil {
+		return
+	}
+	said, holds := "", false
+	if r.switchElsewhere {
+		// chains that do not read back give the reason themselves
+		if !status.chained {
+			return
+		}
+		said = "whether its rules stand is not known, since this process does not manage them"
+	} else {
+		missing := slices.DeleteFunc(derivedRules(r.table.ID, r.rt.Overlay, own, exit), func(rule Rule) bool {
+			if v.broken {
+				return rule.Priority != priorityRefused || slices.Contains(v.blind, rule)
+			}
+			return !isSwitchRule(rule) || v.has(rule)
+		})
+		switch {
+		case len(missing) == 0:
+			return
+		case v.broken:
+			said = "its rules did not list, and it is not known that these stand: " + ruleNames(missing)
+		default:
+			said = "its rules lack " + ruleNames(missing)
+			holds = !slices.ContainsFunc(missing, func(rule Rule) bool { return rule.Priority == priorityRefused })
+		}
+	}
+	switch {
+	case !status.chained:
+		status.Fault += ", and " + said
+	case !holds:
+		status.State, status.Fault = FallbackNotHolding, said
+	case status.Fault != "":
+		status.Fault += ", " + said
+	default:
+		status.Fault = said
+	}
 }
 
 // standFallback is applyFallback but for the state of a switch that reads back,
-// which wordFallback gives it
+// which wordFallback gives it, and the report of one the pass asks for
 func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
 	sw := r.sw
 	if sw == nil {
@@ -324,8 +377,9 @@ func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStat
 	status := &FallbackStatus{
 		State: FallbackHolding, Fault: read.fault, Dropped: read.dropped, DroppedBytes: read.bytes, DropsRead: r.fallbackDropsRead, Uncounted: form.uncounted,
 		Captured: sets.captured, Public: sets.public, tun: sets.tun, passed: slices.Concat(sets.lan4, sets.lan6, sets.self4, sets.self6),
+		chained: read.fault == "",
 	}
-	if read.fault != "" {
+	if !status.chained {
 		status.State = FallbackNotHolding
 	}
 	return status, err
@@ -452,8 +506,9 @@ func withoutNFTables(err error) bool {
 // alone.
 func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	state, fault := FallbackState(""), ""
+	r.fallbackChained = false
 	if status != nil {
-		state, fault = status.State, status.Fault
+		state, fault, r.fallbackChained = status.State, status.Fault, status.chained
 	}
 	if state == r.fallbackState && (fault == r.fallbackFault || state != FallbackNotHolding) {
 		r.fallbackFault = fault
@@ -462,7 +517,12 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	form := r.switchForm()
 	switch state {
 	case FallbackNotHolding:
-		slog.Warn("kernel's kill switch does not read back as written", "where", form.where, "fault", fault, "detail", form.unheld)
+		message, detail := "kernel's kill switch does not read back as written", form.unheld
+		if r.fallbackChained {
+			message = "kernel's kill switch does not hold, though its chains read back as written"
+			detail = "only what the chains pass can leave, which main's default takes where 5450 would refuse it"
+		}
+		slog.Warn(message, "where", form.where, "fault", fault, "detail", detail)
 	case FallbackHolding:
 		slog.Info("kernel's kill switch holds the host's traffic that no route of the mesh takes", "where", form.where, "note", fault)
 	case FallbackPassing:
@@ -478,16 +538,14 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 
 // startUnverified is why the first pass of a start leaves the kill switch
 // fallback = "none" asks for unverified, nil where the mode asks for no switch
-// or the pass read the switch back as written, holding or passing. A sourced
-// start dials only past a first pass this answers nil for (FirstPassError).
+// or the pass read the switch's chains back as written. The reason of the
+// switch's state names a rule missing beside them. A sourced start dials only
+// past a first pass this answers nil for (FirstPassError).
 func (r *Reconciler) startUnverified() error {
-	if !r.refuses() {
+	switch {
+	case !r.refuses() || r.fallbackChained:
 		return nil
-	}
-	switch r.fallbackState {
-	case FallbackHolding, FallbackPassing:
-		return nil
-	case FallbackNotHolding:
+	case r.fallbackState == FallbackNotHolding:
 		return fmt.Errorf("kernel: the first pass left the kill switch not reading back as written, so the sourced start does not dial: %s", r.fallbackFault)
 	}
 	return errors.New("kernel: the first pass did not read the kill switch back, so the sourced start does not dial")

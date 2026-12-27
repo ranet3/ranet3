@@ -636,7 +636,7 @@ func TestFailedRouteListingKeepsTheWordAndMarksIt(t *testing.T) {
 	}
 }
 
-// A pass that leaves the routes unchanged, since the refusal behind them does not stand, lists none and says so
+// A pass that leaves the routes unchanged, since the refusal behind them does not stand, reads the switch not holding for it
 func TestPassThatLeavesRoutesUnchangedMarksTheWord(t *testing.T) {
 	reconciler, table, kernel := ownedHarness(t, switchedTable(), ownedAddresses...)
 	table.Set(netip.Prefix{}, ipv4Zero, learned)
@@ -653,7 +653,7 @@ func TestPassThatLeavesRoutesUnchangedMarksTheWord(t *testing.T) {
 	if err := pass(t, reconciler, "the refusal missing", true); !strings.Contains(err.Error(), "leave routes unchanged") {
 		t.Errorf("the pass returned %v, want the routes left unchanged", err)
 	}
-	wantSwitch(t, reconciler, "the refusal missing", FallbackPassing, noteUnlisted, noteNo6)
+	wantSwitch(t, reconciler, "the refusal missing", FallbackNotHolding, "its rules lack "+refusal.String())
 }
 
 // With no listing yet the switch holds and says so, and after a withdrawal that listed the routes it reads none of them
