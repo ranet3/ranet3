@@ -219,7 +219,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	withdrawn := report.Stopped && !report.Outdated
 	if out.Stopped != "" && withdrawn && report.OtherError == "" {
 		if report.SwitchError != "" {
-			// the exit is out, and a rule of another run may still refuse the traffic
+			// the exit is out, and a switch or a rule of another run may still refuse the traffic
 			out.Pending = &control.ExitPending{Step: "kill switch", Error: report.SwitchError}
 			return out
 		}

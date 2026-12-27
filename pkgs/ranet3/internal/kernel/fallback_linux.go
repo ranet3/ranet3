@@ -804,8 +804,8 @@ func (p *netlinkPlatform) holdsFallback() (bool, error) {
 // the holds are routes of ranet3's table, which no start without a reconciler
 // touches. A rule at 5450 that stays, under whichever protocol, refuses the
 // host's traffic without the chains, so it is an error here for as long as it
-// stands. The log has told of one under proto by then. The rules of another
-// process that holds the switch are that process's.
+// stands. The log has told of one under proto by then. So is a switch that owner
+// leaves alone, while the rules beside one of another process are that process's.
 func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fallbackForm, error) {
 	var plat *netlinkPlatform
 	var alone *switchConflict
@@ -827,15 +827,14 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 	if err = deleteFailure(err); err != nil && !errors.Is(err, errNoNFTables) {
 		return tableForm, err
 	}
-	if owner.elsewhere() {
-		return tableForm, nil
+	if err := deleteFailure(owner.remains()); err != nil || owner.elsewhere() {
+		return tableForm, err
 	}
 	dumped, err := DumpRules()
-	form, left := refusalsAmong(dumped, err, 0)
-	if foreign, ok := errors.AsType[foreignRefusal](left); ok && plat != nil {
-		_, others := refusalsAmong(dumped, nil, proto)
-		foreign.told = others == nil
-		return form, foreign
+	form, left := refusalsUnder(dumped, err, proto)
+	if foreign, ok := errors.AsType[foreignRefusal](left); ok && plat == nil {
+		foreign.told = false
+		left = foreign
 	}
 	if left != nil {
 		return form, left
@@ -843,14 +842,31 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 	return tableForm, nil
 }
 
-// leftRefusals leaves out the rules of another process that holds the switch,
-// which are that process's to delete
+// leftRefusals names a switch this process leaves alone ahead of any rule, and
+// leaves out the rules of another process that holds the switch, which are that
+// process's to delete. While this process does not manage the switch no pass
+// deletes a rule of its own protocol either.
 func (p *netlinkPlatform) leftRefusals() (fallbackForm, error) {
-	if p.switched.elsewhere() {
-		return tableForm, nil
+	if err := deleteFailure(p.switched.remains()); err != nil || p.switched.elsewhere() {
+		return tableForm, err
 	}
 	dumped, err := p.dumpRules()
+	if !p.switched.manages() {
+		return refusalsUnder(dumped, err, p.table.Proto)
+	}
 	return refusalsAmong(dumped, err, p.table.Proto)
+}
+
+// refusalsUnder is refusalsAmong for every protocol, told where each rule is
+// under proto, since the claim of the switch warns of those (rulesAlone)
+func refusalsUnder(dumped []DumpedRule, err error, proto uint8) (fallbackForm, error) {
+	form, left := refusalsAmong(dumped, err, 0)
+	if foreign, ok := errors.AsType[foreignRefusal](left); ok {
+		_, others := refusalsAmong(dumped, nil, proto)
+		foreign.told = others == nil
+		left = foreign
+	}
+	return form, left
 }
 
 // refusalsAmong is an error where dumped holds a rule at 5450 that refuses the

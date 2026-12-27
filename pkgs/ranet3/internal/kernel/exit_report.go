@@ -43,8 +43,8 @@ type ExitReport struct {
 	// let in.
 	Doubt bool
 	// Foreign says that this reconciler's own switch is deleted, and that
-	// SwitchError tells alone of a rule another run left, which no pass or stop
-	// deletes.
+	// SwitchError tells alone of a switch or a rule of another run, which no
+	// pass or stop deletes.
 	Foreign bool
 
 	run uint64 // The run state as the turn began.
@@ -194,8 +194,8 @@ func (r *Reconciler) Outdate() {
 }
 
 // stoppedReport is a stopped reconciler's, whose withdrawal answered err. A
-// rule of another run that may still refuse the host's traffic is the state of
-// the switch there and no error, so no retry is due for it.
+// switch or a rule of another run that may still refuse the host's traffic is the
+// state of the switch there and no error, so no retry is due for it.
 func (r *Reconciler) stoppedReport(err error) ExitReport {
 	report := ExitReport{Stopped: true, OtherError: exitFailure(err), SwitchError: r.refusalsLeft}
 	if report.SwitchError != "" {

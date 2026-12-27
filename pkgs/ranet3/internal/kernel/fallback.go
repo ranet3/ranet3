@@ -412,8 +412,8 @@ func (r *Reconciler) clearFallback() (ExitSwitch, string) {
 	return ExitSwitchDeleted, ""
 }
 
-// tellRefusals is why the host's traffic may still be refused with the switch
-// deleted, empty where it is not. It warns of the same reason once.
+// tellRefusals is why the host's traffic may still be refused behind the delete of
+// the switch, empty where it is not. It warns of the same reason once.
 func (r *Reconciler) tellRefusals(sw switcher) string {
 	ruled, ok := sw.(refusalFinder)
 	if !ok {
@@ -436,14 +436,14 @@ func (r *Reconciler) forgetRefusals() { r.refusalsLeft, r.refusalForeign = "", f
 // rules refuse the host's traffic, as linux's do
 type refusalFinder interface {
 	// leftRefusals is an error where such a rule stands under another protocol
-	// than this reconciler's, whose passes delete their own alone, and where
-	// the rules cannot be read
+	// than this reconciler's, whose passes delete their own alone, where this
+	// process leaves a switch alone, and where neither can be read
 	leftRefusals() (fallbackForm, error)
 }
 
-// foreignRefusal is the error of leftRefusals where it found such a rule, in
-// place of one that kept it from looking. told says that a line of the log has
-// named it already.
+// foreignRefusal is the error of leftRefusals where it found such a rule or
+// switch, in place of one that kept it from looking. told says that a line of the
+// log has named it already.
 type foreignRefusal struct {
 	text string
 	told bool
@@ -590,8 +590,8 @@ func warnFallbackLeft(form fallbackForm, err error) {
 // rules under proto and on darwin with its holds at the keys of overlay, for a
 // start that runs no reconciler to delete them or comes up down. An error leaves
 // one that may stand, or a rule that refuses the host's traffic without one, and
-// the log tells of either once. A switch that owner may not take stays too, which
-// owner warns of and which is no error by itself.
+// the log tells of either once. A switch that owner may not take stays too, an
+// error that owner has warned of.
 func DeleteFallback(owner *SwitchOwner, proto uint8, overlay []schema.Prefix) error {
 	form, err := deleteLeftFallback(owner, proto, overlay)
 	if err != nil {

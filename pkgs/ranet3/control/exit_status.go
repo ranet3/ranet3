@@ -55,8 +55,8 @@ type ExitStatus struct {
 	Sourced bool `json:"sourced,omitempty"`
 	// Pending is the step Requested still waits for, absent once it is verified.
 	// While Stopped is set it is the withdrawal, and once that is complete the
-	// kill switch where a rule of another run may still refuse the traffic, or
-	// with no reconciler where one an earlier instance left may still stand.
+	// kill switch where one of another run or a rule of it may still refuse the
+	// traffic, or with no reconciler where one may still stand.
 	Pending *ExitPending `json:"pending,omitempty"`
 	// Stopped is down or disabled where no reconciler pass takes the exit
 	Stopped string `json:"stopped,omitempty"`
@@ -70,10 +70,9 @@ type ExitStatus struct {
 	RecordCause string `json:"record_cause,omitempty"`
 	Fallback    string `json:"fallback,omitempty"`
 	// Switch is the kill switch as the reconciler's latest report gives it,
-	// whichever change that is about. It is deletion failed as well while a rule
-	// of another run may still refuse the host's traffic. On a node with no
-	// reconciler it is that while one an earlier instance left may still stand,
-	// and else empty.
+	// whichever change that is about. It is deletion failed as well while one of
+	// another run or a rule of it may still refuse the host's traffic. On a node
+	// with no reconciler it is that while one may still stand, and else empty.
 	Switch string `json:"switch,omitempty"`
 	// Paths counts cap.exit paths, and Defaults the default routes the mesh
 	// gives this node a next hop for

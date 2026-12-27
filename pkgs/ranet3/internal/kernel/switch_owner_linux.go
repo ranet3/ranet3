@@ -53,6 +53,10 @@ var (
 			"and its chains and the rules at 5450 and 5445 stay as they are",
 		fix: "once no other instance runs, " + tableForm.fix,
 	}
+	errEnded = &switchConflict{
+		why: "the kill switch of an instance that has ended stands, " + tableForm.where + ", and this one leaves it to that instance's next start",
+		fix: "start RANet3 again, which takes the switch over or deletes it, or once no other instance runs, " + tableForm.fix,
+	}
 )
 
 // switchMark is the writer of the switch's chains, read from their last lines
@@ -407,6 +411,31 @@ func (o *SwitchOwner) Conflict() error {
 		return conflict
 	}
 	return nil
+}
+
+// remains is why chains of a switch still stand behind this process's delete,
+// which leaves another's alone (claim), nil where none does. It takes nothing and
+// looks each time it is asked, so it also tells of their end.
+func (o *SwitchOwner) remains() error {
+	if o == nil {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.conn == nil {
+		if lacksNFTables(o.unopened) {
+			return nil
+		}
+		return &nftables.Unread{Err: o.unopened}
+	}
+	mark, err := o.mark()
+	if err != nil || mark == switchAbsent {
+		return err
+	}
+	if conflict := o.conflict(mark, nil); conflict != nil {
+		return foreignRefusal{text: conflict.Error(), told: o.left}
+	}
+	return foreignRefusal{text: errEnded.Error()}
 }
 
 // manages is whether this process holds the switch and may delete it, which a

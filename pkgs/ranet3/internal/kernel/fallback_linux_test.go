@@ -1241,7 +1241,7 @@ func TestStartTellsOfARefusalLeftWithoutTheChains(t *testing.T) {
 }
 
 // A node with no reconciler that deleted an earlier run's switch goes on looking for a rule at 5450 it left. It lets the lock go at its first
-// further try, for another instance to take, and never deletes the switch that instance leaves behind.
+// further try, for another instance to take, and never deletes the switch that instance leaves behind, which it names ahead of the rule.
 func TestStartThatLooksOnForARefusalLetsTheSwitchGo(t *testing.T) {
 	plat, reader, owner := rootRulePlatform(t, "ranetsw2"), switchReader(t), openSwitch(t)
 	other := &netlinkPlatform{conn: plat.conn, table: Table{Proto: plat.table.Proto + 1}}
@@ -1249,17 +1249,18 @@ func TestStartThatLooksOnForARefusalLetsTheSwitchGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLastLines(t, reader, fallbackDrop)
-	try := func(when string, stand int, held bool) {
+	try := func(when, says string, stand int, held bool) {
 		t.Helper()
-		if _, err := deleteLeftFallback(owner, plat.table.Proto, nil); err == nil || !strings.Contains(err.Error(), "the host's traffic is refused") {
-			t.Errorf("%s the start answered %v, want the rule named", when, err)
+		if _, err := deleteLeftFallback(owner, plat.table.Proto, nil); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s the start answered %v, want %q in it", when, err, says)
 		}
 		if chains, lock := switchStands(t, reader); chains != stand || lock.Owned != held {
 			t.Errorf("%s the start left %d chains and the lock %+v, want %d and the lock held %v", when, chains, lock, stand, held)
 		}
 	}
-	try("at first", 0, true)
-	try("behind its delete", 0, false)
+	const refused = "the host's traffic is refused"
+	try("at first", refused, 0, true)
+	try("behind its delete", refused, 0, false)
 	next := openSwitch(t)
 	if err := next.Take(); err != nil {
 		t.Fatalf("the next instance cannot take the switch: %v", err)
@@ -1268,7 +1269,7 @@ func TestStartThatLooksOnForARefusalLetsTheSwitchGo(t *testing.T) {
 	if err := next.Close(); err != nil {
 		t.Fatal(err)
 	}
-	try("behind the end of the next instance", len(fallbackChains), false)
+	try("behind the end of the next instance", errEnded.why, len(fallbackChains), false)
 }
 
 // leftRefused is the message of the warning of what may go on refusing the host's traffic
@@ -1322,6 +1323,147 @@ func TestPassTellsOfARefusalUnderAnotherProtocol(t *testing.T) {
 	}
 	if report, err := turn(); err != nil || report.Switch != ExitSwitchDeleted || !report.InPlace(change, false) {
 		t.Errorf("once the rule is gone the pass reports the switch %q with %q (%v), want it deleted", report.Switch, report.SwitchError, err)
+	}
+}
+
+// leftSwitch is a switch that a process which asks for none leaves alone, with the conflict its owner answers. ends takes the way of the
+// conflict, and next is the conflict behind that, nil where nothing stands any more.
+type leftSwitch struct {
+	name       string
+	stands     func(*testing.T, *nftables.Conn) (ends func() error)
+	says, next *switchConflict
+}
+
+func leftSwitches() []leftSwitch {
+	drop := func(conn *nftables.Conn) func() error {
+		return func() error {
+			return conn.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)})
+		}
+	}
+	return []leftSwitch{
+		{"another instance's", func(t *testing.T, reader *nftables.Conn) func() error {
+			other := openSwitch(t)
+			if err := other.Take(); err != nil {
+				t.Fatal(err)
+			}
+			writeLastLines(t, reader, fallbackDrop)
+			return other.Close
+		}, errOwned, errEnded},
+		{"an older version's", func(t *testing.T, reader *nftables.Conn) func() error {
+			writeLastLines(t, reader, unmarkedDrop)
+			return drop(reader)
+		}, errUnmarked, nil},
+	}
+}
+
+// A pass that asks for no switch leaves another instance's and an older version's alone, and does not call it deleted. The report names it
+// with the way out, as another run's, the exit has gone in all the same, and the owner's line is the only one of the log. Behind the end of the
+// other instance the switch is named anew, with one line, and still stands. Once the chains are gone the switch counts as deleted.
+func TestPassTellsOfASwitchItLeavesAlone(t *testing.T) {
+	const change = 7
+	for _, c := range leftSwitches() {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := nativePolicy(t, false)
+			r.table.change = change
+			r.inForce.Store(&r.table)
+			reader := switchReader(t)
+			ends := c.stands(t, reader)
+			said := logged(t)
+			tells := func(when string, want *switchConflict, chains, leaves, warnings int) {
+				t.Helper()
+				report, err := r.reconcileTurn()
+				report.Change = r.table.change
+				state, reason := ExitSwitchDeleted, ""
+				if want != nil {
+					state, reason = ExitSwitchDeletionFailed, want.Error()
+				}
+				r.publishExit(report)
+				published, _, _, _ := r.ExitReports()
+				if err != nil || report.Switch != state || report.SwitchError != reason || published.Foreign != (want != nil) {
+					t.Errorf("%s the pass reports %+v (%v), want the switch %q with %q, another run's %t", when, published, err, state, reason, want != nil)
+				}
+				if !report.Settles(change, false) || report.InPlace(change, false) != (want == nil) {
+					t.Errorf("%s the pass settles the change %t and has it in place %t, want it settled and in place %t",
+						when, report.Settles(change, false), report.InPlace(change, false), want == nil)
+				}
+				if stood, _ := switchStands(t, reader); stood != chains {
+					t.Errorf("%s the pass left %d chains, want %d", when, stood, chains)
+				}
+				if text := said.String(); strings.Count(text, leavingAlone) != leaves || strings.Count(text, leftRefused) != warnings {
+					t.Errorf("%s the log holds, want the owner's line %d times and the warning %d times:\n%s", when, leaves, warnings, text)
+				}
+			}
+			tells("at first", c.says, 3, 1, 0)
+			tells("a second time", c.says, 3, 1, 0)
+			if err := ends(); err != nil {
+				t.Fatal(err)
+			}
+			if c.next == nil {
+				tells("with the chains gone", nil, 0, 1, 0)
+				return
+			}
+			tells("behind the other's end", c.next, 3, 1, 1)
+			tells("behind the other's end a second time", c.next, 3, 1, 1)
+			if err := reader.Batch([]nftables.Request{nftables.DeleteTable(unix.NFPROTO_INET, nftables.Table)}); err != nil {
+				t.Fatal(err)
+			}
+			tells("with the chains gone", nil, 0, 1, 1)
+		})
+	}
+}
+
+// A rule at 5450 of this node's own protocol that stands without a chain can be another instance's, so no pass deletes it. The report names it
+// and the owner's line gives its delete.
+func TestPassTellsOfItsOwnProtocolsRefusalItLeaves(t *testing.T) {
+	r, p := nativePolicy(t, false)
+	if err := p.AddRule(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	said := logged(t)
+	want := fmt.Sprintf("the host's traffic is refused where no rule ahead takes it, by %s protocol %d", refusalOf(FamilyIPv4, linuxLoopback), p.table.Proto)
+	for pass := range 2 {
+		if report, err := r.reconcileTurn(); err != nil || report.Switch != ExitSwitchDeletionFailed || report.SwitchError != want {
+			t.Errorf("pass %d reports the switch %q with %q (%v), want %q with %q", pass+1, report.Switch, report.SwitchError, err, ExitSwitchDeletionFailed, want)
+		}
+	}
+	if text := said.String(); strings.Count(text, leavingAlone) != 1 || strings.Contains(text, leftRefused) {
+		t.Errorf("two passes logged, want the owner's line once and nothing else of the rule:\n%s", text)
+	}
+	if err := p.sendRuleDelete(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := r.reconcileTurn(); err != nil || report.Switch != ExitSwitchDeleted {
+		t.Errorf("once the rule is gone the pass reports the switch %q with %q (%v), want it deleted", report.Switch, report.SwitchError, err)
+	}
+}
+
+// A stop and a start with no reconciler name a switch they leave alone too, the stop as the state of the switch and no error of its own. The
+// start's further tries find its end, and neither deletes a chain.
+func TestStopAndStartTellOfASwitchTheyLeaveAlone(t *testing.T) {
+	for _, c := range leftSwitches() {
+		t.Run(c.name, func(t *testing.T) {
+			r, p := nativePolicy(t, false)
+			reader, none := switchReader(t), openSwitch(t)
+			ends := c.stands(t, reader)
+			want := ExitReport{Stopped: true, Switch: ExitSwitchDeletionFailed, SwitchError: c.says.Error()}
+			if got := r.stoppedReport(r.withdraw(errStopped)); got != want {
+				t.Errorf("the stop reports %+v, want %+v", got, want)
+			}
+			start := func(when string, conflict *switchConflict) {
+				t.Helper()
+				if _, err := deleteLeftFallback(none, p.table.Proto, nil); (err != nil) != (conflict != nil) || err != nil && err.Error() != conflict.Error() {
+					t.Errorf("%s the start answers %v, want %v", when, err, conflict)
+				}
+			}
+			start("at first", c.says)
+			if err := ends(); err != nil {
+				t.Fatal(err)
+			}
+			start("behind the way out", c.next)
+			if chains, _ := switchStands(t, reader); (chains != 0) != (c.next != nil) {
+				t.Errorf("%d chains stand, want them left %t", chains, c.next != nil)
+			}
+		})
 	}
 }
 

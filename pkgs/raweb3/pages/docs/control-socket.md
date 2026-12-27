@@ -759,7 +759,9 @@ these:
   [of a killed run](routing.md#the-switchs-rules-after-a-killed-run) that the
   node does not delete counts as such a failure, on a node that is down as well,
   and the error names the rule. Such a rule refuses the traffic that no rule
-  ahead of 5450 takes, so an exit that is in carries on beside it
+  ahead of 5450 takes, so an exit that is in carries on beside it. So does
+  [a switch the node leaves alone](routing.md#the-kill-switchs-owner-on-linux),
+  as another daemon's
 - part of the traffic can go nowhere, where the switch is gone and a route or a
   rule is not in or not out yet, as while another program's route holds the key
   a change waits for
