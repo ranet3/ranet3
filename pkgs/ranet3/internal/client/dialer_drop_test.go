@@ -290,6 +290,50 @@ func TestDroppedDialersPeerLeavesTheMeshAheadOfItsClose(t *testing.T) {
 	}
 }
 
+// a handshake that ends behind the drop of its dialer or responder puts no peer on the mesh, since leaveDropped has looked at the set by then
+// it takes the path from no other session, and its own peer is told
+func TestHandshakeThatEndsBehindItsDropStaysOffTheMesh(t *testing.T) {
+	local := identity.MustParse("example/local:0")
+	path := identity.Path(adoptedPeer, local)
+	for name, beside := range map[string]bool{"alone": false, "beside a session that holds the path": true} {
+		t.Run(name, func(t *testing.T) {
+			c, late, held := testClient(t), &ike.Session{}, &ike.Session{}
+			set := c.sessions
+			set.trust = adoptedTrust{refuseAll}
+			set.ended = func(*ike.Session) bool { return false }
+			var closed []*ike.Session
+			set.close = func(sess *ike.Session) { closed = append(closed, sess) }
+			attached := 0
+			attach := func() func() {
+				attached++
+				return c.speaker.AddPeer(sinkPeer(t, path), adoptedPeer).Close
+			}
+			want := 0
+			if beside {
+				if _, adopted := set.adoptPreferred(t, path, held, false, attach); !adopted {
+					t.Fatal("setup: the session that holds the path was not adopted")
+				}
+				want = 1
+			}
+			serves, drop := context.WithCancel(c.ctx)
+			drop()
+			set.leaveDropped()
+			if _, adopted := set.adopt(path, late, local, adoptedPeer, testVerifier(adoptedKey), true, testDriver(t, path), serves.Done(), nil, attach); adopted {
+				t.Error("the session of a dropped dialer was adopted")
+			}
+			if left := len(c.speaker.Stats().Neighbors); attached != want || left != want {
+				t.Errorf("%d peers went on the mesh and it holds %d, want %d", attached, left, want)
+			}
+			if len(closed) != 1 || closed[0] != late {
+				t.Errorf("%d sessions were closed, want the late one alone", len(closed))
+			}
+			if live := set.live[path]; beside && (live == nil || live.session != held) {
+				t.Error("the session that held the path lost it")
+			}
+		})
+	}
+}
+
 // leaveOut writes the signed trust document node reads next, the one it holds without peers
 func leaveOut(t *testing.T, node *listenNode, peers ...*listenNode) {
 	t.Helper()

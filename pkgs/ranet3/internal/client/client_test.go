@@ -687,16 +687,6 @@ func dialerContexts(c *Client) []context.Context {
 	return slices.Collect(maps.Keys(c.dialed.by))
 }
 
-// isClosed reports whether ch is closed, without waiting
-func isClosed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
 // durationOf is an optional duration as a config holds it
 // an absent one is nil, so a present one is behind a pointer
 func durationOf(d time.Duration) *schema.Duration {

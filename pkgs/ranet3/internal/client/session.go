@@ -417,11 +417,13 @@ func (s *sessionSet) adopt(path string, sess *ike.Session, local, remote identit
 func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed bool, contact time.Time, local, remote identity.Identity, key trustdoc.DeviceVerifier, pmtu *pathDriver, dropped, receiveDone <-chan struct{}, attach func() func()) (func(), bool) {
 	s.mu.Lock()
 	delete(s.handshakes, sess)
-	if s.shut {
+	// A cancel comes ahead of leaveDropped, so either this finds it or leaveDropped finds the session in the set.
+	if s.shut || isClosed(dropped) {
 		s.mu.Unlock()
 		// Told rather than dropped: this handshake finished after the node
-		// started going, and its peer would otherwise carry the session until
-		// its own dead peer detection expires, which is over a minute.
+		// started going or its dialer or responder was canceled, and its peer
+		// would otherwise carry the session until its own dead peer detection
+		// expires, which is over a minute.
 		s.close(sess)
 		return func() {}, false
 	}
@@ -939,11 +941,19 @@ func (s *sessionSet) leaveDropped() {
 	held := slices.AppendSeq(slices.Collect(maps.Values(s.live)), maps.Keys(s.closing))
 	s.mu.Unlock()
 	for _, live := range held {
-		select {
-		case <-live.dropped:
+		if isClosed(live.dropped) {
 			live.leaveMesh()
-		default:
 		}
+	}
+}
+
+// isClosed reports whether ch is closed, without waiting
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
