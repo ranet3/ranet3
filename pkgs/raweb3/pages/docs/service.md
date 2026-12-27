@@ -403,18 +403,24 @@ the limits on starts. The nix-darwin job sets `KeepAlive`.
 
 A key or a trust document that a secrets tool has not installed yet costs no
 failure. Once the daemon has read the config file and bound the control socket,
-if any, it waits on every platform for the `auth.keys` and `auth.trust` files to
-exist before it builds anything else, however long they take, and looks again
-every 250 milliseconds. Each look reads the config file again, so the wait is
-for the files the file names now, and the daemon builds from the file as the
-last look read it, or refuses to start where the loader refuses that file. It
-logs `waiting for a file the config names to exist` at warn once for each file
+if any, it waits on every platform for the `auth.keys` files to exist, and for
+the `auth.trust` file unless its state directory holds a `trust.store`, before
+it builds anything else, however long they take, and looks again every 250
+milliseconds. Each look reads the config file again, so the wait is for the
+files the file names now, and the daemon builds from the file as the last look
+read it, or refuses to start where the loader refuses that file. It logs
+`waiting for a file the config names to exist` at warn once for each file
 missing as the wait for it begins, and `a file the start waited for exists` at
 info once that file is there. Where a stop ends the wait, the daemon closes what
 it has built and exits 0 if those closes succeed. A path the daemon cannot stat
 for a reason other than its absence, such as one under a regular file, ends the
 wait for that file with a warning that holds the error, and the start then fails
 on it.
+
+With a `trust.store` the start goes on without the trust document, on the stored
+snapshot where the [trust order](trust.md#order-and-refusals) allows one. A
+document that is installed later, such as one that revokes a node, takes effect
+only at the next reload or start.
 
 During the wait the daemon answers a `ranet3 reload` it gets over the control
 socket by reading the config file again. It reports the loader's refusal or
@@ -570,8 +576,9 @@ The module refuses 2 configurations at evaluation:
 nix-darwin loads its launchd jobs before a secrets tool has installed the key
 and the trust document. The daemon's own wait for them, as
 [restarts and the network](#restarts-and-the-network) gives it, holds the start
-until both exist, whether `settings` or a `configFile` set by hand names them,
-so the daemon does not exit and come back through `KeepAlive` in the meantime.
+until each file it waits for exists, whether `settings` or a `configFile` set by
+hand names it, so the daemon does not exit and come back through `KeepAlive` in
+the meantime.
 
 `openFirewall` lets the binary through the application firewall when the
 configuration is activated. Every build is a store path of its own, and
