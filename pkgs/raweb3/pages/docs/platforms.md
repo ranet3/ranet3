@@ -317,8 +317,8 @@ laptop's do when it moves from Wi-Fi to a dock or a DHCP lease brings another
 address, since the RANet3 peer it dialed follows it. When the addresses of the
 end that was dialed change, the dialing end follows only while its own `NAT` is
 `none`. While that is `behind` or `unknown`, what the dialing end sends still
-goes to the old address. That traffic is lost until the session ends, which can
-take an hour or more, as
+goes to the old address. That traffic is lost, as a rule until the session ends,
+which can take an hour or more, as
 [endpoint updates](design/protocol-deviations.md#endpoint-updates) gives. To end
 the loss sooner, run
 [`ranet3 redial <session>`](control-socket.md#acting-on-a-running-node) on the

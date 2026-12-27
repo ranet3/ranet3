@@ -419,7 +419,9 @@ answers the peer's requests at their source, so the peer's liveness checks
 succeed and the peer does not dial. While the peer's ESP packets arrive and the
 dialing end's `cap.crypto.replay` is not 0, its own check does not fall due
 either. What it sends to the peer over that session then stays lost until the
-session ends, as a rule because the Child SA is not rekeyed. At
+session ends, unless the peer's answer to a [question](#the-address-a-peer-sees)
+that reached it before it moved sets `NAT` to `none`. The session ends as a rule
+because the Child SA is not rekeyed. At
 [the defaults](../configuration-reference.md#capcryptorekey) each end's rekey
 falls due 54 to 55 minutes after the Child SA was made. If the dialing end's
 falls due first, it goes unanswered, and the dialing end refuses the peer's
