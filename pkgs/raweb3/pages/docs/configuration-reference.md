@@ -121,9 +121,10 @@ nest the same names. A key not listed here is refused when the file loads.
 | `floor`     | name  | none     | Least snapshot signer family, `pq` or classical    |
 | `aliases`   | table | none     | IDs other than a DN, for a peer that is not RANet3 |
 
-- At startup the daemon waits for every file `keys` names and for `trust` to
-  exist, as [restarts and the network](service.md#restarts-and-the-network)
-  describes. A reload never waits for either.
+- At startup the daemon waits for every file `keys` names to exist, and for
+  `trust` unless it has a `trust.store`, as
+  [restarts and the network](service.md#restarts-and-the-network) describes. A
+  reload never waits for either.
 
 At least 1 `auth.authority` key is required to start. The daemon verifies the
 signed file against eligible keys, selects it against its stored snapshot and
