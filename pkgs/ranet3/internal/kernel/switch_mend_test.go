@@ -419,14 +419,19 @@ func TestEndedPassPublishesASwitchItWritesAgain(t *testing.T) {
 	}
 }
 
-// A first pass that ends early publishes the switch it writes. On a host without a rule it does not hold, since
+// A first pass that ends early or cannot list the tun publishes the switch it writes. On a host without a rule it does not hold, since
 // nothing stands ahead of a 5450 yet, and no family is named as left out, since nobody has listed the tun.
 func TestFirstPassPublishesTheSwitchItWrites(t *testing.T) {
+	unlisted := errors.New("the link will not list")
 	for name, fail := range map[string]func(*Reconciler, *managedKernel) error{
 		endsAtProtection: func(r *Reconciler, k *managedKernel) error {
 			r.table.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48")), ID: 201}
 			r.use(&endingKernel{managedKernel: k, end: endsAtProtection})
 			return errSourcedEnds
+		},
+		"the tun does not list": func(_ *Reconciler, k *managedKernel) error {
+			k.failAddrs = unlisted
+			return unlisted
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -446,6 +451,7 @@ func TestFirstPassPublishesTheSwitchItWrites(t *testing.T) {
 					t.Errorf("pass %d reads the switch %s and leaves out %v, want %s and no family", n, exit.Fallback.State, exit.Unaddressed, FallbackNotHolding)
 				}
 			}
+			k.failAddrs = nil
 			wholePass(t, r, k)
 			if state := r.Stats().Exit.Fallback.State; state != FallbackHolding {
 				t.Errorf("the whole pass reads the switch %s, want %s", state, FallbackHolding)
@@ -512,6 +518,40 @@ func TestEndedPassLeavesTheRulesOfASwitchItDoesNotManage(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A pass that cannot list the tun's addresses judges no mode, and mends the switch under no sourced key either: the chains and the rules
+// another writer deleted are back, and while the chains cannot be written 5405 and 5435 are out
+func TestPassThatCannotListTheTunMendsTheSwitch(t *testing.T) {
+	unlisted := errors.New("the link will not list")
+	r, k := switchedHarness(t)
+	whole := maps.Clone(k.rules)
+	k.failAddrs = unlisted
+	unjudged := func() FallbackStatus {
+		t.Helper()
+		if err := r.reconcile(); !errors.Is(err, unlisted) {
+			t.Fatalf("the pass returned %v, want %v", err, unlisted)
+		}
+		return *r.Stats().Exit.Fallback
+	}
+	for _, gone := range k.switchRulesHeld() {
+		delete(k.rules, gone)
+		k.rules[staleOwn] = true
+		k.fallback = nil
+		status := unjudged()
+		if k.fallback == nil || !maps.Equal(k.rules, whole) {
+			t.Fatalf("with the chains and %s deleted the pass left the chains %v and the switch's rules %v among\n%v\nwant them there and\n%v",
+				gone, k.fallback != nil, k.switchRulesHeld(), k.rules, whole)
+		}
+		if status.State != FallbackHolding {
+			t.Errorf("with the chains and %s back the switch reads %s, %s, want %s", gone, status.State, status.Fault, FallbackHolding)
+		}
+	}
+	k.failFallback = errors.New("protocol not supported")
+	if status := unjudged(); uplinkSources(k.fakeKernel) || len(k.switchRulesHeld()) != 5 || status.State != FallbackNotHolding {
+		t.Errorf("with the chains not holding the pass left 5405 or 5435 %v beside %v and the switch reading %s, want none, all five and %s",
+			uplinkSources(k.fakeKernel), k.switchRulesHeld(), status.State, FallbackNotHolding)
 	}
 }
 

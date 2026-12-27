@@ -1192,8 +1192,8 @@ func TestDownNodeLeavesAnOlderVersionsRulesWhileItsChainsAreGone(t *testing.T) {
 	}
 }
 
-// A pass that asks for the switch and fails ahead of its write has taken over the one that stands, so the next pass that asks for none
-// deletes it with its rules
+// A pass that asks for the switch and fails, its write of the switch too, has taken over the one that stands, so the next pass that asks
+// for none deletes it with its rules
 func TestSwitchTakenOverByAFailedPassIsDeletedOnceNothingAsksForIt(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
 	if err := r.reconcile(); err != nil || k.fallback != nil {
@@ -1205,11 +1205,11 @@ func TestSwitchTakenOverByAFailedPassIsDeletedOnceNothingAsksForIt(t *testing.T)
 	}
 	none := r.table
 	r.table = r.table.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}).Normalized()
-	k.failAddrs = errors.New("the listing of the addresses fails for the test")
-	if err := r.reconcile(); !errors.Is(err, k.failAddrs) || k.fallback == nil || k.fallbackWrites != 0 {
-		t.Fatalf("the pass that asks was answered %v with the switch there %v after %d writes, want the listing's error ahead of any write", err, k.fallback != nil, k.fallbackWrites)
+	k.failAddrs, k.failWrite = errors.New("the listing of the addresses fails for the test"), errors.New("the write of the switch fails for the test")
+	if err := r.reconcile(); !errors.Is(err, k.failAddrs) || !errors.Is(err, k.failWrite) || k.fallback == nil || k.fallbackWrites != 0 {
+		t.Fatalf("the pass that asks was answered %v with the switch there %v after %d writes, want both errors and no write", err, k.fallback != nil, k.fallbackWrites)
 	}
-	k.failAddrs = nil
+	k.failAddrs, k.failWrite = nil, nil
 	r.table = none
 	if err := r.reconcile(); err != nil {
 		t.Fatal(err)

@@ -2023,10 +2023,11 @@ func (r *Reconciler) reconcile() (err error) {
 				err = errors.Join(err, disarm.disarmSourcedPeers(r))
 			}
 		}
-		// the sourced part may have ended the pass ahead of the switch, which its table may ask for or have to take away. A table on trial is
-		// refused behind such a pass, so one that asks for no switch leaves the switch to the table it goes back to
+		// the sourced part may have ended the pass ahead of the switch, which its table may ask for or have to take away, and a pass under
+		// fallback = "none" that could not list the tun's addresses judged no mode. A table on trial is refused behind such a pass, so one
+		// that asks for no switch leaves the switch to the table it goes back to
 		sourced := r.table.Sourced != nil || r.sourcedCleanup != nil
-		if err != nil && !fallbackAttempted && (r.refuses() || r.reloadPrevious == nil) && sourced {
+		if err != nil && !fallbackAttempted && (r.refuses() || r.reloadPrevious == nil) && (sourced || r.refuses() && r.rules != nil) {
 			err = errors.Join(err, r.mendSwitch(rules, snapshot, network))
 		}
 		r.recordPass(err, time.Since(started))

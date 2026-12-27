@@ -269,8 +269,10 @@ func TestExitModeLeavesTheRulesWhileTheTunWillNotList(t *testing.T) {
 		if status == nil || status.Fallback == nil {
 			t.Fatalf("the last good pass reports %+v, want the fallback status", status)
 		}
+		// the switch is read in the pass that cannot list the addresses as well, which lists no route
 		wantStatus := *status
 		fallback := *status.Fallback
+		fallback.Fault = "the pass did not list the routes, so the state reads the last listing"
 		wantStatus.Fallback = &fallback
 
 		fake.failAddrs = errors.New("the link will not list")
