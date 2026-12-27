@@ -4,12 +4,14 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -917,6 +919,78 @@ func TestOlderChainsLackARefusalOnlyPastTheLastLook(t *testing.T) {
 						t.Errorf("the chains an older version wrote ahead of call %d of %q are gone", writes, calls)
 					}
 				}
+			}
+		})
+	}
+}
+
+// A pass that asks for no switch and fails ahead of its rules leaves the chains while a rule of the switch stands behind it or may, since a
+// later start takes a switch by the mark of its chains alone, and does not report them deleted. Without such a rule the chains go at once,
+// as on a kernel without policy rules, which never lists any.
+func TestPassThatFailsAheadOfItsRulesLeavesTheChainsBesideThem(t *testing.T) {
+	unlisted := errors.New("the listing fails for the test")
+	for _, c := range []struct {
+		name string
+		// addrs and rules fail the listing of either
+		addrs, rules error
+		// unstood has the sourced protection fail
+		unstood bool
+		// unruled takes the switch's rules away ahead of the pass
+		unruled bool
+		// lives has this process make the next pass, in place of a start behind its end
+		lives bool
+		// mends has the failed pass take the switch away itself, as one the sourced part ends does where the rules list
+		mends bool
+	}{
+		{name: "the addresses do not list", addrs: unlisted},
+		{name: "the addresses do not list and this process lives", addrs: unlisted, lives: true},
+		{name: "neither the addresses nor the rules list", addrs: unlisted, rules: unlisted},
+		{name: "the addresses do not list and no rule stands", addrs: unlisted, unruled: true},
+		{name: "the kernel has no policy rules", rules: syscall.EOPNOTSUPP, unruled: true},
+		{name: "the sourced protection does not stand", unstood: true, mends: true},
+		{name: "the sourced protection does not stand and no rule does", unstood: true, unruled: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
+			uplink, want := r.table, len(standingSwitch)
+			if c.unruled {
+				want = 0
+				for _, rule := range standingSwitch {
+					delete(k.rules, rule)
+				}
+			}
+			if c.unstood {
+				r.use(indebtedKernel{k})
+				r.table = uplink.WithMode(nil)
+				r.table.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}
+			}
+			k.failAddrs, k.failRules = c.addrs, c.rules
+			report, err := r.reconcileTurn()
+			if failure := cmp.Or(c.addrs, c.rules, errSourcedUnstood); !errors.Is(err, failure) {
+				t.Fatalf("the pass was answered %v, want %v", err, failure)
+			}
+			gone := c.unruled || c.mends
+			if c.mends {
+				want = 0
+			}
+			if stands := k.stands(); (k.fallback != nil) == gone || stands != want {
+				t.Errorf("the failed pass left the chains %v and %d of the switch's rules, want the chains %v and %d", k.fallback != nil, stands, !gone, want)
+			}
+			if deleted := report.Switch == ExitSwitchDeleted; deleted != gone {
+				t.Errorf("the failed pass reports the switch %q, want it deleted %v", report.Switch, gone)
+			}
+			k.failAddrs, k.failRules = nil, nil
+			next := r
+			if !c.lives {
+				// this process ends there without a stop, and the next start finds what stands
+				k.managed = false
+				next = newReconciler(uplink, r.rt, uplink.Assigned(nil), netstack.NewRouteTable(), k)
+			}
+			if err := passOf(next); err != nil {
+				t.Fatal(err)
+			}
+			if k.fallback != nil || k.stands() != 0 {
+				t.Errorf("the next pass left the chains %v and %d of the switch's rules, want neither", k.fallback != nil, k.stands())
 			}
 		})
 	}

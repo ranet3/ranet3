@@ -1711,10 +1711,13 @@ before it reaches the ordinary rules and the switch. The stop then
   and a reload to `"uplink"`, to direct egress or without `cap.exit` withdraw
   its chains and sets with the rules, and the table as
   [sharing a host](coexistence.md#the-nftables-table) gives. A start or a reload
-  that asks for no switch deletes those an earlier instance left. A start that
-  finds the [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes
-  them once it has built the node, before it builds the antispoof filter, even
-  if a later part refuses the start. It and a start without `cap.table` delete
+  that asks for no switch deletes those an earlier instance left. A pass that
+  fails before it reaches the switch's rules leaves the chains too while one of
+  those rules stands, or may stand since they do not list, and the next pass
+  that reaches the rules deletes both. A start that finds the
+  [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes them once
+  it has built the node, before it builds the antispoof filter, even if a later
+  part refuses the start. It and a start without `cap.table` delete
   [the switch's rules](#the-switchs-rules-after-a-killed-run) too. A node with
   no `cap.table` whose start could not delete the chains tries again while it
   runs, after 1 s and then after twice the last wait, 30 s at most. Until a try
