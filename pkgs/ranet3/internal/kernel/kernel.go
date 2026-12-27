@@ -748,11 +748,11 @@ type Reconciler struct {
 	// warnedConnected is the addresses not owned reported as meeting
 	// ConnectedNoneClass, a window ending with each listing of the tun's addresses
 	warnedConnected warnOnce[netip.Prefix]
-	// bare is each family the tun held no address of at the last listing,
-	// which a covering platform skips the routes of, tun the addresses it held
-	// there, whoever wrote them, assigned those of them the pass under way
-	// added, and unlisted says the listings since have failed where no other
-	// step asked for one
+	// bare is each family the tun held no address of at the last listing, nil
+	// before the first, which a covering platform skips the routes of, tun the
+	// addresses it held there, whoever wrote them, assigned those of them the
+	// pass under way added, and unlisted says the listings since have failed
+	// where no other step asked for one
 	bare     []Family
 	tun      []netip.Prefix
 	assigned []netip.Prefix
@@ -1998,7 +1998,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 
 // reconcile brings the kernel to one snapshot. Ordinary steps collect their
 // errors independently after sourced protection is installed, and a sourced
-// failure still repairs the fallback switch.
+// failure still repairs the kill switch, its chains with its rules.
 //
 // The pass is recorded here rather than inside applyRoutes, so that what a
 // diagnostic reports is the error Run logged rather than part of it: a
@@ -2011,30 +2011,23 @@ func (r *Reconciler) reconcile() (err error) {
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	r.routesListed = false
 	fallbackAttempted := false
+	// what the steps below derive from, for the mend of a pass that ends between them
+	var (
+		rules    *ruleView
+		snapshot []sadr.Route[*netstack.Peer]
+		network  passNetwork
+	)
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
 				err = errors.Join(err, disarm.disarmSourcedPeers(r))
 			}
-			if !fallbackAttempted && r.table.Mode() != nil {
-				snapshot := r.src.Snapshot()
-				network := r.readNetwork()
-				exit, _ := r.exitPass(r.tun, snapshot, network)
-				if exit.fallback {
-					exit.own = thrown(r.desired(snapshot, network))
-				}
-				var own []netip.Prefix
-				if r.rules != nil {
-					own = r.ownPrefixes(snapshot)
-				}
-				sets, asked := r.fallbackFor(exit, own)
-				r.switchAsked = asked
-				fallback, fallbackErr := r.applyFallback(sets, asked)
-				if r.exitStatus != nil {
-					r.exitStatus.Fallback = fallback
-				}
-				err = errors.Join(err, fallbackErr)
-			}
+		}
+		// the sourced part may have ended the pass ahead of the switch, which its table may ask for or have to take away. A table on trial is
+		// refused behind such a pass, so one that asks for no switch leaves the switch to the table it goes back to
+		sourced := r.table.Sourced != nil || r.sourcedCleanup != nil
+		if err != nil && !fallbackAttempted && (r.refuses() || r.reloadPrevious == nil) && sourced {
+			err = errors.Join(err, r.mendSwitch(rules, snapshot, network))
 		}
 		r.recordPass(err, time.Since(started))
 	}()
@@ -2060,9 +2053,9 @@ func (r *Reconciler) reconcile() (err error) {
 	// installed under one answer and withdrawn under another would leave the
 	// kernel holding a key the diff never names again.
 	r.sampleCapture()
-	snapshot := r.src.Snapshot()
+	snapshot = r.src.Snapshot()
 	// the routes and the rules carve what one reading of the network gives
-	network := r.readNetwork()
+	network = r.readNetwork()
 	if r.table.Sourced != nil {
 		stand, ok := r.plat.(interface {
 			standSourced(*Reconciler, passNetwork) error
@@ -2076,7 +2069,7 @@ func (r *Reconciler) reconcile() (err error) {
 		}
 	}
 	// ahead of the address and route writes, and whether the address listing fails or not
-	rules := r.enterRules(network)
+	rules = r.enterRules(network)
 	// under fallback = "none" a pass that cannot list the rules puts the refusing ones in all the same, ahead of those writes
 	r.refuseBlind(rules)
 	held, listed, addressErr := r.applyAddresses()
@@ -2387,20 +2380,14 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 			r.noteDeleted(v.rules)
 		}
 	}
-	// what the pass leaves standing, for the next listing to read another writer's deletes against
-	defer func() {
-		r.standing = nil
-		if !v.broken {
-			r.standing = slices.Clone(v.rules)
-		}
-	}()
+	defer r.keepStanding(v)
 	if !judged || v.broken {
 		var last []Rule
 		if set := r.derived.Load(); set != nil {
 			last = r.ownRules(*set)
 		}
 		r.reportRules(v, last)
-		return errors.Join(v.errs...)
+		return v.take()
 	}
 	derived := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
 	r.derived.Store(&derived)
@@ -2410,12 +2397,7 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 	} else {
 		r.converge(v, ruleSet)
 	}
-	r.reportRules(v, ruleSet)
-	if v.added > 0 || v.removed > 0 {
-		r.changed = true
-		slog.Info("kernel rules reconciled", "added", v.added, "removed", v.removed)
-	}
-	return errors.Join(v.errs...)
+	return r.leaveRules(v, ruleSet)
 }
 
 // applyRoutes removes before it installs, so a changed non-key attribute does

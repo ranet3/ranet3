@@ -108,7 +108,7 @@ func TestPruneStopsWhenDeleteChangesNoRule(t *testing.T) {
 	v := &ruleView{r: r}
 	v.list()
 	err := r.applyRules(v, nil, exitView{}, true)
-	if err == nil || !strings.Contains(err.Error(), "prune rule") || len(v.errs) != 1 ||
+	if err == nil || strings.Count(err.Error(), "prune rule") != 1 || strings.Contains(err.Error(), "\n") ||
 		k.dels != 1 || k.reads != 2 || k.adds != 0 || !slices.Equal(k.ordered, append([]Rule{rule}, wanted...)) ||
 		v.removed != 0 || r.changed {
 		t.Errorf("no-op delete: error %v, deletes %d, listings %d, adds %d, rules %v, removed %d, changed %v",

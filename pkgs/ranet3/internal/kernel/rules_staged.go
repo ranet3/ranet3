@@ -62,6 +62,13 @@ func (v *ruleView) fault(err error) {
 	v.reread()
 }
 
+// take is each error the view gathered since the last take, so a pass that goes on with a view reports none twice
+func (v *ruleView) take() error {
+	errs := v.errs
+	v.errs = nil
+	return errors.Join(errs...)
+}
+
 // add adds rule where the view lacks it, reporting whether the view holds it after
 func (v *ruleView) add(rule Rule) bool {
 	if v.broken {
@@ -255,6 +262,15 @@ func (v *ruleView) runs() bool {
 		slices.ContainsFunc(v.rules, func(rule Rule) bool { return stepOf(rule.Priority, true) == stepLate })
 }
 
+// viewRules lists the rules into a pass's first view of them
+func (r *Reconciler) viewRules(network passNetwork) *ruleView {
+	v := &ruleView{r: r, staged: r.stagedSet(network.network), held: heldOverlay(r.rt.Overlay, network.carved)}
+	if v.list(); !v.broken {
+		r.noteDeleted(v.rules)
+	}
+	return v
+}
+
 // enterRules lists the rules into the pass's view ahead of its address and route writes, also where the address listing will fail,
 // and where the view shows a down rule and no node that runs enters the staged set: the own pair of each prefix of the down set in
 // where the view lacks a rule of it, 32765 first, and the pair of each other prefix out, 32764 first (rePair), under
@@ -265,10 +281,7 @@ func (r *Reconciler) enterRules(network passNetwork) *ruleView {
 	if r.rules == nil {
 		return nil
 	}
-	v := &ruleView{r: r, staged: r.stagedSet(network.network), held: heldOverlay(r.rt.Overlay, network.carved)}
-	if v.list(); !v.broken {
-		r.noteDeleted(v.rules)
-	}
+	v := r.viewRules(network)
 	if !v.broken && v.runs() {
 		return v
 	}
@@ -739,6 +752,76 @@ func (r *Reconciler) reportRules(v *ruleView, ruleSet []Rule) {
 	}
 	r.owedLogged = owed
 	r.routePass.Held, r.routePass.HeldUnknown, r.routePass.Owed = held, false, owed
+}
+
+// leaveRules records what a pass that wrote towards ruleSet leaves in its view, and returns the view's errors
+func (r *Reconciler) leaveRules(v *ruleView, ruleSet []Rule) error {
+	r.reportRules(v, ruleSet)
+	if v.added > 0 || v.removed > 0 {
+		r.changed = true
+		slog.Info("kernel rules reconciled", "added", v.added, "removed", v.removed)
+	}
+	return v.take()
+}
+
+// keepStanding keeps what a pass leaves standing, for the next listing to read another writer's deletes against
+func (r *Reconciler) keepStanding(v *ruleView) {
+	r.standing = nil
+	if !v.broken {
+		r.standing = slices.Clone(v.rules)
+	}
+}
+
+// mendRules brings the rules that go with the switch's chains to exit, for a pass that ended ahead of its rule step: 5405 and 5435 out
+// while the chains do not hold, but for a table on trial whose table before asks for no switch, and of the switch's own each one no
+// longer derived out, all of them under a table that asks for no switch, and each missing one in. Such a pass shows no refusal of a
+// sourced destination to stand, so it adds no other lookup of main, and no 5445 while the chains do not hold or whose prefix meets a
+// destination of the key in force, of the one before a reload on trial or of one a refused reload left. Nor does it add a rule of the
+// switch to a family that lacks 5400, 5410 or 5490, without which 5450 refuses the LAN or the mesh's own packets, nor to a node that does
+// not run, whose staged set a whole pass writes. What it leaves out is owed to that pass.
+func (r *Reconciler) mendRules(v *ruleView, own []netip.Prefix, exit exitView) error {
+	defer r.keepStanding(v)
+	derived := derivedRules(r.table.ID, r.rt.Overlay, own, exit)
+	switched := slices.DeleteFunc(slices.Clone(derived), func(rule Rule) bool { return !isSwitchRule(rule) })
+	// a table before that asks for no switch lets the host's traffic out by 5405 and 5435, and no pass that ends early puts them back for it
+	closes := exit.unheld && (r.reloadPrevious == nil || r.reloadPrevious.table.writesFallback())
+	mends := func(rule Rule) bool {
+		return isSwitchRule(rule) || closes && (rule.Priority == priorityUplinkSource || rule.Priority == priorityLinkSource)
+	}
+	var set []Rule
+	if last := r.derived.Load(); last != nil {
+		set = slices.DeleteFunc(slices.Clone(*last), mends)
+	}
+	// a pass that asks for no switch ahead of any that derived the rules derives none
+	if set = append(set, switched...); set != nil {
+		r.derived.Store(&set)
+	}
+	if !v.broken {
+		wanted := r.changeable(v, switched)
+		v.prune(func(rule Rule) bool { return !mends(rule) || slices.Contains(wanted, rule) })
+		lacks := func(family Family) bool {
+			return slices.ContainsFunc(derived, func(rule Rule) bool {
+				ahead := rule.Priority == priorityUnderlayPastMesh || rule.Priority == priorityMain || rule.Priority == priorityMeshEnd
+				return ahead && rule.Family == family && !v.has(rule)
+			})
+		}
+		keys := []*Sourced{r.table.Sourced, r.sourcedCleanup}
+		if r.reloadPrevious != nil {
+			keys = append(keys, r.reloadPrevious.table.Sourced)
+		}
+		// a 5450 has no destination
+		opens := func(to schema.Prefix) bool {
+			return to.IsValid() && (exit.unheld || slices.ContainsFunc(keys, func(key *Sourced) bool {
+				return key != nil && slices.ContainsFunc(key.To, func(named schema.Prefix) bool { return named.Overlaps(to.Prefix) })
+			}))
+		}
+		for _, rule := range wanted {
+			if v.runs() && !lacks(rule.Family) && !opens(rule.To) {
+				v.add(rule)
+			}
+		}
+	}
+	return r.leaveRules(v, r.ownRules(set))
 }
 
 // heldNotKnown records that the pass could not list the rules, so the count of the pairs that stand is not known, and keeps the

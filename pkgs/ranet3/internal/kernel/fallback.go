@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -32,9 +34,10 @@ const (
 	// FallbackPassing is the same while one does, which takes it into the tun
 	FallbackPassing FallbackState = "passing"
 	// FallbackNotHolding is a switch that does not read back as written or
-	// cannot be read or written, while on linux 5405 and 5435 stay out, or on
-	// linux one whose chains read back while a 5450 is missing or not known to
-	// stand, where both stay
+	// cannot be read or written, while on linux 5405 and 5435 stay out but where
+	// mendRules leaves them or a pass cannot list the rules, or on linux one
+	// whose chains read back while a 5450 is missing or not known to stand, where
+	// both stay
 	FallbackNotHolding FallbackState = "not holding"
 )
 
@@ -314,6 +317,52 @@ func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.
 	}
 }
 
+// mendSwitch brings the switch to what the table asks for in a pass that ended
+// ahead of its step: its chains, then its rules (mendRules), then the state both
+// leave. Under a table that asks for none it takes away what a refused reload's
+// pass wrote, and a 5450 of that would refuse the host's traffic. v is the
+// pass's view of the rules, with the snapshot and the network the pass derived
+// it from. Where v is nil the pass ended ahead of that, and mendSwitch samples
+// for itself. Of the tun it knows the last listing.
+func (r *Reconciler) mendSwitch(v *ruleView, snapshot []sadr.Route[*netstack.Peer], network passNetwork) error {
+	if v == nil {
+		snapshot, network = r.src.Snapshot(), r.readNetwork()
+	}
+	exit, now := r.exitPass(r.tun, snapshot, network)
+	if exit.fallback {
+		exit.own = thrown(r.desired(snapshot, network))
+	}
+	if r.bare == nil && now != nil {
+		// nobody has listed the tun yet, so no family is known to be left out
+		now.Unaddressed = nil
+	}
+	r.reportExit(now)
+	var own []netip.Prefix
+	if r.rules != nil {
+		own = r.ownPrefixes(snapshot)
+		if v == nil {
+			v = r.viewRules(network)
+		}
+	}
+	sets, asked := r.fallbackFor(exit, own)
+	r.switchAsked = asked
+	status, err := r.standFallback(sets, asked)
+	r.wordFallback(status)
+	if r.rules != nil {
+		exit.unheld = status != nil && !status.chained
+		err = errors.Join(err, r.mendRules(v, own, exit))
+		r.wordRules(status, v, own, exit)
+	}
+	if status != nil {
+		r.reportFallbackState(status)
+	}
+	if r.exitStatus != nil {
+		// this pass's own, which no reader holds yet
+		r.exitStatus.Fallback = status
+	}
+	return err
+}
+
 // standFallback is applyFallback but for the state of a switch that reads back,
 // which wordFallback gives it, and the report of one the pass asks for
 func (r *Reconciler) standFallback(sets fallbackSets, asked bool) (*FallbackStatus, error) {
@@ -518,9 +567,13 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	switch state {
 	case FallbackNotHolding:
 		message, detail := "kernel's kill switch does not read back as written", form.unheld
-		if r.fallbackChained {
+		switch {
+		case r.fallbackChained:
 			message = "kernel's kill switch does not hold, though its chains read back as written"
 			detail = "only what the chains pass can leave, which main's default takes where 5450 would refuse it"
+		case slices.ContainsFunc(r.standing, isSourceRule):
+			// mendRules leaves them on a trial whose table before asks for no switch
+			detail = "the host's own lookups from the uplink's addresses reach main with its default, since a rule at 5405 or 5435 stands"
 		}
 		slog.Warn(message, "where", form.where, "fault", fault, "detail", detail)
 	case FallbackHolding:
