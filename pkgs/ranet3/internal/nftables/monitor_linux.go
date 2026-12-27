@@ -113,6 +113,11 @@ type Monitor struct {
 	// or a read error until the monitor has read the handles again on a
 	// subscription that has lost nothing since, and only run writes it
 	state atomic.Uint64
+	// ended is the generation of the last transaction whose end the monitor
+	// read, and made of the last that MadeSince tells of, each 0 before the
+	// first, which the kernel never counts. Only run writes them, made ahead of
+	// ended.
+	ended, made atomic.Uint32
 	// dump is run's own socket for reading the handles, opened where owner was
 	// so it is in owner's namespace, as only the owner's goroutine uses owner
 	dump    *Conn
@@ -307,6 +312,29 @@ func (m *Monitor) Reading() (uint64, bool) {
 	return state, state%2 == 0 && !m.closing.Load()
 }
 
+// Ended is whether the monitor has read the end of the transaction that made
+// generation, or of a later one, waiting for it at most within. The kernel
+// notifies the end behind everything the transaction changes, which a dump can
+// still miss while the generation already reads as moved (Generation), so a
+// dump made behind Ended misses nothing of it.
+func (m *Monitor) Ended(generation uint32, within time.Duration) bool {
+	for deadline := time.Now().Add(within); ; time.Sleep(endedPoll) {
+		if since(m.ended.Load(), generation) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+	}
+}
+
+// MadeSince is whether the monitor read another writer make or change a chain,
+// a rule, a set or an element under the scope's names, or rename a chain out of
+// them, in the transaction that made generation or a later one, once it has read
+// the end of that one or of one behind it. A deletion does not count. It misses
+// what a loss took, which moves Reading's count.
+func (m *Monitor) MadeSince(generation uint32) bool { return since(m.made.Load(), generation) }
+
 func (m *Monitor) lapse() {
 	if state := m.state.Load(); state%2 == 0 {
 		m.state.Store(state + 1)
@@ -334,7 +362,9 @@ func (m *Monitor) run() {
 	// watch returns once Close stops it, as run does, and run waits for it here, which keeps every wake of Changed before done
 	defer m.watching.Wait()
 	buf := make([]byte, notificationReadSize)
-	pending, lost := false, false
+	pending, made, lost := false, false, false
+	// a loss can take the end of the transaction that set made, so the next end read can be of a later one
+	var stamp uint16
 	end := func() {
 		if pending {
 			notify(m.changed)
@@ -399,9 +429,19 @@ func (m *Monitor) run() {
 			}
 			switch {
 			case message.Kind == Command(unix.NFT_MSG_NEWGEN):
+				if generation, ok := generationOf(message); ok {
+					if made {
+						m.made.Store(stamped(stamp, generation))
+					}
+					m.ended.Store(generation)
+				}
+				made = false
 				end()
 			case renamed || m.scope.ChangedByAnother(message, m.pid):
 				pending = true
+				if makes(message) {
+					made, stamp = true, stampOf(message)
+				}
 				if lost {
 					end()
 				}
@@ -443,6 +483,16 @@ func (m *Monitor) watch(tables func() (map[uint8]uint32, error)) {
 		poll = nil
 		notify(m.changed)
 	}
+}
+
+// makes is whether message tells of a chain, a rule, a set or an element made
+// or changed, a chain's rename among them, and of no deletion
+func makes(message netlink.Message) bool {
+	switch message.Kind & 0xff {
+	case unix.NFT_MSG_NEWCHAIN, unix.NFT_MSG_NEWRULE, unix.NFT_MSG_NEWSET, unix.NFT_MSG_NEWSETELEM:
+		return true
+	}
+	return false
 }
 
 // ownerFlagged is whether message is a NEWTABLE of Table in inet that carries

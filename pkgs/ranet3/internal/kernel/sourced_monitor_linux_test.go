@@ -102,10 +102,13 @@ type sourcedSample struct {
 var sourcedSampleGap = func(gap int) {}
 
 // sourcedReads holds, for one reconciler, the last filter read the sourced
-// loop's hook saw, and a hold a test sets to stop a pass inside its read
+// loop's hook saw, a hold a test sets to stop a pass inside its read, and what
+// a test has the loop run: once behind its next filter read or in place of its
+// next stand of the filter, and behind each stand while stood is set
 type sourcedReads struct {
-	last atomic.Pointer[sourcedRead]
-	hold atomic.Pointer[sourcedReadHold]
+	last                 atomic.Pointer[sourcedRead]
+	hold                 atomic.Pointer[sourcedReadHold]
+	behind, stand, stood atomic.Pointer[func() error]
 }
 
 type sourcedReadHold struct {
@@ -264,7 +267,23 @@ func sourcedLoopHere(t *testing.T, killSwitch bool, before func()) (*Reconciler,
 	t.Cleanup(func() { sourcedPassReads.Delete(r) })
 	p.sourcedFilterRead = func() SourcedFilter {
 		recordSourcedRead(reads, r)
-		return p.readSourcedFilter()
+		read := p.readSourcedFilter()
+		if behind := reads.behind.Swap(nil); behind != nil {
+			if err := (*behind)(); err != nil {
+				t.Errorf("behind the filter read: %v", err)
+			}
+		}
+		return read
+	}
+	p.sourcedFilterApply = func(tun string, to, from []netip.Prefix) error {
+		if stand := reads.stand.Swap(nil); stand != nil {
+			return (*stand)()
+		}
+		err := p.standSourcedFilter(tun, to, from)
+		if stood := reads.stood.Load(); err == nil && stood != nil {
+			return (*stood)()
+		}
+		return err
 	}
 	if before != nil {
 		before()

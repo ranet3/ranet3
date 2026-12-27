@@ -129,6 +129,10 @@ const (
 	// ownedPoll is how often a monitor reads the table's flags while another
 	// socket may own it, whose close nf_tables notifies to no one. See Monitor.
 	ownedPoll = time.Second
+	// tableHandle is NFTA_TABLE_HANDLE, which x/sys/unix does not define
+	tableHandle = 4
+	// endedPoll is how often Ended looks for an end its monitor has not read
+	endedPoll = time.Millisecond
 	// receiveBuffer holds a whole transaction's acknowledgments while the
 	// sender is still sending. See Dial.
 	receiveBuffer = 1 << 20

@@ -39,6 +39,25 @@ const (
 	// sourcedNextHop is the first of the four register words the direct line
 	// holds the next hop in
 	sourcedNextHop = 4
+	// sourcedEndWait bounds a stopped pass's wait for its monitor to read the
+	// end of the last transaction, which is in the monitor's queue by the
+	// time a later one can commit
+	sourcedEndWait = time.Second
+	// sourcedPutBack is the warning of a stopped pass that wrote a deleted
+	// filter again, sourcedUnanswered of one that wrote it and cannot tell
+	// whether that committed, and sourcedNotPutBack of one that leaves it, for
+	// one of the reasons below
+	sourcedPutBack    = "kernel put back its sourced filter, which another writer had deleted"
+	sourcedUnanswered = "kernel lost the answer to its write of the sourced filter, which another writer had deleted"
+	sourcedNotPutBack = "kernel leaves its sourced filter as it found it while the node is down"
+	sourcedUnread     = "the filter could not be read"
+	sourcedNoTable    = "its table is gone"
+	sourcedFlagged    = "its table carries a flag"
+	sourcedStands     = "a chain of its name stands"
+	sourcedBehind     = "the last change to nftables was not read to its end"
+	sourcedNotOurs    = "the filter deleted last is not known to be this run's"
+	sourcedOtherTable = "its table is not known to be the one the filter was last read in"
+	sourcedUnwritten  = "the write failed"
 	// prioritySourcedTun sends unmarked packets arriving on the tun past the
 	// sourced block once the 5410 target and tun are both live.
 	prioritySourcedTun = 5399

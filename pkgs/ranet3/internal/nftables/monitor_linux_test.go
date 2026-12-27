@@ -265,9 +265,9 @@ var named = map[int]uint16{
 // transaction is the reads of one transaction written through port, each
 // datagram's notifications stamped with generation in nfgenmsg's res_id as
 // the kernel stamps them, then NFT_MSG_NEWGEN in a datagram of its own
-func transaction(port uint32, generation uint16, datagrams ...[]notifications) []monitorRead {
+func transaction(port, generation uint32, datagrams ...[]notifications) []monitorRead {
 	stamped := func(family uint8) []byte {
-		return binary.BigEndian.AppendUint16([]byte{family, nfnetlinkV0}, generation)
+		return binary.BigEndian.AppendUint16([]byte{family, nfnetlinkV0}, uint16(generation))
 	}
 	var reads []monitorRead
 	for _, datagram := range datagrams {
@@ -287,7 +287,7 @@ func transaction(port uint32, generation uint16, datagrams ...[]notifications) [
 		}
 		reads = append(reads, monitorRead{datagram: buf})
 	}
-	end := netlink.PutAttr(stamped(unix.NFPROTO_UNSPEC), unix.NFTA_GEN_ID, binary.BigEndian.AppendUint32(nil, uint32(generation)))
+	end := netlink.PutAttr(stamped(unix.NFPROTO_UNSPEC), unix.NFTA_GEN_ID, binary.BigEndian.AppendUint32(nil, generation))
 	return append(reads, monitorRead{datagram: netlink.AppendMessage(nil, Command(unix.NFT_MSG_NEWGEN), unix.NLM_F_REQUEST, 0, port, end)})
 }
 

@@ -373,6 +373,12 @@ type sourcedWatch struct {
 	conn       *nftables.Conn
 	monitor    *nftables.Monitor
 	stop, done chan struct{}
+	// whole is the last read of a stopped pass that found the filter as this
+	// run wrote it, and left why the last stopped pass left it as it was, empty
+	// where it read whole. forgetSourcedFilter ends both, and so does wrote where
+	// the write was taken or its answer lost. Only the reconcile loop touches them.
+	whole sourcedWhole
+	left  string
 }
 
 // watchSourced is the socket the filter is written through, opening it with

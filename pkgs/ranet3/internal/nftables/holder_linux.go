@@ -112,8 +112,18 @@ type Hold struct {
 // Write sends requests, a transaction that writes the owner's objects in
 // Table, through conn
 func (h *Hold) Write(conn *Conn, requests []Request) error {
+	return h.write(conn, func() error { return conn.Batch(requests) })
+}
+
+// WriteAt is Write of requests the kernel refuses whole, with ERESTART, where
+// any transaction followed generation
+func (h *Hold) WriteAt(conn *Conn, requests []Request, generation uint32) error {
+	return h.write(conn, func() error { return conn.batchAtGeneration(requests, generation) })
+}
+
+func (h *Hold) write(conn *Conn, send func() error) error {
 	if h.ns != (namespace{}) {
-		return conn.Batch(requests)
+		return send()
 	}
 	holders.Lock()
 	defer holders.Unlock()
@@ -122,7 +132,7 @@ func (h *Hold) Write(conn *Conn, requests []Request) error {
 	if err != nil {
 		return err
 	}
-	if err := conn.Batch(requests); err != nil {
+	if err := send(); err != nil {
 		_ = pin.Close()
 		return err
 	}

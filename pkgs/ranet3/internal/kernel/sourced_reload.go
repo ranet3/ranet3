@@ -175,6 +175,7 @@ func (r *Reconciler) retireStanding() (bool, error) {
 // holdStopped can succeed with holdOwed still set. A guard may keep
 // obsolete refusals or filter entries past withdrawal.
 func (r *Reconciler) holdStopped(cause error) error {
+	r.forgetSourced()
 	standErr := r.restand()
 	withdrawErr := r.withdraw(cause)
 	var kept bool
@@ -227,6 +228,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 	} else {
 		heldErr := r.holdStopped(errStopped)
 		if heldErr == nil {
+			r.mendSourced()
 			heldErr = r.observeSourced(nil)
 		}
 		restoreErr = errors.Join(restoreErr, heldErr)

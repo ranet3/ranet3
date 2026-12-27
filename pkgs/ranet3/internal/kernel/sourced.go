@@ -154,6 +154,29 @@ func PreflightSourcedStartup(t Table, announced []netip.Prefix, tun string) erro
 	return preflightSourcedStartup(t.Normalized(), announced, tun)
 }
 
+// mendSourced has the platform read the filter on a node that is down and put it
+// back where another writer deleted it whole since the last such read, which a
+// disabled reconciler and one without the key do not ask for. Behind a hold,
+// which forgot that read, it only reads the filter the hold stood, for the next
+// pass.
+func (r *Reconciler) mendSourced() {
+	if r.table.Sourced == nil || r.dropHold.Load() {
+		return
+	}
+	if mender, ok := r.plat.(interface{ mendSourcedFilter() }); ok {
+		mender.mendSourcedFilter()
+	}
+}
+
+// forgetSourced ends what the stopped passes read of the filter, ahead of
+// anything that can stand it, a running pass or a hold of a stopped node. So a
+// filter deleted ahead of the next mendSourced is not known to be this run's.
+func (r *Reconciler) forgetSourced() {
+	if mender, ok := r.plat.(interface{ forgetSourcedFilter() }); ok {
+		mender.forgetSourcedFilter()
+	}
+}
+
 func sourcedCapacityError(destinations, pairs int) error {
 	return fmt.Errorf("kernel: cap.table.sourced needs %d destinations and %d destination-source pairs (limits: 16 destinations, 16 pairs)", destinations, pairs)
 }

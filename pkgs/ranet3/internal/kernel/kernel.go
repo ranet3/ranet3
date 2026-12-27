@@ -1781,6 +1781,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				err = r.withdraw(errStopped)
 			}
 			if err == nil {
+				r.mendSourced()
 				err = r.observeSourced(nil)
 			}
 			firstErr = err
@@ -2008,6 +2009,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
 	r.switchNamed, r.rulesNamed = false, false
+	r.forgetSourced()
 	switchErr := r.enterSwitch(r.table.writesFallback())
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	r.routesListed = false
