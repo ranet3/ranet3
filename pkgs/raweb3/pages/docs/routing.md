@@ -1061,10 +1061,65 @@ the refusal and guard were absent.
 Another writer's change can wake the reconciler for a pass, as
 [the nftables table](coexistence.md#the-nftables-table) gives. A pass that
 stands or retires sourced protection tries to rewrite a filter it reads as
-changed. An ordinary stopped pass can observe the change without repairing it.
-The status gives the last published answers. A proposed table's answers wait for
-confirmation. Where the previous table goes back, the reconciler discards the
-proposed table's answers.
+changed. The status gives the last published answers. A proposed table's answers
+wait for confirmation. Where the previous table goes back, the reconciler
+discards the proposed table's answers.
+
+An ordinary stopped pass writes the filter in one case alone. Another writer has
+deleted all three of its chains, the table they were in still stands with no
+flag, and the filter deleted was this run's: a stopped pass read it whole after
+the node last ran and after this run last stood it, and since that read the
+filter's monitor lost nothing and read no other writer make or change anything
+under those names. The write names the generation of the ruleset that the read
+began at, so nf_tables refuses it where any other transaction came between. It
+also refuses it beside a chain of one of the names. Once the kernel has taken
+the write, the pass logs
+`kernel put back its sourced filter, which another writer had deleted` at
+`warn`, and then reads the filter back. For a write whose answer was lost it
+logs
+`kernel lost the answer to its write of the sourced filter, which another writer had deleted`,
+and the status gives what stands.
+
+A filter is this run's only where this run has stood it and a stopped pass has
+read it whole since, exactly as this run writes it. A running pass stands it,
+and so does a stopped pass that is not an ordinary one, also where it finds the
+filter in place. A put back stands it too, so one deleted again before a read
+found it whole is only reported. An equal filter that somebody else wrote reads
+the same, so this run cannot tell it from its own.
+
+An ordinary stopped pass leaves everything else as it finds it: a filter changed
+or deleted in part, one gone with its table, even where the table was made
+again, one in a table that carries a flag, one another daemon wrote over, one
+deleted before a stopped pass read it whole after the node last ran and after
+this run last stood it, and one the pass cannot read or whose write is refused.
+It logs `kernel leaves its sourced filter as it found it while the node is down`
+at `warn`, and again only where the `reason` changed, the filter was whole or
+the node ran in between. A filter an earlier run left, which this one has not
+stood, it leaves with no such line. An ordinary stopped pass whose withdrawal
+fails, as where it cannot read who manages the kill switch, ends there and is
+retried, so a deleted filter stays away at least until one succeeds. The put
+back moves no policy rule and no route. The next running pass writes whatever is
+missing.
+
+A stopped pass is not an ordinary one where it judges a
+[reload that hands the reconciler `cap.table`](reloading.md#captable) or puts
+the table before that reload back, nor where it still owes protection or a
+retirement, since it failed after such a reload or a guard deferred it. With a
+key, and unless the reconciler was explicitly disabled, such a pass tries to
+write the whole filter wherever that is missing or changed, also where its table
+is gone or carries a flag, and logs none of the lines above about that write.
+Where it succeeds, it then reads the filter as an ordinary one does, so the next
+ordinary pass can put back a filter deleted behind it.
+
+A stopped pass waits at most one second for the monitor to read the last change
+to its end. It begins no wait while the monitor is not reading, as while it
+subscribes again, nor where no stopped pass has read the filter whole after the
+node last ran and after this run last stood it, as in the first pass of a down,
+in one that is not ordinary and behind a put back. A transaction of another
+program that clears the table's dormant flag and then fails has the table read
+awake until the kernel sets the flag again, which moves no generation. A pass
+that reads in that moment can write the filter into the dormant table, where it
+drops nothing, and its reading back then logs the flag.
 
 Direct delivery trusts the router advertisements of the link a packet leaves by:
 an advertisement can install an on-link route, on that link or another, that the
@@ -1547,7 +1602,8 @@ before it reaches the ordinary rules and the switch. The stop then
   [sourced routing](#sourced-routing-on-linux).
 - The sourced filter can stay after a stop too. It drops protected packets
   alone, so the host's other traffic does not need its chains deleted. Only to
-  give up that protection as well the operator deletes them, in this order:
+  give up that protection as well the operator deletes them in this order, with
+  RANet3 stopped, since a node that is only down puts them back:
   `nft delete chain inet ranet3 sourced`,
   `nft delete chain inet ranet3 sourcedoutput` and
   `nft delete chain inet ranet3 sourcedcheck`.
@@ -3185,6 +3241,9 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel is not installing a route whose source holds the unspecified address but not every IPv6 address of the tun`                                            | warn  | a pass left a learned route out by [that rule](#a-source-holding-the-unspecified-address), with `destination`, `source` and `detail`, once while it stays out                                                                                                                                                   |
 | `kernel found rules an earlier instance left to hold overlay prefixes, which refuse each prefix whose 32765 rule stands until they are deleted`                | warn  | a start with no `cap.table` found rules of the down set of its `overlay` under protocol 155, with `rules` and `fix`                                                                                                                                                                                             |
 | `kernel found a rule of its own that another writer deleted`                                                                                                   | warn  | a pass or a stopped pass found missing a rule that the pass or stop before it left standing, with `rule`. It is not warned of again until a listing has shown the rule standing, so another delete after a pass put it back and before such a listing goes untold. The hold routes are put back with no warning |
+| `kernel put back its sourced filter, which another writer had deleted`                                                                                         | warn  | an ordinary [stopped pass](#sourced-routing-on-linux) wrote the sourced filter again after another writer had deleted all of it                                                                                                                                                                                 |
+| `kernel lost the answer to its write of the sourced filter, which another writer had deleted`                                                                  | warn  | an ordinary [stopped pass](#sourced-routing-on-linux) wrote the sourced filter again and cannot tell whether the kernel took the write, with `err`. The status gives what stands                                                                                                                                |
+| `kernel leaves its sourced filter as it found it while the node is down`                                                                                       | warn  | an ordinary [stopped pass](#sourced-routing-on-linux) did not find the filter whole and did not write it, or any stopped pass did not find it whole after it stood or wrote it, with the `reason` and what it `found`, again only where the reason changed, the filter was whole or the node ran in between     |
 | `kernel is leaving an address it does not own whose network reaches a none class outside overlay`                                                              | warn  | a pass found an address this process did not add, other than IPv6 link-local, whose network the load would refuse, with `interface`, `address`, `class` and `fix`, once while it stays                                                                                                                          |
 | `kernel finds an overlay prefix answered outside the mesh's table`                                                                                             | warn  | an overlay prefix's lookup became taken, or a taken one's answer changed                                                                                                                                                                                                                                        |
 | `kernel finds an overlay prefix answered through the tun or by a hold again`                                                                                   | info  | an overlay prefix's lookup stopped being taken                                                                                                                                                                                                                                                                  |
