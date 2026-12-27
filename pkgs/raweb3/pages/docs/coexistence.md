@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-28
+updated: 2026-12-29
 order: 110
 ---
 
@@ -960,11 +960,11 @@ it is missing.
 Ahead of a withdrawal each writer lists the rules of every chain in the table,
 chain by chain. Where a base chain lists fewer rules than the kernel counts for
 it in each of four tries, the withdrawal deletes nothing and fails with an error
-that names the chain and both counts. The kill switch finds the owner of its
-chains by the same listing. Beside a base chain that lists short, another
-program's in the table too, a start that asks for the switch exits 1, a reload
-that begins to ask for it is refused, and a pass that reads it fails, also where
-its file asks for no switch.
+that names the chain and both counts. The kill switch reads who wrote its chains
+by the same listing. Beside a base chain that lists short, another program's in
+the table too, a start that asks for the switch exits 1, a reload that begins to
+ask for it is refused, and a pass that reads it fails, also where its file asks
+for no switch.
 
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the
