@@ -1754,11 +1754,12 @@ rules and its own lookups.
   does a start or stop of the reconciler. For repeated commands see
   [`down`](control-socket.md#taking-a-node-off-the-mesh) and
   [`disable reconciler`](control-socket.md#acting-on-a-running-node).
-- A change of a default or an address the network watch reads starts a pass.
-  With `cap.exit` a change of links alone, a link coming, going or moving a
-  prefix or a far end, starts one too, which on Linux expands `forward` again
-  and derives 5405, 5435 and 5440 from the links as they are. A change of links
-  alone probes no session.
+- A change of a default or an address the network watch reads starts a pass. So
+  does a change of links alone, a link coming, going or moving a prefix or a far
+  end, since the [carve-outs](antispoof.md#carve-outs) follow the links. With
+  `cap.exit` on Linux that pass also expands `forward` again and derives 5405,
+  5435 and 5440 from the links as they are. A change of links alone probes no
+  session.
 - On macOS a read of the host's routes by
   [the selection](#the-underlays-interface-on-macos) that finds them changed
   starts a pass at once, and so does each change of the addresses the underlay
