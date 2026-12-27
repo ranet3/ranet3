@@ -143,9 +143,10 @@ func TestSharedReceiveOtherErrorsRemainFatal(t *testing.T) {
 func TestSharedReceiveStopsOnCloseDuringTransientErrors(t *testing.T) {
 	reader, conn := transientTestReader(t)
 	injected := make(chan struct{})
+	var injections uint64
 	reader.receive = func(uintptr) bool {
 		reader.err = unix.ENOBUFS
-		if reader.transientReads.Load() == 0 {
+		if injections++; injections == 1 {
 			close(injected)
 		}
 		return true
@@ -171,7 +172,8 @@ func TestSharedReceiveStopsOnCloseDuringTransientErrors(t *testing.T) {
 	case <-time.After(transientCloseBudget):
 		t.Fatal("the transient retry did not stop after close")
 	}
-	if got := reader.transientReads.Load(); got != 1 {
-		t.Fatalf("counted %d transient reads, want 1", got)
+	// the reader may have retried ahead of the close
+	if got := reader.transientReads.Load(); got != injections {
+		t.Fatalf("counted %d transient reads, want the %d injected", got, injections)
 	}
 }
