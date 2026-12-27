@@ -346,7 +346,12 @@ func (r *Reconciler) mendSwitch(v *ruleView, snapshot []sadr.Route[*netstack.Pee
 	}
 	sets, asked := r.fallbackFor(exit, own)
 	r.switchAsked = asked
-	status, err := r.standFallback(sets, asked)
+	var status *FallbackStatus
+	var err error
+	// as in a whole pass, the chains of a switch the table does not ask for stay while the rules do not list
+	if asked || v == nil || !v.broken {
+		status, err = r.standFallback(sets, asked)
+	}
 	r.wordFallback(status)
 	if r.rules != nil {
 		exit.unheld = status != nil && !status.chained

@@ -2123,7 +2123,10 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	if judged && !asked {
 		fallbackAttempted = true
-		fallback, fallbackErr = r.applyFallback(sets, asked)
+		// to a later start a rule of the switch without its chains is nobody's, so the chains stay while the rules do not list
+		if rules == nil || !rules.broken {
+			fallback, fallbackErr = r.applyFallback(sets, asked)
+		}
 		if manager, ok := r.sw.(switchManager); ok && rules != nil && !manager.managesSwitch() {
 			// a delete that finds the switch without its mark since the claim leaves it, and its rules, listed behind that claim, stay with it
 			rules.rules = slices.DeleteFunc(rules.rules, isSwitchRule)

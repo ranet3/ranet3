@@ -419,6 +419,43 @@ func TestEndedPassPublishesASwitchItWritesAgain(t *testing.T) {
 	}
 }
 
+// The chains alone say whose the rules of a switch are. A start that asks for none takes a marked switch away whole but leaves rules that stand
+// without a chain, and a 5450 among them goes on refusing the host's traffic. So a pass that asks for no switch and cannot list the rules
+// leaves the chains, whichever step ends it, and a start behind a run killed there takes both away.
+func TestPassLeavesTheChainsOfRulesItCannotList(t *testing.T) {
+	const whole = "a whole pass"
+	unlisted := errors.New("the listing of the rules fails for the test")
+	for _, end := range append([]string{whole}, sourcedEnds...) {
+		for name, mode := range map[string]*ExitMode{"fallback uplink": {Fallback: FallbackUplink}, "no exit mode": nil} {
+			t.Run(end+"/"+name, func(t *testing.T) {
+				r, k := endedHarness(t, end)
+				held := k.switchRulesHeld()
+				r.table = r.table.WithMode(mode)
+				if end == whole {
+					r.table.Sourced = nil
+					r.use(k)
+				}
+				k.failRules = unlisted
+				if err := r.reconcile(); !errors.Is(err, unlisted) {
+					t.Fatalf("the pass returned %v, want %v", err, unlisted)
+				}
+				if got := k.switchRulesHeld(); k.fallback == nil || !slices.Equal(got, held) {
+					t.Errorf("the pass that cannot list the rules left the chains %v and the switch's rules %v, want them there and %v", k.fallback != nil, got, held)
+				}
+				k.failRules, k.managed = nil, false
+				table := r.table
+				table.Sourced = nil
+				if err := newReconciler(table, r.rt, r.addresses, r.src, k).reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				if got := k.switchRulesHeld(); k.fallback != nil || len(got) != 0 {
+					t.Errorf("a start behind it left the chains %v and the switch's rules %v, want none", k.fallback != nil, got)
+				}
+			})
+		}
+	}
+}
+
 // A first pass that ends early or cannot list the tun publishes the switch it writes. On a host without a rule it does not hold, since
 // nothing stands ahead of a 5450 yet, and no family is named as left out, since nobody has listed the tun.
 func TestFirstPassPublishesTheSwitchItWrites(t *testing.T) {
