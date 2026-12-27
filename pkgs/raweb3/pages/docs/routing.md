@@ -1337,8 +1337,9 @@ without an earlier exception meet the counted drop. The separate
     peer address, the network is connected and counts as above.
   - A network [`cap.route`](configuration-reference.md#caproute) announces with
     no source passes as this node's own prefix. The node then offers it to the
-    whole mesh, and once the link is gone, what the host sends there leaves by
-    main's default, the uplink's.
+    whole mesh, and once the link is gone, what the host sends there, or
+    forwards there from a link `forward` names, leaves by main's default, the
+    uplink's.
 
 On Linux the table carries no owner flag, so the kernel does not delete the
 chains with the process that wrote them. The withdrawals below describe the
