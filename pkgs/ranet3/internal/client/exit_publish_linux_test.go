@@ -651,27 +651,44 @@ func TestRefusedReloadWithoutATableShowsTheMTUTheTunRuns(t *testing.T) {
 
 // What the device refused ahead of a stop or a start is not told of behind it, since the tun asks the device again only with the exit back in.
 func TestStartOfTheReconcilerForgetsTheRefusalOfTheLargerMTU(t *testing.T) {
-	p := publishOf(t, publishExitOf("far", "none", "near", "far"))
-	p.reload(t, publishNear)
-	p.dev.set = func(int) error { return errors.New("the device refused the mtu") }
-	refused := func(when string, want bool) {
-		t.Helper()
-		if waiting := p.c.waitingMTU(); waiting == nil || waiting.MTU != 1336 || (waiting.Error != "") != want {
-			t.Fatalf("%s the status has %+v waiting, want an mtu of 1336 that the device refused %t", when, waiting, want)
-		}
+	for name, turn := range map[string]func(c *Client, on bool) error{
+		"disable and enable": func(c *Client, on bool) error {
+			_, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, on)
+			return err
+		},
+		"down and up": func(c *Client, on bool) error {
+			move := c.Down
+			if on {
+				move = c.Up
+			}
+			_, err := move(context.Background())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := publishOf(t, publishExitOf("far", "none", "near", "far"))
+			p.reload(t, publishNear)
+			p.dev.set = func(int) error { return errors.New("the device refused the mtu") }
+			refused := func(when string, want bool) {
+				t.Helper()
+				if waiting := p.c.waitingMTU(); waiting == nil || waiting.MTU != 1336 || (waiting.Error != "") != want {
+					t.Fatalf("%s the status has %+v waiting, want an mtu of 1336 that the device refused %t", when, waiting, want)
+				}
+			}
+			p.settle(p.stamp(), nil)
+			p.publish()
+			refused("with the exit in", true)
+			for _, on := range []bool{false, true} {
+				if err := turn(p.c, on); err != nil {
+					t.Fatal(err)
+				}
+				refused(fmt.Sprintf("with the reconciler on %t", on), false)
+			}
+			p.settle(p.stamp(), nil)
+			p.publish()
+			refused("with the exit back in", true)
+		})
 	}
-	p.settle(p.stamp(), nil)
-	p.publish()
-	refused("with the exit in", true)
-	for _, on := range []bool{false, true} {
-		if _, err := p.c.SetSubsystem(context.Background(), control.SubsystemReconciler, on); err != nil {
-			t.Fatal(err)
-		}
-		refused(fmt.Sprintf("with the reconciler enabled %t", on), false)
-	}
-	p.settle(p.stamp(), nil)
-	p.publish()
-	refused("with the exit back in", true)
 }
 
 // A node that is taken off its reconciler while a publication waits gets the

@@ -326,6 +326,30 @@ func TestRefusedChoiceAsksTheDeviceAgain(t *testing.T) {
 	}
 }
 
+// A stop can come between the save of a choice and its table. Where the device refuses the way back as well, the command still says both in the
+// one line it prints.
+func TestChoiceAheadOfAStopNamesTheDeviceInItsOneLine(t *testing.T) {
+	busy := errors.New("the device is busy")
+	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
+	v.dev.set, v.ended = busyDevice(v, busy, false), kernel.ErrStopping
+	_, err := v.c.UseExit(context.Background(), exitNamed("far"))
+	if !errors.Is(err, kernel.ErrStopping) || !errors.Is(err, busy) {
+		t.Fatalf("the command was refused with %v, want the stop and the device", err)
+	}
+	text := err.Error()
+	for _, says := range []string{"the reconciler did not take the exit: ", "the choice is saved, and the next start takes it", "the tun's mtu did not come back: "} {
+		if !strings.Contains(text, says) {
+			t.Errorf("the command was refused with %q, want %q in it", text, says)
+		}
+	}
+	if strings.Contains(text, "\n") {
+		t.Errorf("the command was refused with %q, want one line", text)
+	}
+	if got := v.stored(t); got == nil || got.Name != "far" {
+		t.Errorf("the saved choice is %+v, want far", got)
+	}
+}
+
 // busyDevice refuses every larger MTU, and with half each smaller one that it takes.
 func busyDevice(v *verbCase, busy error, half bool) func(int) error {
 	return func(mtu int) error {
@@ -1362,7 +1386,7 @@ func TestExitCommandLogsWhyItsChoiceMayNotHold(t *testing.T) {
 }
 
 // A reload ends the saved choice as cap.exit goes, and one that brings the block back ends a choice whose end is still owed. Each says so
-// once, and a reload that finds no choice says nothing.
+// once, for a choice that cannot be read as well, and a reload that finds no choice says nothing.
 func TestReloadLogsTheEndOfTheSavedChoice(t *testing.T) {
 	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
 	written := capturedLog(t)
@@ -1396,6 +1420,23 @@ func TestReloadLogsTheEndOfTheSavedChoice(t *testing.T) {
 	logged("as the block comes back", 2)
 	if got := v.stored(t); got != nil {
 		t.Errorf("behind the reload the choice %+v is still saved", got)
+	}
+
+	v.reload(t, without)
+	if err := os.WriteFile(filepath.Join(v.dir, "exit"), []byte("no choice"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, unread := exitchoice.Load(v.dir)
+	if unread == nil {
+		t.Fatal("setup: the damaged choice was read")
+	}
+	v.c.reloadMu.Lock()
+	v.c.record = exitRecord{dir: v.dir, readErr: unread}
+	v.c.reloadMu.Unlock()
+	v.reload(t, publishNear)
+	logged("as the block comes back over a choice that cannot be read", 3)
+	if got := v.stored(t); got != nil {
+		t.Errorf("behind that reload the choice %+v is saved", got)
 	}
 }
 
