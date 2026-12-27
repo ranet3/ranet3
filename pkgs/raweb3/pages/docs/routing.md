@@ -820,7 +820,9 @@ over. To avoid this wait, use 2 reloads. The first changes the exit alone, with
 any peer the new exit needs added. The second changes the rest, once
 `ranet3 exit list` gives the new exit as `in force`, or for direct egress names
 nothing it waits for. An address of `cap.table.addresses` that is also the outer
-source of a path changes both at once, so there the wait stays.
+source of a path changes both at once, so there the wait stays. It stays as well
+where another `overlay` gives a path without `cap.segment.source` another outer
+source.
 
 These changes interrupt the traffic of a chosen exit:
 
