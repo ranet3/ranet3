@@ -93,3 +93,44 @@ func TestExitClearOwned(t *testing.T) {
 		})
 	}
 }
+
+// refusedSwitch is clearOwnedSwitch beside a rule of another run that refuses the host's traffic
+type refusedSwitch struct{ *clearOwnedSwitch }
+
+func (refusedSwitch) leftRefusals() (fallbackForm, error) {
+	return fakeTableForm, foreignRefusal{text: "the host's traffic is refused by a rule"}
+}
+
+// What another run left is told of by the look that found it alone. A deletion that fails and a pass that asks for the switch forget it, so
+// that no later report has it beside an error of its own.
+func TestRefusalGoesWithTheLookThatFoundIt(t *testing.T) {
+	for name, forgets := range map[string]func(*testing.T, *Reconciler, *clearOwnedSwitch){
+		"a deletion that fails": func(t *testing.T, r *Reconciler, sw *clearOwnedSwitch) {
+			// a pass that asks for the switch leaves it so where it fails ahead of the write (enterSwitch)
+			r.fallbackClear, sw.afterDelete = false, errors.New("the table is busy")
+			if got, detail := r.clearFallback(); got != ExitSwitchDeletionFailed || detail != "the table is busy" {
+				t.Fatalf("the failed deletion returned %q, %q", got, detail)
+			}
+		},
+		"a pass that asks for the switch": func(t *testing.T, r *Reconciler, _ *clearOwnedSwitch) {
+			if _, err := r.standFallback(fallbackSets{tun: "ranet3"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sw := &clearOwnedSwitch{fakeKernel: newFakeKernel(t)}
+			r := &Reconciler{sw: refusedSwitch{sw}}
+			// the second pass only looks, since what stands by then can be the switch of an instance that has just ended
+			for pass := range 2 {
+				if got, detail := r.clearFallback(); got != ExitSwitchDeletionFailed || detail != "the host's traffic is refused by a rule" || sw.fallbackDeletes != 1 {
+					t.Fatalf("pass %d beside a rule of another run returned %q, %q behind %d deletes, want one", pass+1, got, detail, sw.fallbackDeletes)
+				}
+			}
+			forgets(t, r, sw)
+			if got, want := r.stoppedReport(nil), (ExitReport{Stopped: true}); got != want {
+				t.Errorf("behind it a stop reports %+v, want %+v", got, want)
+			}
+		})
+	}
+}

@@ -992,12 +992,16 @@ type Reconciler struct {
 	// fallbackFault is why the switch did not read back as written at the
 	// last pass that asked for it, empty where it did, fallbackClear says a
 	// pass deleted the switch, or found none, since the last that asked for
-	// it, and switchAsked says the table of the last pass that came as far as
-	// its route writes, or of a sourced pass's repair, asks for it. Each belongs
-	// to the pass's goroutine.
-	fallbackFault string
-	fallbackClear bool
-	switchAsked   bool
+	// it, refusalsLeft holds what the last look behind such a pass or a stop said
+	// of the rules another run left (refusalFinder), refusalForeign says that it
+	// found one, and switchAsked says the table of the last pass that came as
+	// far as its route writes, or of a sourced pass's repair, asks for it. Each
+	// belongs to the pass's goroutine.
+	fallbackFault  string
+	fallbackClear  bool
+	refusalsLeft   string
+	refusalForeign bool
+	switchAsked    bool
 	// switchNamed says a stop over the control socket has named the switch a
 	// sourced failure left, which its retries do not repeat, the pass's goroutine's
 	switchNamed bool
@@ -1925,7 +1929,7 @@ func (r *Reconciler) restoreReload() {
 }
 
 func passNeedsRetry(report ExitReport) bool {
-	if report.RouteError != "" || report.RuleError != "" || report.SwitchError != "" || report.OtherError != "" || report.Left != "" {
+	if report.RouteError != "" || report.RuleError != "" || report.SwitchError != "" && !report.Stopped || report.OtherError != "" || report.Left != "" {
 		return true
 	}
 	return !report.Stopped && (passIncomplete(report) ||
@@ -2032,7 +2036,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				}
 				r.stopped, r.sourcedLeft = true, false
 			}
-			report = ExitReport{Stopped: true, OtherError: exitFailure(err)}
+			report = r.stoppedReport(err)
 		default:
 			reconciled = true
 			report, firstErr = r.reconcileTurn()
@@ -4050,10 +4054,12 @@ func (r *Reconciler) withdraw(cause error) error {
 			}
 		} else {
 			if err := r.deleteSwitch(); err != nil && !errors.Is(err, errNoNFTables) {
+				r.forgetRefusals()
 				errs = append(errs, fmt.Errorf("delete the kill switch, %s: %w", sw.form().where, err))
 			} else {
-				r.fallbackClear = true
-				r.fallbackDropped, r.fallbackBytes = 0, 0
+				r.fallbackClear, r.fallbackDropped, r.fallbackBytes = true, 0, 0
+				// what another run left fails no withdrawal
+				r.tellRefusals(sw)
 			}
 			if asked {
 				// the claim has warned of it, and the capability goes on asking for one
@@ -4062,6 +4068,9 @@ func (r *Reconciler) withdraw(cause error) error {
 				r.reportFallbackState(nil)
 			}
 		}
+	} else if sw != nil && r.refusalsLeft != "" {
+		// the next withdrawal looks again for what the last one found
+		r.tellRefusals(sw)
 	}
 	// behind the delete of the chains, so the ways name them only where they stand
 	if manager, ok := r.sw.(switchManager); ok && !manager.managesSwitch() || kept[FamilyIPv4] || kept[FamilyIPv6] {

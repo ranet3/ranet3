@@ -234,7 +234,7 @@ func (r *Reconciler) restoreSourcedReload(previous error) (ExitReport, error) {
 			r.mendSourced()
 			heldErr = r.observeSourced(nil)
 		}
-		report.Stopped = true
+		report = r.stoppedReport(nil)
 		report.OtherError = appendFailure(exitFailure(restoreErr), heldErr)
 		restoreErr = errors.Join(restoreErr, heldErr)
 		readErr = r.addedSince(state)

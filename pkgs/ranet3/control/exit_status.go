@@ -54,8 +54,9 @@ type ExitStatus struct {
 	// Sourced is set under cap.table.sourced, where no command changes the exit
 	Sourced bool `json:"sourced,omitempty"`
 	// Pending is the step Requested still waits for, absent once it is verified.
-	// While Stopped is set it is the withdrawal, absent once that is complete, or
-	// with no reconciler the deletion of a kill switch an earlier instance may have left.
+	// While Stopped is set it is the withdrawal, and once that is complete the
+	// kill switch where a rule of another run may still refuse the traffic, or
+	// with no reconciler where one an earlier instance left may still stand.
 	Pending *ExitPending `json:"pending,omitempty"`
 	// Stopped is down or disabled where no reconciler pass takes the exit
 	Stopped string `json:"stopped,omitempty"`
@@ -69,8 +70,10 @@ type ExitStatus struct {
 	RecordCause string `json:"record_cause,omitempty"`
 	Fallback    string `json:"fallback,omitempty"`
 	// Switch is the kill switch as the reconciler's latest report gives it,
-	// whichever change that is about. On a node with no reconciler it is deletion
-	// failed while one an earlier instance left may still stand, and else empty.
+	// whichever change that is about. It is deletion failed as well while a rule
+	// of another run may still refuse the host's traffic. On a node with no
+	// reconciler it is that while one an earlier instance left may still stand,
+	// and else empty.
 	Switch string `json:"switch,omitempty"`
 	// Paths counts cap.exit paths, and Defaults the default routes the mesh
 	// gives this node a next hop for
@@ -224,7 +227,11 @@ func (e ExitStatus) unswitched() bool {
 	return e.Traffic == ExitTrafficExit && e.Fallback == "uplink" && (e.Switch == "" || e.Switch == switchDeleted)
 }
 
-func (e ExitStatus) withdrawn() bool { return e.Stopped != "" && e.Pending == nil }
+// withdrawn reports a stopped node with nothing of its exit left, also where it
+// waits for a kill switch that another run left
+func (e ExitStatus) withdrawn() bool {
+	return e.Stopped != "" && (e.Pending == nil || e.Pending.Step == "kill switch")
+}
 
 // awaits reports a stopped node that takes an exit once it runs again
 func (e ExitStatus) awaits() bool {
@@ -245,7 +252,7 @@ func (e ExitStatus) now() string {
 	switch {
 	case e.awaits():
 		return "takes no exit until " + ends + ", since " + state
-	case e.withdrawn() && e.Held != "" && e.Fallback != "uplink":
+	case e.withdrawn() && e.Pending == nil && e.Held != "" && e.Fallback != "uplink":
 		return "takes no exit" + e.without() + " until " + ends + " has it refused again"
 	case e.withdrawn(), !e.Applied.exits():
 		return "takes no exit" + e.without()
@@ -398,12 +405,12 @@ func (e ExitStatus) stopText() string {
 	state, _ := e.stoppedBy()
 	text := strings.ToUpper(state[:1]) + state[1:]
 	switch {
+	case e.Pending != nil && e.Pending.Step != "withdrawal":
+		return text + ", " + e.pendingText()
 	case e.awaits():
 		return "The kernel holds no exit and no kill switch"
 	case e.Pending == nil:
 		return text + ", and the kernel holds no exit and no kill switch"
-	case e.Pending.Step != "withdrawal":
-		return text + ", " + e.pendingText()
 	case e.Pending.Error == "":
 		return text + " and has yet to withdraw the exit and its kill switch"
 	}

@@ -218,10 +218,15 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	}
 	withdrawn := report.Stopped && !report.Outdated
 	if out.Stopped != "" && withdrawn && report.OtherError == "" {
+		if report.SwitchError != "" {
+			// the exit is out, and a rule of another run may still refuse the traffic
+			out.Pending = &control.ExitPending{Step: "kill switch", Error: report.SwitchError}
+			return out
+		}
 		out.Traffic = control.ExitTrafficUplink
 		return out
 	}
-	if out.Stopped != "" && file == nil && !view.exitLeft && !seen.switchLeft {
+	if out.Stopped != "" && file == nil && !view.exitLeft && report.SwitchError == "" {
 		// what the stop has yet to withdraw is of no exit, so nothing keeps the traffic from the uplink
 		out.Traffic, out.Switch = control.ExitTrafficUplink, ""
 		return out

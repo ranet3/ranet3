@@ -91,11 +91,12 @@ func (c *Client) endChoice(read exitRead) {
 }
 
 // passed reports a pass on the change read asks for that failed at nothing.
-// settles alone lets an error through that leaves the exit itself in. A
-// withdrawal is no such pass, however clean, since somebody whose passes fail
-// can stop the reconciler ahead of going back to the file before.
+// settles alone lets an error through that leaves the exit itself in. A rule of
+// another run fails no pass, since none deletes it. A withdrawal is no such
+// pass, however clean, since somebody whose passes fail can stop the reconciler
+// ahead of going back to the file before.
 func (r exitRead) passed() bool {
-	return r.settles && r.report.SwitchError == "" && r.report.OtherError == ""
+	return r.settles && (r.report.SwitchError == "" || r.report.Foreign) && r.report.OtherError == ""
 }
 
 func (r *exitRecord) beforeBlock(old, next *config.Config, end func(string) (bool, error)) error {

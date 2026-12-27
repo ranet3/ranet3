@@ -141,6 +141,8 @@ type SwitchOwner struct {
 	// left says this process has warned of a switch it leaves alone. Where its exit asks for none it looks for one no more, or it
 	// would delete another instance's between that one's crash and its restart.
 	left bool
+	// released says that release went through once, behind which it looks for no switch any more, for the same reason
+	released bool
 }
 
 // OpenSwitch opens a SwitchOwner in the calling thread's network namespace. It
@@ -463,14 +465,23 @@ func (o *SwitchOwner) leave(conflict *switchConflict) {
 // release deletes the switch's chains where this process may, for a start that
 // may run no pass, and is whether it deleted any, behind which alone the
 // switch's rules may go. alone comes from rulesAlone. It keeps the switch,
-// for those rules and the pass or the Close behind them.
+// for those rules and the pass or the Close behind them. Asked again past an
+// answer without an error, as a node with no reconciler does while a rule goes on
+// refusing the host's traffic, it only lets the switch go for the next instance.
 func (o *SwitchOwner) release(alone *switchConflict) (gone bool, err error) {
+	o.mu.Lock()
+	released := o.released
+	o.mu.Unlock()
+	if released {
+		return false, o.settle()
+	}
 	managed, err := o.claim(func() (*switchConflict, error) { return alone, nil })
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	defer func() { o.released = err == nil }()
 	if err != nil || !managed {
 		return false, err
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	var never nftables.Hold
 	stood := false
 	_, err = never.WithdrawIf(o.conn, fallbackScope, func(chains []string, rules []nftables.Installed) error {

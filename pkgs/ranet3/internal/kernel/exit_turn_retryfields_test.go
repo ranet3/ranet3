@@ -71,6 +71,7 @@ func TestExitTurnRetryfields(t *testing.T) {
 
 	check("clean stopped", ExitReport{Stopped: true}, false)
 	check("failed stopped", ExitReport{Stopped: true, OtherError: "withdrawal failed"}, true)
+	check("stopped beside a rule of another run", ExitReport{Stopped: true, Switch: ExitSwitchDeletionFailed, SwitchError: "still refused"}, false)
 }
 
 func turnRetryfieldsCheck(t *testing.T, report ExitReport, change uint64, want bool) {

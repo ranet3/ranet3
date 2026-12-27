@@ -91,6 +91,20 @@ func TestStartKeepsTheSavedChoiceUntilAPassSucceeds(t *testing.T) {
 	}
 }
 
+// A pass that deleted the switch can name a rule of another run that still refuses the host's traffic. No pass deletes that rule, so the
+// end of the choice does not wait for it.
+func TestStartEndsTheSavedChoiceBesideARuleOfAnotherRun(t *testing.T) {
+	p, saved := startedOverAChoice(t)
+	p.follow(t)
+	p.decided(t, p.settle(p.stamp(), func(r *kernel.ExitReport) {
+		aheadOff(r)
+		r.Switch, r.SwitchError, r.Foreign = kernel.ExitSwitchDeletionFailed, "the host's traffic is refused by a rule", true
+	}))
+	if choice := saved(); choice != nil {
+		t.Errorf("the pass beside a rule of another run left the choice %+v", choice)
+	}
+}
+
 // Somebody whose passes fail on a file without cap.exit can stop the reconciler before going back to the file before. The withdrawal
 // keeps the choice, and so does each failed pass behind the start that follows, up to the first good one.
 func TestStoppedReconcilerKeepsTheChoiceAStartStillOwes(t *testing.T) {

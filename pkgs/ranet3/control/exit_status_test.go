@@ -51,6 +51,8 @@ func exitFixtures() map[string]ExitStatus {
 	none, off, north := ExitChoice{Kind: ExitKindNone}, ExitChoice{Kind: ExitKindOff}, ExitChoice{Kind: ExitKindPath, Name: "north"}
 	const taken, busy = "another route holds the key 0.0.0.0/1", "device or resource busy"
 	const unread = "chain output does not read back as written"
+	const refused = "the host's traffic is refused where no rule ahead takes it, by priority 5450 iif lo family ipv4 unreachable protocol 156"
+	const unlisted = "the policy rules could not be read, so one may still refuse the host's traffic: no buffer space available"
 	return map[string]ExitStatus{
 		"off":                       {Requested: off, Applied: off, Traffic: ExitTrafficUplink, Defaults: 1},
 		"default":                   east,
@@ -243,6 +245,19 @@ func exitFixtures() map[string]ExitStatus {
 			choose(e, north)
 			stops(e, ExitStoppedDisabled)
 			e.Held, e.Fallback = "path no longer defined", "uplink"
+		}),
+		"down beside a rule of another run": of(func(e *ExitStatus) {
+			choose(e, exitWest)
+			stops(e, ExitStoppedDown)
+			e.Traffic, e.Switch = "", "deletion failed"
+			waits(e, "kill switch", refused)
+		}),
+		"held on a node that is down with its rules unread": of(func(e *ExitStatus) {
+			choose(e, north)
+			stops(e, ExitStoppedDown)
+			e.Held = "path no longer defined"
+			e.Traffic, e.Switch = "", "deletion failed"
+			waits(e, "kill switch", unlisted)
 		}),
 		"down without the block": {Requested: off, Applied: none, Traffic: ExitTrafficUplink, Stopped: ExitStoppedDown},
 		"down without the block and with an exit left": {Requested: off, Applied: none, Stopped: ExitStoppedDown, Switch: "not attempted",

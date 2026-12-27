@@ -393,17 +393,63 @@ func (r *Reconciler) clearFallback() (ExitSwitch, string) {
 	if sw == nil {
 		return ExitSwitchNotAttempted, ""
 	}
-	if r.fallbackClear {
+	if r.fallbackClear && r.refusalsLeft == "" {
 		return ExitSwitchDeleted, ""
 	}
-	form := sw.form()
-	if err := sw.deleteFallback(); err != nil && !errors.Is(err, errNoNFTables) {
-		warnFallbackLeft(form, err)
-		return ExitSwitchDeletionFailed, exitFailure(err)
+	// past its own delete a pass only looks, since a further one could take the switch of an instance that has just ended
+	if !r.fallbackClear {
+		form := sw.form()
+		if err := sw.deleteFallback(); err != nil && !errors.Is(err, errNoNFTables) {
+			r.forgetRefusals()
+			warnFallbackLeft(form, err)
+			return ExitSwitchDeletionFailed, exitFailure(err)
+		}
+		r.fallbackClear, r.fallbackDropped, r.fallbackBytes = true, 0, 0
 	}
-	r.fallbackClear, r.fallbackDropped, r.fallbackBytes = true, 0, 0
+	if left := r.tellRefusals(sw); left != "" {
+		return ExitSwitchDeletionFailed, left
+	}
 	return ExitSwitchDeleted, ""
 }
+
+// tellRefusals is why the host's traffic may still be refused with the switch
+// deleted, empty where it is not. It warns of the same reason once.
+func (r *Reconciler) tellRefusals(sw switcher) string {
+	ruled, ok := sw.(refusalFinder)
+	if !ok {
+		return ""
+	}
+	form, err := ruled.leftRefusals()
+	left := exitFailure(err)
+	if err != nil && left != r.refusalsLeft {
+		warnFallbackLeft(form, err)
+	}
+	_, foreign := errors.AsType[foreignRefusal](err)
+	r.refusalsLeft, r.refusalForeign = left, foreign
+	return left
+}
+
+// forgetRefusals ends what tellRefusals found, where no look came behind it
+func (r *Reconciler) forgetRefusals() { r.refusalsLeft, r.refusalForeign = "", false }
+
+// refusalFinder is the optional half of a switcher beside whose switch policy
+// rules refuse the host's traffic, as linux's do
+type refusalFinder interface {
+	// leftRefusals is an error where such a rule stands under another protocol
+	// than this reconciler's, whose passes delete their own alone, and where
+	// the rules cannot be read
+	leftRefusals() (fallbackForm, error)
+}
+
+// foreignRefusal is the error of leftRefusals where it found such a rule, in
+// place of one that kept it from looking. told says that a line of the log has
+// named it already.
+type foreignRefusal struct {
+	text string
+	told bool
+}
+
+func (e foreignRefusal) Error() string { return e.text }
 
 // standFallback can precede route changes that would otherwise lose capture.
 // Only wordFallback can judge holding or passing against the resulting routes.
@@ -415,6 +461,7 @@ func (r *Reconciler) standFallback(sets fallbackSets) (*FallbackStatus, error) {
 	}
 	form := sw.form()
 	r.fallbackClear = false
+	r.forgetRefusals()
 	var read fallbackRead
 	var err error
 	// every asked pass takes what the monitor reported, so a change during its read is left for the next
@@ -528,8 +575,13 @@ func (rec *switchRecord) record(sets fallbackSets, clean bool) {
 	}
 }
 
-// warnFallbackLeft is the one line for a delete of the switch that failed
+// warnFallbackLeft is the one line for a delete of the switch that failed, and
+// for a rule that refuses the host's traffic behind one that did not, but where
+// the log has told of that rule
 func warnFallbackLeft(form fallbackForm, err error) {
+	if foreign, ok := errors.AsType[foreignRefusal](err); ok && foreign.told {
+		return
+	}
 	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted",
 		"where", form.where, "err", err, "fix", form.fix)
 }
@@ -537,8 +589,9 @@ func warnFallbackLeft(form fallbackForm, err error) {
 // DeleteFallback deletes the switch an earlier instance left, on linux with its
 // rules under proto and on darwin with its holds at the keys of overlay, for a
 // start that runs no reconciler to delete them or comes up down. An error leaves
-// one that may stand, and is warned of here. One that owner may not take stays
-// too, which owner warns of and which is no error.
+// one that may stand, or a rule that refuses the host's traffic without one, and
+// the log tells of either once. A switch that owner may not take stays too, which
+// owner warns of and which is no error by itself.
 func DeleteFallback(owner *SwitchOwner, proto uint8, overlay []schema.Prefix) error {
 	form, err := deleteLeftFallback(owner, proto, overlay)
 	if err != nil {
@@ -548,7 +601,8 @@ func DeleteFallback(owner *SwitchOwner, proto uint8, overlay []schema.Prefix) er
 }
 
 // RetryFallback tries again what DeleteFallback failed at with left, for a node
-// that runs no reconciler to do so, until a try succeeds or ctx ends. Each try's
+// that runs no reconciler to do so, until a try succeeds or ctx ends. Behind a
+// delete that went through a try lets the switch go and only looks. Each try's
 // answer goes to tell. The waits are those of a failed pass under the default
 // interval, since such a node configures none.
 func RetryFallback(ctx context.Context, owner *SwitchOwner, proto uint8, overlay []schema.Prefix, left error, tell func(error)) {

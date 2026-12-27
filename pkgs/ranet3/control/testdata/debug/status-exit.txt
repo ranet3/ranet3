@@ -43,6 +43,10 @@ Exit: its reconciler is disabled and could not finish withdrawing the exit: devi
 == down
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit until ranet3 up, since it is down, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+== down beside a rule of another run
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit until ranet3 up, since it is down, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+Exit: waiting for the kill switch: the host's traffic is refused where no rule ahead takes it, by priority 5450 iif lo family ipv4 unreachable protocol 156
 == down with a failed withdrawal
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: takes no exit, and a kill switch may still refuse its internet traffic, was asked for east, the file's default
@@ -79,6 +83,10 @@ Exit: takes no exit, and its internet traffic is refused, holds the segments 200
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic leaves by its own uplink until ranet3 up has it refused again, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
 Exit: it is down, and the kernel holds no exit and no kill switch
+== held on a node that is down with its rules unread
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined
+Exit: it is down, waiting for the kill switch: the policy rules could not be read, so one may still refuse the host's traffic: no buffer space available
 == held under a sourced key
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit, and its internet traffic is refused, holds north, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east: path no longer defined

@@ -1219,6 +1219,93 @@ func TestSwitchOutlivesAFailedStopAndGoesAtAnOperatorsStop(t *testing.T) {
 	}
 }
 
+// refusedKernel is rejectingKernel beside what another run left to refuse the host's traffic, as a policy rule on linux does, nil for nothing.
+// looks counts the looks for it. The lock of rejectingKernel holds both, since the run looks while the test goes on.
+type refusedKernel struct {
+	*rejectingKernel
+	left  error
+	looks int
+}
+
+func (k *refusedKernel) leftRefusals() (fallbackForm, error) {
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	k.looks++
+	return fallbackForm{where: "a rule", fix: "ip rule del"}, k.left
+}
+
+// looked is how many times the run has looked so far
+func (k *refusedKernel) looked() int {
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	return k.looks
+}
+
+// leave has the next look find left
+func (k *refusedKernel) leave(left error) {
+	k.smu.Lock()
+	defer k.smu.Unlock()
+	k.left = left
+}
+
+// A stop looks for what another run left to refuse the host's traffic, warns of it once and reports it as the state of the switch. No retry is due
+// for it: the next sweep looks again, until nothing is left, and deletes no switch a second time. The run ends without an error beside it. Only a
+// rule that was found counts as another run's, and rules that could not be read do not.
+func TestStopTellsOfARefusalAndRetriesNothing(t *testing.T) {
+	const warns = "kernel could not delete a kill switch an earlier instance may have left"
+	begin := func(t *testing.T, left error) (*Reconciler, *refusedKernel, *strings.Builder, func(error)) {
+		t.Helper()
+		reconciler, _, k := rejectingHarness(t, &ExitMode{Fallback: FallbackNone}, coverAddresses...)
+		refused := &refusedKernel{rejectingKernel: k, left: left}
+		reconciler.use(refused)
+		reconciler.rules = nil
+		said := logged(t)
+		return reconciler, refused, said, runThroughFirstPass(t, reconciler)
+	}
+	for refusal, foreign := range map[error]bool{foreignRefusal{text: "the host's traffic is refused by a rule"}: true, errors.New("the policy rules could not be read"): false} {
+		left := refusal.Error()
+		t.Run(left, bubble.Run(func(t *testing.T) {
+			reconciler, k, said, _ := begin(t, refusal)
+			sweep := reconciler.Table().Reconcile.Duration()
+			if err := reconciler.SetEnabled(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			reports := func(when string, looks int, state ExitSwitch, reason string) {
+				t.Helper()
+				synctest.Wait()
+				_, ops := k.held()
+				deletes := len(slices.DeleteFunc(ops, func(op string) bool { return op != "delete" }))
+				looked := k.looked()
+				report, _, _, _ := reconciler.ExitReports()
+				if !report.Stopped || report.Switch != state || report.SwitchError != reason || report.OtherError != "" || looked != looks || deletes != 1 ||
+					report.Foreign != (foreign && reason != "") {
+					t.Errorf("%s the stop reports %+v after %d looks and %d deletes, want the switch %q with %q after %d and 1, another run's %t and no other error",
+						when, report, looked, deletes, state, reason, looks, foreign && reason != "")
+				}
+			}
+			reports("at once", 1, ExitSwitchDeletionFailed, left)
+			time.Sleep(sweep / 2)
+			reports("ahead of the sweep", 1, ExitSwitchDeletionFailed, left)
+			time.Sleep(sweep)
+			reports("behind the sweep", 2, ExitSwitchDeletionFailed, left)
+			if n := strings.Count(said.String(), warns); n != 1 {
+				t.Errorf("two looks warned %d times of the same refusal:\n%s", n, said)
+			}
+			k.leave(nil)
+			time.Sleep(sweep)
+			reports("with nothing left", 3, ExitSwitchNotAttempted, "")
+		}))
+	}
+	t.Run("the end of the run", bubble.Run(func(t *testing.T) {
+		_, _, said, stop := begin(t, foreignRefusal{text: "the host's traffic is refused by a rule"})
+		// it fails the test where the run answers an error
+		stop(nil)
+		if n := strings.Count(said.String(), warns); n != 1 {
+			t.Errorf("the end of the run warned %d times:\n%s", n, said)
+		}
+	}))
+}
+
 // routesAt is each route the fake holds at destination
 func routesAt(fake *fakeKernel, destinations ...string) []Route {
 	var out []Route

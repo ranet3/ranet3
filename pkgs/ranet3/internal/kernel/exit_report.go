@@ -42,6 +42,10 @@ type ExitReport struct {
 	// not as asked, or the peers of a refused or withdrawn table can still be
 	// let in.
 	Doubt bool
+	// Foreign says that this reconciler's own switch is deleted, and that
+	// SwitchError tells alone of a rule another run left, which no pass or stop
+	// deletes.
+	Foreign bool
 
 	run uint64 // The run state as the turn began.
 }
@@ -189,10 +193,22 @@ func (r *Reconciler) Outdate() {
 	r.wakeReload()
 }
 
+// stoppedReport is a stopped reconciler's, whose withdrawal answered err. A
+// rule of another run that may still refuse the host's traffic is the state of
+// the switch there and no error, so no retry is due for it.
+func (r *Reconciler) stoppedReport(err error) ExitReport {
+	report := ExitReport{Stopped: true, OtherError: exitFailure(err), SwitchError: r.refusalsLeft}
+	if report.SwitchError != "" {
+		report.Switch = ExitSwitchDeletionFailed
+	}
+	return report
+}
+
 // Only the loop publishes, after confirmation or restoration.
 func (r *Reconciler) publishExit(report ExitReport) {
 	report.Leads = r.exitLeads()
-	report.StillDeleted = report.Switch != ExitSwitchDeleted && !report.Stopped && r.fallbackClear
+	report.StillDeleted = report.Switch != ExitSwitchDeleted && !report.Stopped && r.fallbackClear && r.refusalsLeft == ""
+	report.Foreign = report.Switch == ExitSwitchDeletionFailed && r.refusalForeign
 	previous := r.exitReports.Load()
 	next := &exitSnapshot{
 		report:      report,

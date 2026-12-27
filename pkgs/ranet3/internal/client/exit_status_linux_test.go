@@ -493,6 +493,53 @@ func TestExitStatusOfAStoppedNodeWithoutTheBlock(t *testing.T) {
 	}
 }
 
+// A rule of another run can go on refusing the host's traffic beside a stopped node, or the rules could not be read. The list and the status name
+// that, or what the withdrawal failed at, and never tell of the uplink or of a kernel that holds no kill switch.
+func TestExitStatusOfAStoppedNodeBesideARuleOfAnotherRun(t *testing.T) {
+	const busy = "a route is busy"
+	for _, left := range []string{"the host's traffic is refused where no rule ahead takes it, by a rule", "the policy rules could not be read"} {
+		for _, tc := range []struct {
+			name string
+			exit *exitchoice.File
+			pass func(*kernel.ExitReport)
+		}{
+			{"with cap.exit", publishExitOf("near", "none", "near", "far"), nil},
+			{"without cap.exit", nil, aheadOff},
+		} {
+			t.Run(tc.name+" and "+left, func(t *testing.T) {
+				p := aheadFrom(t, tc.exit)
+				p.settle(p.stamp(), tc.pass)
+				p.publish()
+				if _, err := p.c.Down(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				for _, failed := range []string{"", busy} {
+					p.settle(p.stamp(), func(r *kernel.ExitReport) {
+						*r = kernel.ExitReport{Change: r.Change, Stopped: true, Switch: kernel.ExitSwitchDeletionFailed, SwitchError: left, OtherError: failed}
+					})
+					p.publish()
+					waits := control.ExitPending{Step: "kill switch", Error: left}
+					if failed != "" {
+						waits = control.ExitPending{Step: "withdrawal", Error: failed}
+					}
+					status := p.c.requestedExit(nil)
+					if status.Traffic != "" || !reflect.DeepEqual(status.Pending, &waits) {
+						t.Errorf("with the withdrawal failed at %q the traffic reads %q and the status waits for %+v, want no word on the traffic and %+v",
+							failed, status.Traffic, status.Pending, waits)
+					}
+					for _, text := range []string{strings.Join(control.ExitText(status), " "), statusExit(status)} {
+						for says, want := range map[string]bool{waits.Error: true, "own uplink": false, "holds no exit": false} {
+							if strings.Contains(text, says) != want {
+								t.Errorf("with the withdrawal failed at %q the answer or the status says %q, want %q in it %t", failed, text, says, want)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 // The tun follows a file without cap.exit ahead of the kill switch's end, and the later turn that deletes the switch is read as well, so
 // that a stop behind it tells of no exit.
 func TestExitCountsAsLeftUntilItsSwitchIsGone(t *testing.T) {

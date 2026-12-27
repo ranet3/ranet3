@@ -1156,6 +1156,221 @@ func TestNetlinkFallbackTableListsAsNftsOwnAndOutlivesItsWriter(t *testing.T) {
 	}
 }
 
+// A listing that failed leaves open whether a rule at 5450 refuses the host's traffic, but for the answer of a kernel that has no
+// policy rules. Of those listed, only the shape a pass writes counts, and not under the pass's own protocol. The fix is the delete of each
+// rule named, but a listing where the delete can take another rule and where the rules were not read, and the error then says why.
+func TestRefusalsAmongListedRules(t *testing.T) {
+	const own, other = 99, 155
+	marked := refusalOf(FamilyIPv4, linuxLoopback)
+	marked.FWMark = 7
+	const (
+		refused  = "the host's traffic is refused where no rule ahead takes it, by "
+		shows    = "ip -4 rule show priority 5450"
+		showsAll = shows + " && ip -6 rule show priority 5450"
+		delete4  = "ip -4 rule del priority 5450 protocol 99 iif lo unreachable"
+		delete6  = "ip -6 rule del priority 5450 protocol 155 iif lo unreachable"
+	)
+	ours4, theirs4, theirs6 := refusalOf(FamilyIPv4, linuxLoopback).dumped(own), refusalOf(FamilyIPv4, linuxLoopback).dumped(other), refusalOf(FamilyIPv6, linuxLoopback).dumped(other)
+	name4, name6 := refusalOf(FamilyIPv4, linuxLoopback).String()+" protocol ", refusalOf(FamilyIPv6, linuxLoopback).String()+" protocol 155"
+	for name, tc := range map[string]struct {
+		listed    []DumpedRule
+		err       error
+		own       uint8
+		says, fix string
+	}{
+		"its own protocol and another shape": {[]DumpedRule{ours4, marked.dumped(other)}, nil, own, "", showsAll},
+		"another protocol":                   {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, own, refused + name6, delete6},
+		"any protocol":                       {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, 0, refused + name4 + "99 and " + name6, delete4 + " && " + delete6},
+		"another rule the delete matches": {[]DumpedRule{marked.dumped(other), theirs4, theirs6}, nil, own,
+			refused + name4 + "155 (a delete of it can take another rule) and " + name6, shows + " && " + delete6},
+		"rules that were not read": {nil, unix.ENOBUFS, own, "the policy rules could not be read, so one may still refuse the host's traffic: " + unix.ENOBUFS.Error(), showsAll},
+	} {
+		if form, err := refusalsAmong(tc.listed, tc.err, tc.own); exitFailure(err) != tc.says || form.fix != tc.fix {
+			t.Errorf("%s answers %v with the fix %q, want %q with %q", name, err, form.fix, tc.says, tc.fix)
+		}
+	}
+	if _, err := refusalsAmong(nil, fmt.Errorf("dump rules: %w", unix.EOPNOTSUPP), own); err != nil {
+		t.Errorf("a kernel without policy rules answers %v, want none left", err)
+	}
+}
+
+// A rule at 5450 that a killed run left refuses the host's traffic with no chain of the switch beside it. A start with no reconciler
+// says so, whichever protocol the rule carries, until it is gone, and takes no other rule at 5450 for one. It gives the delete of one under
+// another protocol than its own, whose own rules the switch's owner has named.
+func TestStartTellsOfARefusalLeftWithoutTheChains(t *testing.T) {
+	const own = 99
+	plat, owner := rootRulePlatform(t, "ranetsw1"), openSwitch(t)
+	narrower := refusalOf(FamilyIPv4, linuxLoopback)
+	narrower.IIF = "elsewhere0"
+	if err := plat.AddRule(narrower); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteFallback(owner, own, nil); err != nil {
+		t.Fatalf("with no rule on the host's own traffic the start's delete answered %v", err)
+	}
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		if err := plat.AddRule(refusalOf(family, linuxLoopback)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		said := logged(t)
+		err := DeleteFallback(owner, own, nil)
+		left := refusalOf(family, linuxLoopback).String() + " protocol 155"
+		if err == nil || !strings.HasPrefix(err.Error(), "the host's traffic is refused where no rule ahead takes it, by ") || !strings.Contains(err.Error(), left) {
+			t.Errorf("with %q in place the start's delete answered %v", left, err)
+		}
+		fix := map[Family]string{FamilyIPv4: "ip -4", FamilyIPv6: "ip -6"}[family] + " rule del priority 5450 protocol 155 iif lo unreachable"
+		if line := said.String(); !strings.Contains(line, leftRefused) || !strings.Contains(line, fix) {
+			t.Errorf("with %q in place the start logged %q, want the warning and %q", left, line, fix)
+		}
+		said = logged(t)
+		if err := DeleteFallback(openSwitch(t), DefaultProtocol, nil); err == nil || !strings.Contains(err.Error(), left) {
+			t.Errorf("with its own %q in place the start's delete answered %v", left, err)
+		}
+		if line := said.String(); strings.Contains(line, leftRefused) || strings.Count(line, leavingAlone) != 1 {
+			t.Errorf("with its own %q in place the start logged %q, want the owner's line alone", left, line)
+		}
+		if err := plat.sendRuleDelete(refusalOf(family, linuxLoopback)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := DeleteFallback(owner, own, nil); err != nil {
+		t.Errorf("once the rules are gone the start's delete answered %v", err)
+	}
+}
+
+// A node with no reconciler that deleted an earlier run's switch goes on looking for a rule at 5450 it left. It lets the lock go at its first
+// further try, for another instance to take, and never deletes the switch that instance leaves behind.
+func TestStartThatLooksOnForARefusalLetsTheSwitchGo(t *testing.T) {
+	plat, reader, owner := rootRulePlatform(t, "ranetsw2"), switchReader(t), openSwitch(t)
+	other := &netlinkPlatform{conn: plat.conn, table: Table{Proto: plat.table.Proto + 1}}
+	if err := other.AddRule(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	writeLastLines(t, reader, fallbackDrop)
+	try := func(when string, stand int, held bool) {
+		t.Helper()
+		if _, err := deleteLeftFallback(owner, plat.table.Proto, nil); err == nil || !strings.Contains(err.Error(), "the host's traffic is refused") {
+			t.Errorf("%s the start answered %v, want the rule named", when, err)
+		}
+		if chains, lock := switchStands(t, reader); chains != stand || lock.Owned != held {
+			t.Errorf("%s the start left %d chains and the lock %+v, want %d and the lock held %v", when, chains, lock, stand, held)
+		}
+	}
+	try("at first", 0, true)
+	try("behind its delete", 0, false)
+	next := openSwitch(t)
+	if err := next.Take(); err != nil {
+		t.Fatalf("the next instance cannot take the switch: %v", err)
+	}
+	writeLastLines(t, reader, fallbackDrop)
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	try("behind the end of the next instance", len(fallbackChains), false)
+}
+
+// leftRefused is the message of the warning of what may go on refusing the host's traffic
+const leftRefused = "kernel could not delete a kill switch an earlier instance may have left"
+
+// A pass that asks for no switch deletes the rules of its own protocol, so one at 5450 under another protocol goes on refusing the host's
+// traffic. The report says so at each pass and the log once, the exit has gone in all the same, and the switch counts as deleted once
+// the rule is gone.
+func TestPassTellsOfARefusalUnderAnotherProtocol(t *testing.T) {
+	const change = 7
+	r, p := nativePolicy(t, false)
+	r.table.change = change
+	r.inForce.Store(&r.table)
+	// Run gives the report of a pass the number of its table's change
+	turn := func() (ExitReport, error) {
+		report, err := r.reconcileTurn()
+		report.Change = r.table.change
+		return report, err
+	}
+	// the mark of the chains lets the pass take the rules beside them
+	writeLastLines(t, switchReader(t), fallbackDrop)
+	other := &netlinkPlatform{conn: p.conn, table: Table{Proto: p.table.Proto + 1}}
+	for _, plat := range []*netlinkPlatform{p, other} {
+		if err := plat.AddRule(refusalOf(FamilyIPv6, linuxLoopback)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	said := logged(t)
+	want := fmt.Sprintf("the host's traffic is refused where no rule ahead takes it, by %s protocol %d", refusalOf(FamilyIPv6, linuxLoopback), other.table.Proto)
+	for pass := range 2 {
+		report, err := turn()
+		if err != nil || report.Switch != ExitSwitchDeletionFailed || report.SwitchError != want {
+			t.Errorf("pass %d reports the switch %q with %q (%v), want %q with %q", pass+1, report.Switch, report.SwitchError, err, ExitSwitchDeletionFailed, want)
+		}
+		if !report.Settles(change, false) || report.InPlace(change, false) {
+			t.Errorf("pass %d settles the change %t and has it in place %t, want it settled alone: %+v", pass+1, report.Settles(change, false), report.InPlace(change, false), report)
+		}
+		r.publishExit(report)
+		if published, _, _, _ := r.ExitReports(); !published.Foreign {
+			t.Errorf("pass %d does not report the rule as another run's: %+v", pass+1, published)
+		}
+	}
+	if n := strings.Count(said.String(), leftRefused); n != 1 {
+		t.Errorf("two passes warned %d times of the same rule:\n%s", n, said)
+	}
+	if held, err := p.holdsRule(refusalOf(FamilyIPv6, linuxLoopback)); held || err != nil {
+		t.Errorf("the passes left their own rule at 5450: %t, %v", held, err)
+	}
+	if err := other.sendRuleDelete(refusalOf(FamilyIPv6, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := turn(); err != nil || report.Switch != ExitSwitchDeleted || !report.InPlace(change, false) {
+		t.Errorf("once the rule is gone the pass reports the switch %q with %q (%v), want it deleted", report.Switch, report.SwitchError, err)
+	}
+}
+
+// unreadRefusals is a platform whose listing of the rules at 5450 fails
+type unreadRefusals struct{ *netlinkPlatform }
+
+func (p unreadRefusals) leftRefusals() (fallbackForm, error) {
+	return refusalsAmong(nil, unix.ENOBUFS, p.table.Proto)
+}
+
+// A stop deletes the rules of its own protocol. One at 5450 under another, or a listing that failed, is the state of the switch in its report and
+// no error of the withdrawal.
+func TestStopTellsOfARefusalUnderAnotherProtocol(t *testing.T) {
+	r, p := nativePolicy(t, false)
+	other := &netlinkPlatform{conn: p.conn, table: Table{Proto: p.table.Proto + 1}}
+	stops := func(beside string, sw switcher, reason string) {
+		t.Helper()
+		r.sw, r.fallbackClear = sw, false
+		want := ExitReport{Stopped: true, SwitchError: reason}
+		if reason != "" {
+			want.Switch = ExitSwitchDeletionFailed
+		}
+		if got := r.stoppedReport(r.withdraw(errStopped)); got != want {
+			t.Errorf("beside %s the stop reports %+v, want %+v", beside, got, want)
+		}
+		r.sw = p
+	}
+	stops("no rule at 5450", p, "")
+	writeLastLines(t, switchReader(t), fallbackDrop)
+	if err := p.AddRule(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	stops("one of its own protocol", p, "")
+	if held, err := p.holdsRule(refusalOf(FamilyIPv4, linuxLoopback)); held || err != nil {
+		t.Errorf("the stop left the rule of its own protocol: %t, %v", held, err)
+	}
+	if err := other.AddRule(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	stops("one of another protocol", p, fmt.Sprintf("the host's traffic is refused where no rule ahead takes it, by %s protocol %d", refusalOf(FamilyIPv4, linuxLoopback), other.table.Proto))
+	if held, err := other.holdsRule(refusalOf(FamilyIPv4, linuxLoopback)); !held || err != nil {
+		t.Errorf("the stop took the rule of the other protocol: %t, %v", held, err)
+	}
+	if err := other.sendRuleDelete(refusalOf(FamilyIPv4, linuxLoopback)); err != nil {
+		t.Fatal(err)
+	}
+	stops("rules it could not list", unreadRefusals{p}, "the policy rules could not be read, so one may still refuse the host's traffic: "+unix.ENOBUFS.Error())
+}
+
 func TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch(t *testing.T) {
 	const child = "RANET3_TEST_FALLBACK_NO_ADMIN"
 	if os.Getenv(child) == "1" {

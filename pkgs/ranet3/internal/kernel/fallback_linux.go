@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -24,6 +25,7 @@ var (
 	_ switcher      = (*netlinkPlatform)(nil)
 	_ switchWatcher = (*netlinkPlatform)(nil)
 	_ switchManager = (*netlinkPlatform)(nil)
+	_ refusalFinder = (*netlinkPlatform)(nil)
 )
 
 // tableForm is the switch's chains in nftables.Table as a log line and a
@@ -800,7 +802,10 @@ func (p *netlinkPlatform) holdsFallback() (bool, error) {
 // nfnetlink refuses with EPERM, cannot tell whether one is held, as after any
 // other failed read. The overlay names darwin's holds and nothing here, where
 // the holds are routes of ranet3's table, which no start without a reconciler
-// touches.
+// touches. A rule at 5450 that stays, under whichever protocol, refuses the
+// host's traffic without the chains, so it is an error here for as long as it
+// stands. The log has told of one under proto by then. The rules of another
+// process that holds the switch are that process's.
 func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fallbackForm, error) {
 	var plat *netlinkPlatform
 	var alone *switchConflict
@@ -819,8 +824,71 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 	if gone && plat != nil {
 		plat.deleteFallbackRules()
 	}
-	if err = deleteFailure(err); errors.Is(err, errNoNFTables) {
-		err = nil
+	if err = deleteFailure(err); err != nil && !errors.Is(err, errNoNFTables) {
+		return tableForm, err
 	}
-	return tableForm, err
+	if owner.elsewhere() {
+		return tableForm, nil
+	}
+	dumped, err := DumpRules()
+	form, left := refusalsAmong(dumped, err, 0)
+	if foreign, ok := errors.AsType[foreignRefusal](left); ok && plat != nil {
+		_, others := refusalsAmong(dumped, nil, proto)
+		foreign.told = others == nil
+		return form, foreign
+	}
+	if left != nil {
+		return form, left
+	}
+	return tableForm, nil
+}
+
+// leftRefusals leaves out the rules of another process that holds the switch,
+// which are that process's to delete
+func (p *netlinkPlatform) leftRefusals() (fallbackForm, error) {
+	if p.switched.elsewhere() {
+		return tableForm, nil
+	}
+	dumped, err := p.dumpRules()
+	return refusalsAmong(dumped, err, p.table.Proto)
+}
+
+// refusalsAmong is an error where dumped holds a rule at 5450 that refuses the
+// host's own traffic under another protocol than own, or under any where own is
+// 0, and where err left the rules unread. A rule ahead of 5450 can still take
+// that traffic, as an exit's own does. A kernel without policy rules holds none
+// and answers EOPNOTSUPP (rtnetlink_rcv_msg in net/core/rtnetlink.c). The
+// form's fix deletes a rule only where dumped holds no other that the delete
+// matches, since Linux takes the first, and lists the rules everywhere else.
+func refusalsAmong(dumped []DumpedRule, err error, own uint8) (fallbackForm, error) {
+	form := fallbackForm{where: fmt.Sprintf("policy rules of priority %d", priorityRefused), fix: fmt.Sprintf("ip -4 rule show priority %d && ip -6 rule show priority %[1]d", priorityRefused)}
+	switch {
+	case errors.Is(err, unix.EOPNOTSUPP):
+		return form, nil
+	case err != nil:
+		return form, fmt.Errorf("the policy rules could not be read, so one may still refuse the host's traffic: %w", err)
+	}
+	var rules, fix []string
+	for _, held := range dumped {
+		rule := Rule{Family: held.Family, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}
+		if held != rule.dumped(held.Protocol) || own != 0 && held.Protocol == own {
+			continue
+		}
+		version := "4"
+		if rule.Family == FamilyIPv6 {
+			version = "6"
+		}
+		name := fmt.Sprintf("%s protocol %d", rule, held.Protocol)
+		command := fmt.Sprintf("ip -%s rule del priority %d protocol %d iif %s %s", version, rule.Priority, held.Protocol, rule.IIF, held.Action)
+		if matched := slices.DeleteFunc(slices.Clone(dumped), func(other DumpedRule) bool { return !deleteMatches(other, held) }); len(matched) > 1 {
+			name += " (a delete of it can take another rule)"
+			command = fmt.Sprintf("ip -%s rule show priority %d", version, rule.Priority)
+		}
+		rules, fix = append(rules, name), append(fix, command)
+	}
+	if len(rules) == 0 {
+		return form, nil
+	}
+	form.fix = strings.Join(slices.Compact(fix), " && ")
+	return form, foreignRefusal{text: "the host's traffic is refused where no rule ahead takes it, by " + strings.Join(rules, " and ")}
 }
