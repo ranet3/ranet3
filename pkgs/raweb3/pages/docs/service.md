@@ -378,6 +378,13 @@ border readback failure can stop the mesh despite leaving the old configuration
 selected, as [prepublication failures](reloading.md#prepublication-failures)
 describes.
 
+Both modules refuse `settings` that write `cap.exit.fallback = "none"` and no
+`cap.exit.default` at evaluation, with
+[the daemon's refusal](configuration-reference.md#capexit), so no switch begins.
+They do not read a `configFile` set by hand. The daemon refuses a reload to such
+a file and keeps the old configuration, but the next restart or reboot reads
+that file, and the node stays off the mesh until it is corrected.
+
 A switch need not wait for kernel installation even when the command succeeds.
 If `ExecReload` receives a pending reply or loses the reply, match the file and
 request time in `ranet3 status --long` and check

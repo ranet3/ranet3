@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-27
+updated: 2026-12-28
 order: 75
 ---
 
@@ -442,8 +442,9 @@ tun is logged but does not by itself change the exit status.
 
 The daemon logs why it exits 1 at the error level, which every `--log-level`
 keeps: why it refuses to start, which part failed while it ran, stopped or undid
-a start, and a second signal. A flag value it refuses goes to standard error as
-plain text instead.
+a start, and a second signal. The line `ranet3 is not starting` gives the path
+of the config file as `config`. A flag value it refuses goes to standard error
+as plain text instead.
 
 ## Shell completion
 

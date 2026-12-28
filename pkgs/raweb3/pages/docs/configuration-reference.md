@@ -1156,14 +1156,15 @@ one it takes until [a command](control-socket.md#changing-the-exit) saves
 another choice: a path to one exit, or the mesh's default of lowest metric. That
 exit becomes this host's default, for its own traffic and for what it forwards
 from the links `forward` names. With neither `default` nor a saved choice the
-node takes none, and its traffic leaves by its own uplink with no kill switch,
-whatever `fallback` says. [Choosing the exit](routing.md#choosing-the-exit) says
-more. Linux and macOS. macOS takes every key but `forward` and `inbound`, which
-it refuses, as the last items here give.
-[Routing](routing.md#exit-mode-on-linux) lists the rules it adds on Linux,
-[the zero-free cover](routing.md#the-zero-free-cover-on-macos) the routes it
-installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what a path changes,
-and [sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
+node takes none, and its traffic leaves by its own uplink with no kill switch. A
+file that writes `fallback = "none"` therefore has to write `default` too.
+[Choosing the exit](routing.md#choosing-the-exit) says more. Linux and macOS.
+macOS takes every key but `forward` and `inbound`, which it refuses, as the last
+items here give. [Routing](routing.md#exit-mode-on-linux) lists the rules it
+adds on Linux, [the zero-free cover](routing.md#the-zero-free-cover-on-macos)
+the routes it installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what a
+path changes, and
+[sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
 programs' rules do beside them.
 
 | Key        | Value                   | Default  | Meaning                                                                                                                                                                                                                      |
@@ -1203,13 +1204,33 @@ programs' rules do beside them.
   overlap or touch are joined, and the order does not matter.
 - A `fallback` other than `"uplink"` or `"none"` is refused:
   `kernel: cap.exit fallback "<value>" is neither "uplink" nor "none"`.
+- `fallback = "none"` without `default` is refused, whether or not a choice is
+  saved:
+  `config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`.
+  `default` gives the node its exit and the kill switch from the start, unless a
+  saved choice outranks it. After `ranet3 exit clear` the node stays on its own
+  uplink with no kill switch, whatever `default` says, until
+  [the choice is changed](routing.md#choosing-the-exit). Without either key the
+  node starts on its own uplink with no kill switch, or on the exit a saved
+  choice names. An exit that `ranet3 exit use` chooses there has the switch,
+  since an unwritten `fallback` is `"none"`.
+
+  A start that refuses the file exits 1 and changes nothing on the host. The
+  node is off the mesh until the file is corrected. The host's traffic leaves by
+  its own uplink meanwhile if the last daemon was stopped in order, since that
+  stop removed its kill switch, and a switch that a killed daemon or a failed
+  mesh left goes on refusing it.
+  [The ways out of a refused start](routing.md#ways-out-of-a-refused-start-on-linux)
+  give what takes that switch away, and
+  [the kill switch on macOS](routing.md#the-kill-switch-on-macos) does for a
+  Mac.
 - `inbound` beside `fallback = "uplink"` is refused:
-  `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove inbound`.
+  `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove inbound`.
 - An `inbound` entry is refused when it is malformed, names port 0 or another
   protocol, runs downward, or is written twice under another spelling, such as
   `kernel: cap.exit inbound "8000-7000/tcp" runs from 8000 down to 7000: write the lower port first`.
 - `lan` beside `fallback = "uplink"` is refused:
-  `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove lan`.
+  `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove lan`.
 - A `lan` entry is refused when it is not a prefix, has bits set below its
   length, spells IPv4 as IPv6 or is written twice, as every list of prefixes is,
   when it overlaps `overlay`, as

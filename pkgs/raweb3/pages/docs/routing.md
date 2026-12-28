@@ -776,11 +776,13 @@ mode off, but the reconciler installs no learned route that
 [counts as a default](#routes-that-count-as-a-default). It has no kill switch,
 whatever `fallback` says. A block with no `default` and no saved choice is
 direct egress as well. The daemon then warns at each start and each reload that
-`fallback` holds nothing, unless `fallback = "uplink"` is written. On a block
-with no `default`, `ranet3 exit use default` is refused. Where these pages
-describe a node under `cap.exit`, they mean one in mode 2 or mode 3, or one that
-holds a choice. Under `fallback = "none"` they mean such a node whose block
-writes `"none"` or no `fallback`, which asks for
+`fallback` holds nothing, unless `fallback = "uplink"` is written. A block that
+writes `fallback = "none"` and no `default` is
+[refused](configuration-reference.md#capexit), whether or not a choice is saved.
+On a block with no `default`, `ranet3 exit use default` is refused. Where these
+pages describe a node under `cap.exit`, they mean one in mode 2 or mode 3, or
+one that holds a choice. Under `fallback = "none"` they mean such a node whose
+block writes `"none"` or no `fallback`, which asks for
 [the kill switch](#the-kill-switchs-state).
 
 The daemon saves the choice in the file `exit` of
@@ -2097,8 +2099,12 @@ starts without a pass.
 #### An upgrade with the kill switch on Linux
 
 A version from before `inet ranet3switch` that was killed, or whose mesh failed,
-leaves chains that a newer one does not touch. Hand the switch over clean before
-the upgrade:
+leaves chains that a newer one does not touch. A newer one also refuses a file
+with `fallback = "none"` and no `default`, as
+[the reference](configuration-reference.md#capexit) says, and the host is then
+off the mesh. Change such a file in step 4 and not ahead of it, since the older
+version can refuse a key it does not know. Hand the switch over clean before the
+upgrade:
 
 1. Run `uname -r` and check that it names Linux 5.12 or later. Do not go on
    below that: the newer version refuses every start that asks for the switch
@@ -2119,7 +2125,8 @@ the upgrade:
    the LAN among it, and one for another link what that link forwards. Where a
    chain or such a rule still shows after a few seconds, the log says why. Do
    not go on before it is gone.
-4. Upgrade RANet3 and restart it. The node stays down.
+4. Stop RANet3. Change its file where the newer version needs it, then upgrade
+   RANet3 and start it again. The node stays down.
 5. Run `ranet3 up`, and check that `ranet3 status --long` names the switch
    `holding` or `passing`.
 

@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-27
+updated: 2026-12-28
 order: 50
 ---
 
@@ -462,7 +462,9 @@ loader, a reload and the reconciler read one rule for what makes a node an exit,
 so a file that loads never runs the mode on one.
 
 A host that [chooses an exit](routing.md#choosing-the-exit) runs the kill switch
-unless its file writes `cap.exit.fallback = "uplink"`. The switch's
+unless its file writes `cap.exit.fallback = "uplink"`. A file that writes
+`"none"` there has to choose the exit by `cap.exit.default`, and
+[is refused](configuration-reference.md#capexit) without it. The switch's
 [state](routing.md#the-kill-switchs-state) says whether a route of the mesh
 takes the host's traffic. [The kill switch](routing.md#the-kill-switch-on-linux)
 lists in first-match order what the host's own and forwarded traffic can send
