@@ -59,6 +59,10 @@ func checkStartupRuntime(t *testing.T, node *client.Client, rt kernel.Runtime) {
 	}
 
 	want := node.KernelRuntime()
+	if want.Switch != nil {
+		t.Error("the node's runtime names an owner of the kill switch, which the daemon alone has")
+	}
+	want.Switch = rt.Switch // compared with the daemon's own once that is built
 	gotFields, wantFields := reflect.ValueOf(rt), reflect.ValueOf(want)
 	for i := 0; i < gotFields.NumField(); i++ {
 		field := gotFields.Type().Field(i)
@@ -179,6 +183,7 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 			refused := errors.New("kernel refused the captured startup table")
 			var calls int
 			var built *kernel.Reconciler
+			var switched *kernel.SwitchOwner
 			s.kernel = func(table kernel.Table, rt kernel.Runtime, routes kernel.RouteSource) (*kernel.Reconciler, error) {
 				calls++
 				if calls != 1 || tc.want == nil || node == nil {
@@ -198,6 +203,10 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 				}
 				if !reflect.DeepEqual(table, *tc.want) {
 					t.Errorf("kernel got startup table %+v, want %+v", table, *tc.want)
+				}
+				switched = rt.Switch
+				if switched == nil {
+					t.Error("kernel got no owner of the kill switch")
 				}
 				checkStartupRuntime(t, node, rt)
 				checkStartupRouteSource(t, node, routes)
@@ -223,6 +232,9 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 				}
 				if d.routes != built || (d.routes != nil) != (tc.want != nil) {
 					t.Error("daemon retained the wrong reconciler for its startup table")
+				}
+				if tc.want != nil && switched != d.switched {
+					t.Error("kernel got another owner of the kill switch than the daemon's")
 				}
 				if d.initialSourced || d.initialRefusal != tc.refuses {
 					t.Errorf("daemon captured sourced %t and refusal %t, want false and %t", d.initialSourced, d.initialRefusal, tc.refuses)

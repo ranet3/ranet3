@@ -2708,13 +2708,24 @@ func saysUnread(logged string) bool {
 }
 
 // Behind a reload's table a filter request its host did not read back stops the node while it still serves the file before. The
-// stop then treats the kill switch as the reconciler's table asks, which is the reload's. From uplink to none it keeps the
-// chains the pass of that table wrote and warns of them. From none to uplink that pass has deleted them already, so this half
-// holds that the reconciler ends on the reload's table and that no chain comes back. That the stop itself deletes chains such
-// a table does not ask for is held in internal/kernel, by TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor. The next
-// start reads the reload's file and runs the switch as that asks, and its SIGTERM leaves nothing.
+// stop then treats the kill switch as the reconciler's table asks, which is the reload's first. From uplink to none that is its only
+// one, and the stop keeps the chains its pass wrote and warns of them. From none to uplink the reload hands over two. The first still
+// has the exit and the switch in force before it, and the second, which lets go of the switch, follows the filter's request. So the
+// chains stay here as well, and the host's traffic stays held until a start. That the stop itself deletes chains a table does not ask
+// for is held in internal/kernel, by TestFailedMeshsStopLeavesATableWhereTheSwitchIsAskedFor. The next start reads the reload's file
+// and runs the switch as that asks, which from none to uplink takes the chains away, and its SIGTERM leaves nothing.
 func TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks(t *testing.T) {
 	const none, uplink = "none", "uplink"
+	// added is an address of the reload alone, which its first table's pass puts on the tun
+	const added = "203.0.113.11/32"
+	onTUN := func() bool {
+		tun, err := net.InterfaceByName(daemonTUN)
+		if err != nil {
+			return false
+		}
+		addresses, err := tun.Addrs()
+		return err == nil && slices.ContainsFunc(addresses, func(address net.Addr) bool { return address.String() == added })
+	}
 	chains := map[string]int{none: 3, uplink: 0}
 	states := map[string]kernel.FallbackState{none: kernel.FallbackHolding, uplink: ""}
 	for _, test := range []struct{ serves, reloads string }{{none, uplink}, {uplink, none}} {
@@ -2732,17 +2743,20 @@ func TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks(t *t
 				if got := switchChains(t); len(got) != chains[test.serves] {
 					t.Fatalf("the daemon that serves fallback = %q runs the kill switch's chains %q, want %d", test.serves, got, chains[test.serves])
 				}
-				passed := make(chan struct{})
+				reached, passed := make(chan struct{}), make(chan struct{})
+				reach := sync.OnceFunc(func() { close(reached) })
 				answer := sync.OnceFunc(func() { close(passed) })
 				defer answer()
-				parts.node.Load().SetBorder(unreadFilter{BorderFilter: parts.border.Load(), held: func() { <-passed }})
+				parts.node.Load().SetBorder(unreadFilter{BorderFilter: parts.border.Load(), held: func() { reach(); <-passed }})
 				// exempt has the reload ask the filter, which a change of the fallback alone does not
 				reload := strings.Replace(string(file), "fallback: "+test.serves, "fallback: "+test.reloads, 1) + exempt
+				reload = strings.Replace(reload, "addresses: [", "addresses: ["+added+", ", 1)
 				if err := os.WriteFile(f.opts.configPath, []byte(reload), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				signalSelf(t, syscall.SIGHUP)
-				waitTill(t, "the pass of the reload's table", func() bool { return len(switchChains(t)) == chains[test.reloads] })
+				waitClosed(t, "the reload's request of the filter", reached)
+				waitTill(t, "the pass of the reload's first table", func() bool { return onTUN() && len(switchChains(t)) == chains[none] })
 				written := switchChains(t)
 				answer()
 				if got := exited(t, code); got != 1 {
@@ -2751,19 +2765,21 @@ func TestDaemonStoppedBehindAReloadsTableTreatsTheKillSwitchAsThatTableAsks(t *t
 				if !saysUnread(logged.String()) {
 					t.Errorf("the stop logged no unread request:\n%s", logged.String())
 				}
-				if mode := parts.routes.Load().Table().Mode(); mode == nil || mode.Refuses() != (test.reloads == none) {
-					t.Errorf("the reconciler ended on the table with cap.exit %+v, want the reload's fallback = %q", mode, test.reloads)
+				if mode := parts.routes.Load().Table().Mode(); mode == nil || !mode.Refuses() {
+					t.Errorf("the reconciler ended on the table with cap.exit %+v, want the reload's first, which asks for the kill switch", mode)
 				}
 				if got := switchChains(t); !slices.Equal(got, written) {
-					t.Errorf("the stop left the kill switch's chains %q, want %q as the pass of the reload's table did", got, written)
+					t.Errorf("the stop left the kill switch's chains %q, want %q kept", got, written)
 				}
-				if warned := strings.Contains(logged.String(), `level=WARN msg="kernel is leaving its kill switch after the mesh failed"`); warned != (test.reloads == none) {
-					t.Errorf("a warning of a kill switch left is %t, want %t:\n%s", warned, !warned, logged.String())
+				if !strings.Contains(logged.String(), `level=WARN msg="kernel is leaving its kill switch after the mesh failed"`) {
+					t.Errorf("the stop logged no warning of the kill switch it leaves:\n%s", logged.String())
 				}
 
 				var again atomic.Pointer[events.Bus]
 				code = admitted(t, f, watched(&again), &again, states[test.reloads])
-				if got := switchChains(t); !slices.Equal(got, written) {
+				if test.reloads == uplink {
+					waitTill(t, "the next start's end of the kill switch", func() bool { return len(switchChains(t)) == 0 })
+				} else if got := switchChains(t); !slices.Equal(got, written) {
 					t.Errorf("the next start runs the kill switch's chains %q, want %q taken over", got, written)
 				}
 				signalSelf(t, syscall.SIGTERM)

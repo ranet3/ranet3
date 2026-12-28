@@ -44,8 +44,9 @@ const (
 
 	// ownerCaps is a node that asks for the kill switch and announces a prefix outside the overlay, which 5445 is for
 	ownerCaps = leafCaps + "  route:\n    announce: [198.51.100.0/24]\n"
-	// uplinkCaps is a node under cap.exit that asks for no kill switch
-	uplinkCaps = "\n  exit:\n    fallback: uplink\n"
+	// uplinkCaps is a node that takes an exit without the kill switch, and asks for the switch once its fallback is none, which a file
+	// without a default does not
+	uplinkCaps = "\n  exit:\n    default: auto\n    fallback: uplink\n"
 
 	// secondTUN and secondPort are the tun and the port of a second daemon beside the one of daemonTUN and daemonPort
 	secondTUN  = "start1"
