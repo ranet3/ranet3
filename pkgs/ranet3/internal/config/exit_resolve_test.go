@@ -161,6 +161,14 @@ func TestResolveExit(t *testing.T) {
 		in.saved = &exitchoice.Choice{Kind: "path", Name: "Main"}
 		return in
 	}, "", exitchoice.Resolution{State: "path", Name: "Main", SIDs: valid})
+	for _, saved := range []*exitchoice.Choice{nil, {Kind: "path", Name: "Main"}, {Kind: "clear"}} {
+		run(fmt.Sprintf("written none without default, saved %+v", saved), func() input {
+			in := withoutDefault()
+			in.file.Fallback = new("none")
+			in.saved = saved
+			return in
+		}, noneNeedsDefault, exitchoice.Resolution{})
+	}
 	run("auto default with uplink", func() input {
 		file := &exitchoice.File{Default: new("auto"), Fallback: new("uplink")}
 		return input{c: config(), file: file}

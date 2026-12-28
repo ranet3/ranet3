@@ -98,9 +98,10 @@ func TestExitFileRoundTrip(t *testing.T) {
 				},
 			},
 			{
-				name: "none",
-				file: exitchoice.File{LAN: lan, Fallback: new("none")},
-				wire: map[string]any{"lan": []string{"2001:db8:2::/64", "192.0.2.128/25"}, "fallback": "none"},
+				name:    "none",
+				file:    exitchoice.File{LAN: lan, Fallback: new("none")},
+				wire:    map[string]any{"lan": []string{"2001:db8:2::/64", "192.0.2.128/25"}, "fallback": "none"},
+				wantErr: noneNeedsDefault,
 			},
 			{
 				name: "uplink",

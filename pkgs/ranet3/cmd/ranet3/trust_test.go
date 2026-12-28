@@ -618,6 +618,73 @@ func resignTrust(t *testing.T, file []byte, private ed25519.PrivateKey, from, to
 	return signed
 }
 
+// noneNeedsDefault is the refusal of a file writing fallback = "none" and no default
+const noneNeedsDefault = `config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`
+
+// Each command that loads a node's file refuses one that writes fallback = "none" and no default with the text the daemon's
+// start gives, and goes past the file once it has a default or no fallback. A command that is given its keys reads no file, so
+// it works beside such a one.
+func TestTrustCommandsRefuseAWrittenNoneWithoutADefault(t *testing.T) {
+	path, _ := trustVector(t)
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	commands := map[string]func() (string, string, error){
+		"show": func() (string, string, error) { return runTrustCommand("trust", "show", "--config", configPath, path) },
+		"verify": func() (string, string, error) {
+			return runTrustCommand("trust", "verify", "--config", configPath, path)
+		},
+		"reset": func() (string, string, error) {
+			return runTrustCommand("trust", "reset", "--config", configPath, "--state-dir", dir, "--digest", strings.Repeat("0", 64))
+		},
+	}
+	keyPath, input, public := trustSigningFixture(t)
+	publisher := publisherTestArgs(t)
+	parent := filepath.Join(dir, "parent.cose")
+	if _, stderr, err := runTrustAtPublisher(publisher, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+		t.Fatalf("init: %q, %v", stderr, err)
+	}
+	commands["sign"] = func() (string, string, error) {
+		return runTrustAtPublisher(publisher, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", filepath.Join(dir, "next.cose"), input)
+	}
+	for _, exit := range []struct {
+		body    string
+		refused bool
+	}{
+		{"fallback = \"none\"\n", true},
+		{"default = \"auto\"\nfallback = \"none\"\n", false},
+		{"", false},
+	} {
+		body := fmt.Sprintf(`node = "example/laptop"
+overlay = ["192.0.2.0/24", "3fff::/20"]
+[auth]
+keys = ["key.pem"]
+trust = "trust.cose"
+authority = [%q, %q]
+[link]
+port = 13000
+endpoints = [{serial = "0", family = "ip4"}]
+[dial]
+all = true
+[cap.table]
+[cap.exit]
+%s`, vectorAuthority, public, exit.body)
+		if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for name, run := range commands {
+			out, stderr, err := run()
+			if strings.Contains(stderr, noneNeedsDefault) != exit.refused || exit.refused && (err == nil || out != "") {
+				t.Errorf("%s with cap.exit %q: stdout %q, stderr %q, error %v, want the refusal %t", name, exit.body, out, stderr, err, exit.refused)
+			}
+		}
+		for _, verb := range []string{"show", "verify"} {
+			if _, stderr, err := runTrustCommand("trust", verb, "--authority", vectorAuthority, path); err != nil {
+				t.Errorf("%s with the key alone beside cap.exit %q: %v, stderr %q", verb, exit.body, err, stderr)
+			}
+		}
+	}
+}
+
 // show and verify give the text the daemon's load of the same file gives, whether the signature or a rule under it fails
 func TestTrustCommandsRefuseAsTheDaemonDoes(t *testing.T) {
 	dir := t.TempDir()

@@ -139,11 +139,13 @@ fallback = "none"
 	})
 	for _, fallback := range []string{"none", "uplink"} {
 		t.Run("empty lists with "+fallback, func(t *testing.T) {
-			body := fmt.Sprintf(`forward = []
+			body := fmt.Sprintf(`default = "auto"
+forward = []
 inbound = []
 lan = []
 fallback = %q`, fallback)
 			if err := check(t, body, exitchoice.File{
+				Default:  new("auto"),
 				Forward:  []string{},
 				Inbound:  []string{},
 				LAN:      []schema.Prefix{},

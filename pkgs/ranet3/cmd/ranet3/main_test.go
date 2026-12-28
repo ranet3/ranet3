@@ -482,13 +482,68 @@ func TestNoMessageSaysToAddABlockAPlatformRefuses(t *testing.T) {
 	}
 }
 
+// A start refused for its file says so on standard error at every --log-level, in one line that names the file, both keys and both
+// ways out.
+func TestRefusedFileIsNamedAtEveryLogLevel(t *testing.T) {
+	// a line in the journal begins with its priority
+	t.Setenv("JOURNAL_STREAM", "")
+	dir := t.TempDir()
+	// a start that took the file would be refused at its control socket, which lies under a regular file
+	opts := options{configPath: filepath.Join(dir, "config.toml"), controlPath: filepath.Join(dir, "config.toml", "control.sock"), stateDir: filepath.Join(dir, "state")}
+	body := `node = "example/laptop"
+overlay = ["192.0.2.0/24", "3fff::/20"]
+[auth]
+keys = ["key.pem"]
+trust = "trust.cose"
+[link]
+port = 13000
+endpoints = [{serial = "0", family = "ip4"}]
+[dial]
+all = true
+[cap.table]
+[cap.exit]
+fallback = "none"
+`
+	if err := os.WriteFile(opts.configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was, stderr := slog.Default(), os.Stderr
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		slog.SetDefault(was)
+	})
+	want := ` level=ERROR msg="ranet3 is not starting" config=` + opts.configPath + " err=" + strconv.Quote(noneNeedsDefault)
+	for _, name := range logLevelNames() {
+		if err := opts.level.UnmarshalText([]byte(name)); err != nil {
+			t.Fatal(err)
+		}
+		said, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = said
+		code := runDaemon(opts)
+		os.Stderr = stderr
+		if err := said.Close(); err != nil {
+			t.Fatal(err)
+		}
+		text, err := os.ReadFile(said.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line, rest, _ := strings.Cut(string(text), "\n"); code != 1 || !strings.HasSuffix(line, want) || rest != "" {
+			t.Errorf("at --log-level %s the refused start exited %d and wrote %q, want 1 and one line ending in %q", name, code, text, want)
+		}
+	}
+}
+
 // The same rule from the other side: a refusal at --log-level error is written.
 // See refuseToStart.
 func TestStartupRefusalsSurviveAProductionLogLevel(t *testing.T) {
 	var written strings.Builder
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&written, &slog.HandlerOptions{Level: slog.LevelError})))
 
-	if code := refuseToStart(errors.New("config: read /nonexistent.yaml")); code == 0 {
+	if code := refuseToStart("/etc/ranet3/config.toml", errors.New("config: read /nonexistent.yaml")); code == 0 {
 		t.Error("a refusal reported success")
 	}
 	if !strings.Contains(written.String(), "/nonexistent.yaml") {

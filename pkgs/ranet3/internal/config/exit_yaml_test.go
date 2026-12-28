@@ -640,7 +640,7 @@ cap:
 	}{
 		{"default", "auto", exitchoice.File{Default: new("auto")}},
 		{"paths", fmt.Sprintf("{A: [%q, %q]}", first, last), exitchoice.File{Paths: map[string][]schema.Addr{"A": {addr(2), addr(1)}}}},
-		{"fallback", "none", exitchoice.File{Fallback: new("none")}},
+		{"fallback", "uplink", exitchoice.File{Fallback: new("uplink")}},
 		{"forward", "[A]", exitchoice.File{Forward: []string{"A"}}},
 		{"inbound", "[443/tcp]", exitchoice.File{Inbound: []string{"443/tcp"}}},
 		{"lan", "['2001:db8:2::/64']", exitchoice.File{LAN: []schema.Prefix{schema.MustPrefix("2001:db8:2::/64")}}},
@@ -736,12 +736,12 @@ cap:
 		})
 		t.Run(tt.key+" absent or empty", func(t *testing.T) {
 			check(t, inCap, capExit+tt.key+": null", exitchoice.File{}, "")
-			for _, fallback := range []string{"none", "uplink"} {
+			for fallback, wantErr := range map[string]string{"none": noneNeedsDefault, "uplink": ""} {
 				prefix := "fallback: " + fallback + "\n" + tt.key + ": "
-				check(t, bare, prefix+"null", exitchoice.File{Fallback: new(fallback)}, "")
+				check(t, bare, prefix+"null", exitchoice.File{Fallback: new(fallback)}, wantErr)
 				empty := tt.empty
 				empty.Fallback = new(fallback)
-				check(t, bare, prefix+"[]", empty, "")
+				check(t, bare, prefix+"[]", empty, wantErr)
 			}
 		})
 	}
@@ -751,7 +751,7 @@ cap:
 		want             exitchoice.File
 		wantErr          string
 	}{
-		{"none alone", "fallback", `"none"`, exitchoice.File{Fallback: new("none")}, ""},
+		{"none alone", "fallback", `"none"`, exitchoice.File{Fallback: new("none")}, noneNeedsDefault},
 		{"uplink alone", "fallback", `"uplink"`, exitchoice.File{Fallback: new("uplink")}, ""},
 		{"empty fallback", "fallback", `""`, exitchoice.File{Fallback: new("")}, "cap.exit: fallback is empty"},
 		{"quoted null fallback", "fallback", `"null"`, exitchoice.File{Fallback: new("null")}, `kernel: cap.exit fallback "null" is neither "uplink" nor "none"`},
@@ -792,7 +792,7 @@ func TestExitMemberMergeTagAtLoad(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"default", "auto"},
 		{"paths", "{}"},
-		{"fallback", "none"},
+		{"fallback", "uplink"},
 		{"forward", "[]"},
 		{"inbound", "[]"},
 		{"lan", "[]"},

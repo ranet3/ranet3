@@ -280,7 +280,7 @@ func besidePath(n namedPathNode, format, fallback string, inbound []string) (str
 }
 
 func TestExitNamedPathRefusesUnlessFallbackSaysUplink(t *testing.T) {
-	const inboundRefused = "kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" or remove inbound"
+	const inboundRefused = "kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" and default, or remove inbound"
 	node := namedPathFixture("3fff:b:0:306::3")
 	for _, format := range formats {
 		for _, c := range []struct {

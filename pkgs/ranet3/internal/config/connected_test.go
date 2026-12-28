@@ -140,7 +140,7 @@ func TestAssignedNetworkOutsideTheOverlayUnderANoneClassIsRefused(t *testing.T) 
 		}
 		t.Run(c.name+"/default auto", check)
 		file := *c.node.Cap.Exit
-		file.Default = nil
+		file.Default, file.Fallback = nil, nil
 		c.node.Cap.Exit = &file
 		t.Run(c.name+"/no default", check)
 	}

@@ -637,7 +637,10 @@ func TestExitCommandsRefuseAndChangeNothing(t *testing.T) {
 		for _, fallback := range []string{"none", "uplink"} {
 			t.Run(tc.name+" under "+fallback, func(t *testing.T) {
 				file := *tc.file
-				file.Fallback = &fallback
+				if file.Fallback = &fallback; file.Default == nil && fallback == "none" {
+					// unwritten it is "none" too, and written it needs a default
+					file.Fallback = nil
+				}
 				v := verbOf(t, &file)
 				if tc.setup != nil {
 					tc.setup(t, v)

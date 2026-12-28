@@ -189,10 +189,10 @@ func logLevelNames() []string {
 	return names
 }
 
-// refuseToStart reports a startup this node will not attempt at error, which
-// every --log-level keeps.
-func refuseToStart(err error) int {
-	slog.Error("ranet3 is not starting", "err", err)
+// refuseToStart reports a startup on the file config names, which this node
+// will not attempt, at error, which every --log-level keeps.
+func refuseToStart(config string, err error) int {
+	slog.Error("ranet3 is not starting", "config", config, "err", err)
 	return 1
 }
 
@@ -257,7 +257,7 @@ func (s daemonSignals) close() {
 // forcing the exit, through the build and its undo too.
 func startDaemon(opts options, s stages) int {
 	if err := fipsOnlyStartupError(); err != nil {
-		return refuseToStart(err)
+		return refuseToStart(opts.configPath, err)
 	}
 	signals := notifySignals()
 	defer signals.close()
@@ -266,7 +266,7 @@ func startDaemon(opts options, s stages) int {
 	go watchSignals(returned, signals.stop, func() { close(asked) }, s.force)
 	d, err := assemble(opts, s, asked)
 	if err != nil {
-		return refuseToStart(err)
+		return refuseToStart(opts.configPath, err)
 	}
 	select {
 	case <-asked:

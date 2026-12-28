@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,39 @@ func saveExit(t *testing.T, f *daemonFiles) (record func() string) {
 		t.Fatal("setup: no exit is saved")
 	}
 	return record
+}
+
+// A start on a file that writes fallback = "none" and no default is refused before it builds anything, also where a saved
+// choice would name the exit, and that choice stays.
+func TestDaemonRefusesAWrittenNoneWithoutADefault(t *testing.T) {
+	for _, saves := range []bool{false, true} {
+		t.Run("with an exit saved "+strconv.FormatBool(saves), func(t *testing.T) {
+			logged := logTo(t)
+			f := writeDaemonFiles(t, `
+  exit:
+    paths: {far: ["3fff:b:0:306::3"]}
+    fallback: none
+`)
+			record := func() string { return "" }
+			if saves {
+				record = saveExit(t, f)
+			}
+			saved := record()
+			s := unforced(production)
+			s.node = func(*config.Config, string, *events.Bus) (*client.Client, error) {
+				return nil, errors.New("the start built its node")
+			}
+			if code := exited(t, runAsync(f, s)); code != 1 {
+				t.Errorf("the start exited %d, want 1", code)
+			}
+			if !strings.Contains(logged.String(), "err="+strconv.Quote(noneNeedsDefault)+"\n") {
+				t.Errorf("the start's log lacks %q:\n%s", noneNeedsDefault, logged.String())
+			}
+			if got := record(); got != saved {
+				t.Errorf("the start left the record %q, want %q", got, saved)
+			}
+		})
+	}
 }
 
 // A start on a file without cap.exit that is refused or stopped while it builds never stood, so the exit saved before it is

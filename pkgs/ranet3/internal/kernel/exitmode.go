@@ -145,10 +145,10 @@ func (m ExitMode) Validate() error {
 		return fmt.Errorf("kernel: cap.exit fallback %q is neither \"uplink\" nor \"none\"", m.Fallback)
 	}
 	if len(m.Inbound) > 0 && !m.Refuses() {
-		return errors.New("kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" or remove inbound")
+		return errors.New("kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" and default, or remove inbound")
 	}
 	if len(m.LAN) > 0 && !m.Refuses() {
-		return errors.New("kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" or remove lan")
+		return errors.New("kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = \"none\" refuses the rest, and fallback is not \"none\": write fallback = \"none\" and default, or remove lan")
 	}
 	if err := schema.CheckPrefixes("kernel: cap.exit lan", m.LAN, nil); err != nil {
 		return err

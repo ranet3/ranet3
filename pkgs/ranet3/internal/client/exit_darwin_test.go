@@ -220,10 +220,10 @@ func TestForwardingMacUnderTheModeIsWarnedAtTheStartAndAtReload(t *testing.T) {
 		return err
 	}
 
-	auto, east, none, uplink := "auto", "east", "none", "uplink"
+	auto, east, uplink := "auto", "east", "uplink"
 	active := &exitchoice.File{Default: &auto}
 	named := &exitchoice.File{Default: &east, Paths: map[string][]schema.Addr{"east": macVia}, Fallback: &uplink}
-	inactive := &exitchoice.File{Fallback: &none}
+	inactive := &exitchoice.File{}
 	for _, c := range []struct {
 		name     string
 		file     *exitchoice.File

@@ -48,7 +48,7 @@ func TestCompareExitRules(t *testing.T) {
 		},
 		{
 			name: "inactive fallback",
-			old:  exitchoice.File{Fallback: new("none")},
+			old:  exitchoice.File{},
 			next: exitchoice.File{Fallback: new("uplink")},
 		},
 		{

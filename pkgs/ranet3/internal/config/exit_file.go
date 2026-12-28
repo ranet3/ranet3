@@ -35,8 +35,14 @@ func (c *Config) checkExitFile(file *exitchoice.File) error {
 			return fmt.Errorf("cap.exit.paths[%q]: %w", name, err)
 		}
 	}
-	_, err := exitPolicy(file)
-	return err
+	if _, err := exitPolicy(file); err != nil {
+		return err
+	}
+	// A saved choice can go, so a written "none" is sure of an exit only beside a default.
+	if file.Default == nil && file.Fallback != nil && *file.Fallback == string(kernel.FallbackNone) {
+		return errors.New(`config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`)
+	}
+	return nil
 }
 
 // ExitPolicy returns a read-only policy that shares the file's lists.

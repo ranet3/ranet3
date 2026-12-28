@@ -160,7 +160,10 @@ func TestExitSelectionProjection(t *testing.T) {
 				direct := exitSelectionProjection{resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true}
 				automatic := exitSelectionProjection{resolution: exitchoice.Resolution{State: "auto"}, mode: policy.mode}
 				check(nil, saved, nil, exitSelectionProjection{resolution: exitchoice.Resolution{State: "off"}})
-				check(f1, nil, nil, direct)
+				// a written "none" is refused without a default
+				if policy.fallback != &none {
+					check(f1, nil, nil, direct)
+				}
 				check(f3, nil, nil, automatic)
 				check(f2, &exitchoice.Choice{Kind: "clear"}, nil, direct)
 				check(f2, &exitchoice.Choice{Kind: "auto"}, nil, automatic)

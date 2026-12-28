@@ -253,8 +253,8 @@ func TestCheckExitFile(t *testing.T) {
 	const (
 		empty    = "cap.exit: fallback is empty"
 		spelling = `kernel: cap.exit fallback " None " is neither "uplink" nor "none"`
-		services = `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove inbound`
-		networks = `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove lan`
+		services = `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove inbound`
+		networks = `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove lan`
 		prefix   = "kernel: cap.exit lan entry 1 is not a prefix"
 		port     = `kernel: cap.exit inbound "0/udp" names port 0, which no service listens on`
 		link     = "kernel: cap.exit forward holds an empty entry, which names no link"
@@ -279,7 +279,11 @@ func TestCheckExitFile(t *testing.T) {
 				return &exitchoice.File{Default: tt.def, Inbound: tt.inbound, LAN: tt.lan, Fallback: fallback}
 			}
 			checkMode(t, policy(nil), kernel.FallbackNone, true)
-			checkMode(t, policy(new("none")), kernel.FallbackNone, true)
+			if tt.def == nil {
+				checkError(t, policy(new("none")), noneNeedsDefault)
+			} else {
+				checkMode(t, policy(new("none")), kernel.FallbackNone, true)
+			}
 			if tt.uplink == "" {
 				checkMode(t, policy(new("uplink")), kernel.FallbackUplink, false)
 			} else {
@@ -357,6 +361,7 @@ func TestCheckExitFile(t *testing.T) {
 			&exitchoice.File{Default: new("missing"), Fallback: new("")},
 			`cap.exit: default "missing": undefined path`,
 		},
+		{"none beside paths alone", &exitchoice.File{Paths: main, Fallback: new("none")}, noneNeedsDefault},
 		{
 			"uppercase fallback",
 			&exitchoice.File{Fallback: new("UPLINK")},

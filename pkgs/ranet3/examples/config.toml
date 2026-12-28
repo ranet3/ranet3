@@ -212,8 +212,8 @@ to = ["example/gateway:0"]
 # The default applies only when there is no saved choice. Name a path or
 # write "auto" for the mesh default of lowest metric. With neither a default
 # nor a saved choice, no exit is chosen, and traffic leaves directly without a
-# kill switch, whatever fallback says. A saved clear has the same effect. An
-# invalid or unreadable saved choice is held.
+# kill switch. A saved clear has the same effect. A file with fallback = "none"
+# and no default is refused. An invalid or unreadable saved choice is held.
 # paths = { Main = ["3fff:b:0:206::3"] }
 # default = "Main"
 #

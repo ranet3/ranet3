@@ -68,7 +68,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 		{"no table", noTable, nil},
 		{"plain table", prepareExitMatrixConfig(nil), nil},
 		{"omitted fallback", prepareExitMatrixConfig(&exitchoice.File{}), direct},
-		{"explicit none", prepareExitMatrixConfig(&exitchoice.File{Paths: paths, Fallback: &none}), direct},
+		{"paths alone", prepareExitMatrixConfig(&exitchoice.File{Paths: paths}), direct},
 		{"a sourced key", sourced, []string{fmt.Sprintf("level=WARN msg=%q", sourcedWarning)}},
 		{"explicit uplink", prepareExitMatrixConfig(&exitchoice.File{Fallback: &uplink}), nil},
 		{"active auto", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), nil},

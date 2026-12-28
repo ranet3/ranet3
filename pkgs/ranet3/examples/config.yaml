@@ -115,9 +115,9 @@ dial:
 #     default: Main
 #   Name a path in default or write auto for the mesh default of lowest
 #   metric. A saved choice overrides the default. With neither, no exit is
-#   chosen, and traffic leaves directly without a kill switch, whatever
-#   fallback says. A saved clear has the same effect. An invalid or
-#   unreadable saved choice is held.
+#   chosen, and traffic leaves directly without a kill switch. A saved clear
+#   has the same effect. A file with fallback none and no default is refused.
+#   An invalid or unreadable saved choice is held.
 #   Each path needs an IPv6 overlay and a usable IPv6 outer source inside it.
 #   The node uses cap.segment source if set. Otherwise it takes the first
 #   IPv6 address inside overlay from cap.table addresses, in file order.

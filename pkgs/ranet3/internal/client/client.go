@@ -450,9 +450,8 @@ func warnStart(cfg *config.Config, requested exitSelection, record exitRecord, b
 func warnExit(cfg *config.Config, requested exitSelection, record exitRecord) {
 	if requested.resolution.State == "held" {
 		slog.Warn("exit choice held", "reason", requested.resolution.Reason)
-	} else if exit := cfg.Cap.Exit; exit != nil && exit.Default == nil &&
-		record.saved == nil && record.readErr == nil &&
-		(exit.Fallback == nil || *exit.Fallback != string(kernel.FallbackUplink)) {
+	} else if exit := cfg.Cap.Exit; exit != nil && exit.Default == nil && exit.Fallback == nil &&
+		record.saved == nil && record.readErr == nil {
 		// the tun still refuses traffic that needs a default
 		ways := `run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning`
 		if cfg.Cap.Table != nil && cfg.Cap.Table.Sourced != nil {

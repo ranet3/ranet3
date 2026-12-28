@@ -178,6 +178,38 @@ func TestReloadChangingFallbackInboundOrLANHandsTheReconcilerEachStep(t *testing
 	}
 }
 
+// A reload to a file that writes fallback = "none" and no default is refused, also where a saved choice would name the exit.
+// The exit in force stays, and the reconciler is handed nothing.
+func TestReloadRefusesAWrittenNoneWithoutADefault(t *testing.T) {
+	const want = `config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`
+	for name, saved := range map[string]*exitchoice.Choice{"no choice saved": nil, "auto saved": {Kind: "auto"}} {
+		t.Run(name, func(t *testing.T) {
+			c, path, recorder, bus := exitLeafReload(t, func(old *config.Config) {
+				exitLeafStart(old)
+				old.Cap.Exit = &exitchoice.File{Default: new("auto"), Fallback: new("none")}
+			})
+			c.reloadMu.Lock()
+			c.record.saved = saved
+			c.reloadMu.Unlock()
+			running, requested, record := c.config(), c.requested, c.record
+			next := *running
+			next.Cap.Exit = &exitchoice.File{Fallback: new("none")}
+			writeConfig(t, path, &next)
+			check := recorder.before(t, c, bus)
+			if err := c.ReloadFrom(path); err == nil || err.Error() != want {
+				t.Fatalf("the reload was answered with %v, want %q", err, want)
+			}
+			check(0, "refused")
+			if c.config() != running {
+				t.Error("the refused reload replaced the configuration the node runs")
+			}
+			if mode := c.requested.table.Mode(); mode == nil || !mode.Refuses() || !reflect.DeepEqual(c.requested, requested) || !reflect.DeepEqual(c.record, record) {
+				t.Errorf("the refused reload left the selection %+v and the record %+v, want %+v and %+v", c.requested, c.record, requested, record)
+			}
+		})
+	}
+}
+
 // Reordering SIDs must replace the default path even when the MTU stays the same.
 func TestReloadOfTheDefaultExitPathSwapsTheDefaultPolicyAndTheMTU(t *testing.T) {
 	a, b := schema.MustAddr("3fff:b:0:306::3"), schema.MustAddr("3fff:b:0:206::1")

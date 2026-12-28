@@ -26,8 +26,7 @@ import (
 func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 	claimNamespace(t)
 	f := writeDaemon(t, `
-  exit:
-    fallback: none
+  exit: {}
 `)
 	logged := warnLog(t)
 	var bus atomic.Pointer[events.Bus]
@@ -98,8 +97,8 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 	if loaded == nil || loaded.Cap.Table == nil || loaded.Cap.Table.Sourced != nil {
 		t.Fatal("the inactive start needs an unsourced table")
 	}
-	if exit := loaded.Cap.Exit; exit == nil || exit.Default != nil || exit.Fallback == nil || *exit.Fallback != "none" {
-		t.Fatal("the loaded exit block must omit default and set fallback to none")
+	if exit := loaded.Cap.Exit; exit == nil || exit.Default != nil || exit.Fallback != nil {
+		t.Fatal("the loaded exit block must omit default and fallback")
 	}
 	if node == nil || routes == nil {
 		t.Fatal("the inactive start needs both the node and its reconciler")

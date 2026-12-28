@@ -150,7 +150,7 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 	}{
 		{name: "no table"},
 		{name: "off", want: &off},
-		{name: "inactive", caps: "  exit:\n    fallback: none\n", want: &none},
+		{name: "inactive", caps: "  exit: {}\n", want: &none},
 		{name: "inactive uplink", caps: "  exit:\n    fallback: uplink\n", want: &none},
 		{name: "named", caps: named, want: &path, withEgress: true, refuses: true},
 		{name: "auto", caps: "  exit:\n    default: auto\n    fallback: none\n", want: &auto, refuses: true},

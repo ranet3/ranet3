@@ -4,6 +4,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path"
@@ -35,9 +36,20 @@ func exitLeaf(format, exit string) (string, string) {
 }`, exit)
 }
 
+// noneNeedsDefault is the refusal of a file writing fallback = "none" and no default
+const noneNeedsDefault = `config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`
+
 type pathlessExit struct {
 	fallback              *string
 	forward, inbound, lan []string
+}
+
+// defaults are the values of default p is read with, "" for an absent one, which a written "none" is refused with
+func (p pathlessExit) defaults() []string {
+	if p.fallback != nil && *p.fallback == "none" {
+		return []string{"auto"}
+	}
+	return []string{"", "auto"}
 }
 
 func (p pathlessExit) block(format, def string) string {
@@ -82,16 +94,17 @@ func (p pathlessExit) check(t *testing.T, fallback kernel.Fallback) {
 	}
 	want := &kernel.ExitMode{Fallback: fallback, Forward: p.forward, Inbound: p.inbound, LAN: lan}
 	for _, format := range formats {
-		for _, choice := range []struct{ def, state string }{{"", "none"}, {"auto", "auto"}} {
-			block := p.block(format, choice.def)
+		for _, def := range p.defaults() {
+			state := cmp.Or(def, "none")
+			block := p.block(format, def)
 			extension, text := exitLeaf(format, block)
 			cfg, err := load(t, extension, text)
 			if err != nil {
 				t.Fatalf("%s cap.exit %q: %v", format, block, err)
 			}
 			file := &exitchoice.File{Fallback: p.fallback, Forward: p.forward, Inbound: p.inbound, LAN: lan}
-			if choice.def != "" {
-				file.Default = &choice.def
+			if def != "" {
+				file.Default = &def
 			}
 			if !reflect.DeepEqual(cfg.Cap.Exit, file) {
 				t.Fatalf("%s cap.exit %q read as %+v, want %+v", format, block, cfg.Cap.Exit, file)
@@ -104,8 +117,8 @@ func (p pathlessExit) check(t *testing.T, fallback kernel.Fallback) {
 				t.Errorf("%s cap.exit %q: want a table copy without a selection, got %+v", format, block, table)
 			}
 			got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil)
-			if err != nil || !reflect.DeepEqual(got, exitchoice.Resolution{State: choice.state}) {
-				t.Errorf("%s cap.exit %q: got %+v, %v, want %s", format, block, got, err, choice.state)
+			if err != nil || !reflect.DeepEqual(got, exitchoice.Resolution{State: state}) {
+				t.Errorf("%s cap.exit %q: got %+v, %v, want %s", format, block, got, err, state)
 			}
 			if !reflect.DeepEqual(cfg.Cap.Exit, file) {
 				t.Errorf("%s cap.exit %q changed to %+v", format, block, cfg.Cap.Exit)
@@ -117,7 +130,7 @@ func (p pathlessExit) check(t *testing.T, fallback kernel.Fallback) {
 func (p pathlessExit) refused(t *testing.T, name, want string) {
 	t.Helper()
 	for _, format := range formats {
-		for _, def := range []string{"", "auto"} {
+		for _, def := range p.defaults() {
 			block := p.block(format, def)
 			extension, text := exitLeaf(format, block)
 			_, err := load(t, extension, text)
@@ -304,6 +317,27 @@ func TestExitForwardRefusesWhatNamesNoLink(t *testing.T) {
 	}
 }
 
+// A file that writes fallback = "none" and no default is refused, whatever else its block holds. With a default, or with
+// fallback left out, the same block loads.
+func TestWrittenNoneNeedsADefault(t *testing.T) {
+	none := "none"
+	for _, block := range []pathlessExit{
+		{},
+		{forward: []string{"docker0"}, inbound: []string{"22/tcp"}, lan: []string{"198.51.100.0/24"}},
+	} {
+		written := block
+		written.fallback = &none
+		for _, format := range formats {
+			extension, text := exitLeaf(format, written.block(format, ""))
+			if _, err := load(t, extension, text); err == nil || err.Error() != noneNeedsDefault {
+				t.Errorf("%s cap.exit %q was refused with %v, want %q", format, written.block(format, ""), err, noneNeedsDefault)
+			}
+		}
+		written.check(t, kernel.FallbackNone)
+		block.check(t, kernel.FallbackNone)
+	}
+}
+
 func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 	none, uplink := "none", "uplink"
 	pathlessExit{}.check(t, kernel.FallbackNone)
@@ -318,9 +352,9 @@ func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 		}.check(t, kernel.FallbackNone)
 	}
 	for format, body := range map[string]string{
-		"toml": "fallback = \"none\"\ninbound = [\"60000-61000/udp\", \"22/tcp\"]\nlan = [\"2001:db8:a::/64\", \"198.51.100.0/24\"]\n",
-		"yaml": `{fallback: none, inbound: [60000-61000/udp, 22/tcp], lan: ["2001:db8:a::/64", 198.51.100.0/24]}`,
-		"json": `{"fallback": "none", "inbound": ["60000-61000/udp", "22/tcp"], "lan": ["2001:db8:a::/64", "198.51.100.0/24"]}`,
+		"toml": "default = \"auto\"\nfallback = \"none\"\ninbound = [\"60000-61000/udp\", \"22/tcp\"]\nlan = [\"2001:db8:a::/64\", \"198.51.100.0/24\"]\n",
+		"yaml": `{default: auto, fallback: none, inbound: [60000-61000/udp, 22/tcp], lan: ["2001:db8:a::/64", 198.51.100.0/24]}`,
+		"json": `{"default": "auto", "fallback": "none", "inbound": ["60000-61000/udp", "22/tcp"], "lan": ["2001:db8:a::/64", "198.51.100.0/24"]}`,
 	} {
 		extension, text := exitLeaf(format, body)
 		cfg, err := load(t, extension, text)
@@ -332,8 +366,8 @@ func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 			!slices.Equal(mode.LAN, []schema.Prefix{schema.MustPrefix("2001:db8:a::/64"), schema.MustPrefix("198.51.100.0/24")}) {
 			t.Fatalf("%s: cap.exit %s: written policy %+v, %v", format, body, mode, err)
 		}
-		if got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil); err != nil || got.State != "none" {
-			t.Errorf("%s: cap.exit %s: got %+v, %v, want none", format, body, got, err)
+		if got, err := cfg.ResolveExit(cfg.Cap.Exit, nil, nil); err != nil || got.State != "auto" {
+			t.Errorf("%s: cap.exit %s: got %+v, %v, want auto", format, body, got, err)
 		}
 		if normal := mode.Normalized().Inbound; !slices.Equal(normal, []string{"22/tcp", "60000-61000/udp"}) {
 			t.Errorf("%s: inbound normalized to %q", format, normal)
@@ -346,12 +380,16 @@ func TestFallbackAndInboundReadAlikeInEveryFormat(t *testing.T) {
 
 func TestExitChoiceLeavesPolicyIntact(t *testing.T) {
 	none := "none"
-	policy := pathlessExit{fallback: &none, inbound: []string{"22/tcp"}}
 	for _, format := range formats {
-		for _, c := range []struct{ def, state, refusal string }{
-			{"", "none", "no exit default configured"},
-			{"auto", "auto", ""},
+		for _, c := range []struct {
+			def            string
+			fallback       *string
+			state, refusal string
+		}{
+			{"", nil, "none", "no exit default configured"},
+			{"auto", &none, "auto", ""},
 		} {
+			policy := pathlessExit{fallback: c.fallback, inbound: []string{"22/tcp"}}
 			extension, text := exitLeaf(format, policy.block(format, c.def))
 			cfg, err := load(t, extension, text)
 			if err != nil {
@@ -394,7 +432,7 @@ func TestFallbackAndInboundRefusals(t *testing.T) {
 	inbound := func(fallback string, entries ...string) pathlessExit {
 		return pathlessExit{fallback: &fallback, inbound: entries}
 	}
-	const notNone = `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove inbound`
+	const notNone = `kernel: cap.exit inbound lists the services that answer beyond the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove inbound`
 	for name, refused := range map[string]struct {
 		body pathlessExit
 		says string
@@ -466,7 +504,7 @@ func TestLANRefusals(t *testing.T) {
 	lan := func(fallback string, entries ...string) pathlessExit {
 		return pathlessExit{fallback: &fallback, lan: entries}
 	}
-	const notNone = `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" or remove lan`
+	const notNone = `kernel: cap.exit lan lists the connected networks that count as the LAN while fallback = "none" refuses the rest, and fallback is not "none": write fallback = "none" and default, or remove lan`
 	const captures = "counts as capturing the machine, so it would let the host's traffic leave by the uplink as a default does"
 	lan("uplink", "198.51.100.0/24").refused(t, "under uplink", notNone)
 	for _, format := range formats {

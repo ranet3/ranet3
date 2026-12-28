@@ -78,7 +78,6 @@ func TestFallbackNoneIsRefusedHereAheadOfTheExitMode(t *testing.T) {
 		want     string
 	}{
 		{"inactive/omitted", exitchoice.File{}, "none", "", exitModeHereUnwritten},
-		{"inactive/none", exitchoice.File{Fallback: &none, Inbound: []string{"22/tcp"}}, "none", "", explicitNone},
 		{"inactive/uplink", exitchoice.File{Fallback: &uplink}, "none", "", exitModeHereUnsupported},
 		{"selected/omitted", exitchoice.File{Paths: paths, Default: &name}, "path", "none", exitModeHereUnwritten},
 		{"selected/none", exitchoice.File{Paths: paths, Default: &name, Fallback: &none}, "path", "none", explicitNone},

@@ -538,7 +538,7 @@ func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.
 		p.publish()
 	}
 	unasked := func(file *exitchoice.File) *exitchoice.File {
-		file.Default = nil
+		file.Default, file.Fallback = nil, nil
 		return file
 	}
 	lacksGrowth := func(p *publishCase) bool {
