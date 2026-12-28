@@ -1758,9 +1758,14 @@ before it reaches the ordinary rules and the switch. The stop then
   and logs nothing. Where the reconciler's table asks for no switch it deletes
   the chains as the stops above do. That table decides whether they stay, not
   the file the node serves: after an unread request behind a reload's table it
-  is the reload's. The stop keeps only chains that are there and writes none, so
-  behind a reload from `"uplink"` to `"none"` no chain stands until a pass under
-  the reload's table has written them. The daemon exits 1 for
+  is the reload's. A reload that no longer asks for the kill switch, as from
+  `"none"` to `"uplink"` or without `cap.exit`, hands over
+  [2 tables](reloading.md#a-pending-reload), and the request comes between them.
+  The first still asks for the kill switch, so the chains stay, and they hold
+  the host's traffic until a start whose pass deletes them. The stop keeps only
+  chains that are there and writes none, so behind a reload from `"uplink"` to
+  `"none"` no chain stands until a pass under the reload's table has written
+  them. The daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
   stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
