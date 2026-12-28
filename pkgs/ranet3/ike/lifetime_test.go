@@ -732,29 +732,54 @@ func testEverySAStartsItsLifetimeWhenItIsMade(t *testing.T) {
 	made("from the rekeys", before)
 }
 
-// the streak is seeded a span old, so the first TEMPORARY_FAILURE on the same IKE SA closes it and nothing waits out the minutes
+// a peer that refuses without end has its IKE SA closed at the first refusal of a rekey temporaryFailureSpan or more behind that rekey's first, so before temporaryFailureSpan and DefaultRetryMax have passed
+// where it refuses both rekeys by turns each has its own run, and with the same delays the one that began first closes the IKE SA
 // the answer counts on every path a Child SA rekey takes, the schedule's and one asked for at once as a sequence space near its end asks for one
 func TestTemporaryFailureForTheSpanClosesTheIKESA(t *testing.T) {
+	const (
+		// unjitteredRun is when the first refusal past the span comes with no jitter, each of the 6 delays before it twice the last
+		unjitteredRun = (1<<6 - 1) * DefaultRetryFirst
+		// inTheRun puts the later run's fourth refusal between the span and the refusal that closes the IKE SA
+		inTheRun = temporaryFailureSpan - 30*time.Second
+	)
+	// lastDraw shortens the sixth delay so that the seventh refusal comes a nanosecond short of the span, and the longest delay follows it
+	lastDraw := func(bound time.Duration) (time.Duration, error) {
+		if bound == DefaultRetryFirst<<5/2 {
+			return unjitteredRun - temporaryFailureSpan + time.Nanosecond, nil
+		}
+		return 0, nil
+	}
 	for _, tc := range []struct {
-		name, sa string
-		set      func(*PeerConfig)
-		// ask, where it is set, starts the rekey the responder refuses, and otherwise the schedule does
-		ask func(*Session) error
+		name string
+		// child and ike are when the SA's scheduled rekey falls due, and one with none has no interval
+		child, ike time.Duration
+		// ask, where it is set, starts the first rekey the responder refuses
+		ask    func(*Session) error
+		jitter func(time.Duration) (time.Duration, error)
+		// sa is the SA whose rekey is refused first and closes the IKE SA after
+		sa    string
+		after time.Duration
 	}{
-		{"child", "child", func(cfg *PeerConfig) {
-			cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Hour-300*time.Millisecond
-		}, nil},
-		{"ike", "ike", func(cfg *PeerConfig) {
-			cfg.IKERekeyInterval, cfg.RekeyMargin = time.Hour, time.Hour-300*time.Millisecond
-		}, nil},
-		{"proactive", "child", func(cfg *PeerConfig) { cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute }, (*Session).RekeyChildProactively},
+		{name: "child", child: scheduleDue, jitter: unjittered, sa: "child", after: unjitteredRun},
+		{name: "ike", ike: scheduleDue, jitter: unjittered, sa: "ike", after: unjitteredRun},
+		{name: "proactive", child: time.Hour, ask: (*Session).RekeyChildProactively, jitter: unjittered, sa: "child", after: unjitteredRun},
+		{name: "ike with child refused too", child: scheduleDue + inTheRun, ike: scheduleDue, jitter: unjittered, sa: "ike", after: unjitteredRun},
+		{name: "child with ike refused too", child: scheduleDue, ike: scheduleDue + inTheRun, jitter: unjittered, sa: "child", after: unjitteredRun},
+		{name: "child at the latest", child: scheduleDue, jitter: lastDraw, sa: "child", after: temporaryFailureSpan + DefaultRetryMax - time.Nanosecond},
+		{name: "ike at the latest", ike: scheduleDue, jitter: lastDraw, sa: "ike", after: temporaryFailureSpan + DefaultRetryMax - time.Nanosecond},
 	} {
 		t.Run(tc.name, bubble.Run(func(t *testing.T) {
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
-				tc.set(cfg)
-				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = answerBudget, answerBudget
+				cfg.RekeyMargin = time.Hour
+				if tc.child != 0 {
+					cfg.ChildRekeyInterval = time.Hour + tc.child
+				}
+				if tc.ike != 0 {
+					cfg.IKERekeyInterval = time.Hour + tc.ike
+				}
+				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = DefaultRetryFirst, DefaultRetryMax
 			}, func(initiator, responder *Session) {
-				initiator.temporary = seededStreak(initiator, time.Now().Add(-temporaryFailureSpan))
+				initiator.rekeyJitterSource = tc.jitter
 				refuseRekeys(initiator, responder)
 			})
 			if tc.ask != nil {
@@ -762,78 +787,69 @@ func TestTemporaryFailureForTheSpanClosesTheIKESA(t *testing.T) {
 					t.Fatal("a rekey the responder refuses succeeded")
 				}
 			}
+			time.Sleep(tc.after)
 			err := pair.ended(t, "the session went on after TEMPORARY_FAILURE for the whole span")
 			if err == nil || !strings.Contains(err.Error(), "TEMPORARY_FAILURE") {
-				t.Errorf("the session ended with %v, want the TEMPORARY_FAILURE streak", err)
+				t.Errorf("the session ended with %v, want the TEMPORARY_FAILURE run", err)
 			}
-			ends := "testorg/client:2>testorg/server:1 sa=" + tc.sa
-			if got, want := pair.dialed.recorded(), []string{
-				"ike.id.resolved testorg/client:2>testorg/server:1 type=dn sent=dn",
-				"ike.rekey.started " + ends, "ike.rekey.failed " + ends, "ike.sa.closed " + ends + " reason=temporary failure",
-			}; !slices.Equal(got, want) {
-				t.Errorf("the session recorded %q, want %q", got, want)
+			refused, closed := pair.dialed.times("ike.rekey.failed "+dialedPair+" sa="+tc.sa), pair.closings(tc.sa)
+			if len(refused) == 0 || len(closed) != 1 || closed[0].Sub(refused[0]) != tc.after {
+				t.Errorf("the %s rekey was refused at %v and closed the IKE SA at %v, want that %s after the first refusal, the session recorded %q", tc.sa, refused, closed, tc.after, pair.dialed.recorded())
 			}
 		}))
 	}
 }
 
-// a rekey that succeeds ends the streak, on whichever path, so the TEMPORARY_FAILUREs after it start a new one rather than close the IKE SA a span after the first
+// a rekey that succeeds ends the run, on whichever path and of whichever SA, so the TEMPORARY_FAILUREs after it start a new one rather than close the IKE SA a span after the first
 func TestRekeySucceedingInsideTheSpanStartsTheStreakOver(t *testing.T) {
-	ends := "testorg/client:2>testorg/server:1 sa=child"
-	rekeyed := "ike.rekey.completed " + ends + " suite=" + defaultSuite["child"]
+	const lead = 3 * time.Second
 	for _, tc := range []struct {
 		name string
-		// succeed has the first rekey succeed and returns once it has
+		// refused is the SA whose scheduled rekey the responder refuses short of the span and again after the success
+		refused string
+		// succeed has a rekey succeed and returns once it has
 		succeed func(t *testing.T, pair *refusingPair)
 	}{
-		{"scheduled", func(t *testing.T, pair *refusingPair) {
-			for deadline := time.Now().Add(answerBudget); !slices.Contains(pair.dialed.recorded(), rekeyed); time.Sleep(recordPoll) {
-				if time.Now().After(deadline) {
-					t.Fatalf("the first rekey did not complete, the session recorded %q", pair.dialed.recorded())
-				}
-			}
+		{"scheduled", "child", func(t *testing.T, pair *refusingPair) {
+			// the retry comes half a refusedEvery on, and the rekey of the SA it makes falls due lead after it
+			time.Sleep(refusedEvery/2 + lead/2)
 		}},
-		{"proactive", func(t *testing.T, pair *refusingPair) {
-			first, _ := pair.initiator.childEstablishedAt()
+		{"proactive", "ike", func(t *testing.T, pair *refusingPair) {
 			if err := pair.initiator.RekeyChildProactively(); err != nil {
 				t.Fatalf("the rekey asked for failed: %v", err)
-			}
-			if made, _ := pair.initiator.childEstablishedAt(); !made.Equal(first) {
-				t.Fatalf("the rekey made its Child SA %s after the one it replaced, want at the same clock reading", made.Sub(first))
 			}
 		}},
 	} {
 		t.Run(tc.name, bubble.Run(func(t *testing.T) {
+			start := time.Now()
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
-				cfg.ChildRekeyInterval = time.Hour
-				cfg.RekeyMargin = time.Hour - 300*time.Millisecond
-				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = 100*time.Millisecond, 100*time.Millisecond
-			}, func(initiator, _ *Session) {
-				initiator.temporary = seededStreak(initiator, time.Now().Add(-temporaryFailureSpan))
+				cfg.RekeyMargin = time.Hour - lead
+				cfg.ChildRekeyInterval, cfg.IKERekeyInterval = time.Hour, 0
+				if tc.refused == "ike" {
+					cfg.ChildRekeyInterval, cfg.IKERekeyInterval = 2*time.Hour, time.Hour
+				}
+				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
+			}, func(initiator, responder *Session) {
+				initiator.rekeyJitterSource = unjittered
+				refuseRekeys(initiator, responder)
 			})
+			first := start.Add(lead)
+			shortOfTheSpan(first)
+			before := pair.failures(tc.refused)
+			pair.responder.childRekeying.Store(false)
 			tc.succeed(t, pair)
+			if got := childRekeyLines(pair, "ike.rekey.completed"); got != 1 {
+				t.Fatalf("%d Child SA rekeys completed, want 1, the session recorded %q", got, pair.dialed.recorded())
+			}
 			refuseRekeys(pair.initiator, pair.responder)
-			for deadline := time.Now().Add(answerBudget); ; time.Sleep(recordPoll) {
-				got := pair.dialed.recorded()
-				if slices.Contains(got, "ike.sa.closed "+ends+" reason=temporary failure") {
-					t.Fatalf("the session closed the IKE SA on the streak a successful rekey had ended, it recorded %q", got)
-				}
-				failed := 0
-				for _, line := range got[slices.Index(got, rekeyed):] {
-					if line == "ike.rekey.failed "+ends {
-						failed++
-					}
-				}
-				if failed >= 2 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the rekeys after the first did not fail twice, the session recorded %q", got)
-				}
+			time.Sleep(time.Until(first.Add(temporaryFailureSpan + 2*refusedEvery)))
+			pair.staysOpen(t, "a refusal after a rekey that succeeded")
+			if got := pair.failures(tc.refused); before < 2 || got < before+2 {
+				t.Fatalf("%d rekeys failed before the one that succeeded and %d after it, want 2 or more each, the session recorded %q", before, got-before, pair.dialed.recorded())
 			}
 			select {
 			case err := <-pair.initiatorDone:
-				t.Fatalf("the session ended inside the span of its new streak: %v", err)
+				t.Fatalf("the session ended inside the span of its new run: %v", err)
 			default:
 			}
 		}))

@@ -53,9 +53,27 @@ func dialRefusing(t *testing.T, configure func(*PeerConfig), seed func(initiator
 	return pair
 }
 
-// seededStreak is a run of refusals begun at since under the IKE SA and the Child SA s holds
-func seededStreak(s *Session, since time.Time) temporaryStreak {
-	return temporaryStreak{on: s.current, child: s.currentChildGeneration(), since: since}
+// failures counts the dialed session's rekeys of sa that failed
+func (p *refusingPair) failures(sa string) int {
+	return len(p.dialed.times("ike.rekey.failed " + dialedPair + " sa=" + sa))
+}
+
+// closings is when the dialed session closed the IKE SA for the refusals of its rekeys of sa
+func (p *refusingPair) closings(sa string) []time.Time {
+	return p.dialed.times("ike.sa.closed " + dialedPair + " sa=" + sa + " reason=temporary failure")
+}
+
+// staysOpen fails the test where refusals closed the IKE SA
+func (p *refusingPair) staysOpen(t *testing.T, why string) {
+	t.Helper()
+	if len(p.closings("child"))+len(p.closings("ike")) != 0 {
+		t.Fatalf("%s closed the IKE SA, the session recorded %q", why, p.dialed.recorded())
+	}
+}
+
+// shortOfTheSpan waits until the refusals that began at first have lasted half a refusedEvery less than temporaryFailureSpan
+func shortOfTheSpan(first time.Time) {
+	time.Sleep(time.Until(first.Add(temporaryFailureSpan - refusedEvery/2)))
 }
 
 // refuseRekeys has the responder answer every rekey with TEMPORARY_FAILURE, as it answers one that finds its own Child SA rekey running
@@ -67,6 +85,8 @@ const (
 	scheduleDue = 300 * time.Millisecond
 	// scheduleAhead is where the scheduled rekey falls due in the tests of a schedule another path's rekey resets
 	scheduleAhead = time.Second
+	// refusedEvery is each retry's delay in the tests of a run of refusals, which holds several within temporaryFailureSpan
+	refusedEvery = 30 * time.Second
 	// childDue is where the Child SA's scheduled rekey falls due in the test of one that waits on the IKE SA's, which falls due scheduleDue into the session
 	childDue = 2 * time.Second
 )
@@ -472,79 +492,66 @@ func TestRefusedRekeyOfThePeersSAIsRetriedWithOrWithoutAnInterval(t *testing.T) 
 }
 
 // RFC 7296 section 2.25: "If a peer continues to receive TEMPORARY_FAILURE on the same IKE SA after several minutes, it SHOULD conclude that the state information is out of sync and close the IKE SA."
-// a peer's rekey of the SA a refused rekey backs off from ends the refusals, so one refusal of a later rekey on the same IKE SA starts a new run rather than closing it
+// a peer's rekey of the SA a refused rekey backs off from ends the refusals, so the refusals of a later rekey on the same IKE SA start a new run rather than closing it
 func TestPeerRekeyEndsTheTemporaryFailureRun(t *testing.T) {
 	bubble.Run(testPeerRekeyEndsTheTemporaryFailureRun)(t)
 }
 
 func testPeerRekeyEndsTheTemporaryFailureRun(t *testing.T) {
 	const lead = 3 * time.Second
+	start := time.Now()
 	pair := dialRefusing(t, func(cfg *PeerConfig) {
 		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Hour-lead
-		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
+		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
 	}, func(initiator, responder *Session) {
 		initiator.rekeyJitterSource = unjittered
-		// the run of refusals began so long ago that the one at the scheduled rekey leaves it open and one past the retry closes it
-		initiator.temporary = seededStreak(initiator, time.Now().Add(-temporaryFailureSpan+lead+retryDelay))
 		refuseRekeys(initiator, responder)
 	})
-	for deadline := time.Now().Add(answerBudget); childRekeyLines(pair, "ike.rekey.failed") == 0; time.Sleep(recordPoll) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the scheduled rekey never failed, the session recorded %q", pair.dialed.recorded())
-		}
+	first := start.Add(lead)
+	shortOfTheSpan(first)
+	before := pair.failures("child")
+	if before < 2 {
+		t.Fatalf("%d Child SA rekeys failed short of the span, want the scheduled one and its retries, the session recorded %q", before, pair.dialed.recorded())
 	}
-	failed := time.Now()
 	pair.responder.childRekeying.Store(false)
 	if err := pair.responder.RekeyChild(); err != nil {
 		t.Fatalf("the peer's rekey failed: %v", err)
 	}
-	// a retry, where one runs, is answered
-	time.Sleep(time.Until(failed.Add(retryDelay + retryDelay/2)))
 	pair.responder.childRekeying.Store(true)
-	// past the rekey the peer's SA gives and its retry
-	time.Sleep(time.Until(failed.Add(2*lead + retryDelay)))
-	recorded := pair.dialed.recorded()
-	if slices.Contains(recorded, "ike.sa.closed "+dialedPair+" sa=child reason=temporary failure") {
-		t.Fatalf("one TEMPORARY_FAILURE after the peer's rekey closed the IKE SA, the session recorded %q", recorded)
-	}
-	if got := childRekeyLines(pair, "ike.rekey.failed"); got < 2 {
-		t.Fatalf("%d Child SA rekeys failed, want the scheduled one and one after the peer's rekey, the session recorded %q", got, recorded)
+	time.Sleep(time.Until(first.Add(temporaryFailureSpan + 2*refusedEvery)))
+	pair.staysOpen(t, "a TEMPORARY_FAILURE after the peer's rekey")
+	if got := pair.failures("child"); got < before+2 {
+		t.Fatalf("%d Child SA rekeys failed after the peer's rekey, want the next scheduled one and a retry past the ended run's span, the session recorded %q", got-before, pair.dialed.recorded())
 	}
 }
 
 // a rekey a reload forced that is refused, and whose SA the peer's rekey then replaces with a listed cipher, as a peer that reloaded the same lists does, ends the run
 // since the next refusal is counted under the Child SA the peer made, and so starts a new run rather than closing the IKE SA
-// the peer's Child SA is made at the clock reading of the one it replaces
 func TestPeerRekeyEndsTheTemporaryFailureRunOfAForcedRekey(t *testing.T) {
 	bubble.Run(testPeerRekeyEndsTheTemporaryFailureRunOfAForcedRekey)(t)
 }
 
 func testPeerRekeyEndsTheTemporaryFailureRunOfAForcedRekey(t *testing.T) {
-	// the seeded run's span ends this long after the seed
-	const spanLeft = 2 * time.Second
 	dialing := new(atomic.Pointer[Suites])
 	dialing.Store(&Suites{})
-	var seeded time.Time
 	pair := dialRefusing(t, func(cfg *PeerConfig) {
 		cfg.Suites = func() Suites { return *dialing.Load() }
 		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute
-		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
+		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
 	}, func(initiator, responder *Session) {
 		initiator.rekeyJitterSource = unjittered
-		seeded = time.Now()
-		// the run of refusals began so long ago that the forced rekey's refusal leaves it open and one past spanLeft closes it
-		initiator.temporary = seededStreak(initiator, seeded.Add(-temporaryFailureSpan+spanLeft))
 		refuseRekeys(initiator, responder)
 	})
-	first, _ := pair.initiator.childEstablishedAt()
 	aes128 := suitesOf(t, Crypto{ESP: ESPSuites{Cipher: []string{"aes128gcm"}}})
 	dialing.Store(&aes128)
 	pair.initiator.SuitesChanged()
 	synctest.Wait()
-	if childRekeyLines(pair, "ike.rekey.failed") == 0 {
+	if pair.failures("child") == 0 {
 		t.Fatalf("the forced rekey had not failed once the session settled, the session recorded %q", pair.dialed.recorded())
 	}
-	failed := time.Now()
+	first := time.Now()
+	shortOfTheSpan(first)
+	before := pair.failures("child")
 	// the peer's lists leave out the cipher as well, so its rekey makes a Child SA of a listed cipher
 	pair.h.lists.Store(&aes128)
 	pair.responder.childRekeying.Store(false)
@@ -555,29 +562,17 @@ func testPeerRekeyEndsTheTemporaryFailureRunOfAForcedRekey(t *testing.T) {
 	if got := pair.initiator.Suite().ESP(); got != "aes128gcm" {
 		t.Fatalf("the peer's rekey made a Child SA of %s, want aes128gcm", got)
 	}
-	if made, _ := pair.initiator.childEstablishedAt(); !made.Equal(first) {
-		t.Fatalf("the peer's Child SA was made %s after the one it replaced, want at the same clock reading", made.Sub(first))
-	}
-	// past the forced rekey's retry and past the seeded run's span
-	wake := seeded.Add(spanLeft)
-	if retried := failed.Add(retryDelay); retried.After(wake) {
-		wake = retried
-	}
-	time.Sleep(time.Until(wake.Add(retryDelay / 2)))
-	if err := pair.initiator.RekeyChildProactively(); err == nil {
-		t.Fatal("a rekey the peer refuses succeeded")
-	}
-	time.Sleep(quietPeriod)
-	recorded := pair.dialed.recorded()
-	if slices.Contains(recorded, "ike.sa.closed "+dialedPair+" sa=child reason=temporary failure") {
-		t.Fatalf("one TEMPORARY_FAILURE after the peer's rekey replaced the SA of the refused forced rekey closed the IKE SA, the session recorded %q", recorded)
-	}
-	if got := childRekeyLines(pair, "ike.rekey.failed"); got < 2 {
-		t.Fatalf("%d Child SA rekeys failed, want the forced one and the one asked for after the peer's rekey, the session recorded %q", got, recorded)
+	// past the last refusal's retry delay, which holds every path, and past the ended run's span
+	time.Sleep(refusedEvery)
+	askFailing(t, pair)
+	synctest.Wait()
+	pair.staysOpen(t, "one TEMPORARY_FAILURE after the peer's rekey replaced the SA of the refused forced rekey")
+	if got := pair.failures("child"); got != before+1 {
+		t.Fatalf("%d Child SA rekeys failed after the peer's rekey, want the one asked for alone, the session recorded %q", got-before, pair.dialed.recorded())
 	}
 }
 
-// RFC 7296 section 2.25 counts the refusals on the same IKE SA, so the run is the IKE SA's, and a rekey completed on it ends the run whichever end started that rekey
+// a rekey completed on the IKE SA ends the run whichever end started that rekey
 // a peer's Child SA rekey therefore ends a run of refusals of the IKE SA's own rekey, which nothing replaced, and the next refusal starts a new run and closes nothing
 // whether the Child SA schedule falls due with the IKE SA's rekey or long after it, as it does once the two SAs were made at different times
 func TestPeerChildSARekeyEndsTheTemporaryFailureRunOfTheIKESA(t *testing.T) {
@@ -593,33 +588,26 @@ func TestPeerChildSARekeyEndsTheTemporaryFailureRunOfTheIKESA(t *testing.T) {
 			start := time.Now()
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
 				cfg.ChildRekeyInterval, cfg.IKERekeyInterval, cfg.RekeyMargin = tc.child, time.Hour, time.Hour-lead
-				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
+				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
 			}, func(initiator, responder *Session) {
 				initiator.rekeyJitterSource = unjittered
-				// the run's span ends half a retry delay after the IKE SA's scheduled rekey falls due, so that rekey's retry closes the run unless the peer's Child SA rekey ended it
-				initiator.temporary = seededStreak(initiator, time.Now().Add(-temporaryFailureSpan+lead+retryDelay/2))
+				refuseRekeys(initiator, responder)
 			})
-			time.Sleep(time.Until(start.Add(lead / 3)))
+			first := start.Add(lead)
+			shortOfTheSpan(first)
+			before := pair.failures("ike")
+			if before < 2 {
+				t.Fatalf("%d IKE SA rekeys failed short of the span, want the scheduled one and its retries, the session recorded %q", before, pair.dialed.recorded())
+			}
+			pair.responder.childRekeying.Store(false)
 			if err := pair.responder.RekeyChild(); err != nil {
 				t.Fatalf("the peer's Child SA rekey failed: %v", err)
 			}
-			// from here the peer refuses every rekey, the IKE SA's among them
 			pair.responder.childRekeying.Store(true)
-			time.Sleep(time.Until(start.Add(lead + 2*retryDelay + retryDelay/2)))
-			recorded := pair.dialed.recorded()
-			for _, sa := range []string{"child", "ike"} {
-				if slices.Contains(recorded, "ike.sa.closed "+dialedPair+" sa="+sa+" reason=temporary failure") {
-					t.Fatalf("a refusal on the IKE SA after the peer's Child SA rekey closed it, the session recorded %q", recorded)
-				}
-			}
-			ikeFailed := 0
-			for _, line := range recorded {
-				if line == "ike.rekey.failed "+dialedPair+" sa=ike" {
-					ikeFailed++
-				}
-			}
-			if ikeFailed < 2 {
-				t.Fatalf("%d IKE SA rekeys failed, want the scheduled one and a retry past the seeded run's span, the session recorded %q", ikeFailed, recorded)
+			time.Sleep(time.Until(first.Add(temporaryFailureSpan + 2*refusedEvery)))
+			pair.staysOpen(t, "a refusal on the IKE SA after the peer's Child SA rekey")
+			if got := pair.failures("ike"); got < before+2 {
+				t.Fatalf("%d IKE SA rekeys failed after the peer's Child SA rekey, want retries past the ended run's span, the session recorded %q", got-before, pair.dialed.recorded())
 			}
 		}))
 	}
@@ -632,97 +620,131 @@ func TestPeerRekeyEndsTheTemporaryFailureRunBeforeAReloadRekeysItsSA(t *testing.
 }
 
 func testPeerRekeyEndsTheTemporaryFailureRunBeforeAReloadRekeysItsSA(t *testing.T) {
-	// the seeded run's span ends this long after the seed
-	const spanLeft = 2 * time.Second
 	dialing := new(atomic.Pointer[Suites])
 	dialing.Store(&Suites{})
-	var seeded time.Time
 	pair := dialRefusing(t, func(cfg *PeerConfig) {
 		cfg.Suites = func() Suites { return *dialing.Load() }
 		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute
-		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
+		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
 	}, func(initiator, responder *Session) {
 		initiator.rekeyJitterSource = unjittered
-		seeded = time.Now()
-		initiator.temporary = seededStreak(initiator, seeded.Add(-temporaryFailureSpan+spanLeft))
+		refuseRekeys(initiator, responder)
 	})
+	askFailing(t, pair)
+	shortOfTheSpan(time.Now())
+	pair.responder.childRekeying.Store(false)
 	if err := pair.responder.RekeyChild(); err != nil {
 		t.Fatalf("the peer's rekey failed: %v", err)
 	}
 	if got := pair.initiator.Suite().ESP(); got == "aes128gcm" {
 		t.Fatalf("the peer's rekey made a Child SA of %s, want one the reload leaves out", got)
 	}
-	time.Sleep(time.Until(seeded.Add(spanLeft + retryDelay/2)))
-	// from here the peer refuses every rekey
 	pair.responder.childRekeying.Store(true)
+	time.Sleep(refusedEvery)
+	before := pair.failures("child")
 	aes128 := suitesOf(t, Crypto{ESP: ESPSuites{Cipher: []string{"aes128gcm"}}})
 	dialing.Store(&aes128)
 	pair.initiator.SuitesChanged()
-	for deadline := time.Now().Add(answerBudget); childRekeyLines(pair, "ike.rekey.failed") == 0; time.Sleep(recordPoll) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the forced rekey never failed, the session recorded %q", pair.dialed.recorded())
-		}
+	synctest.Wait()
+	if got := pair.failures("child"); got != before+1 {
+		t.Fatalf("%d Child SA rekeys failed after the reload, want the forced one, the session recorded %q", got-before, pair.dialed.recorded())
 	}
-	time.Sleep(quietPeriod)
-	recorded := pair.dialed.recorded()
-	if slices.Contains(recorded, "ike.sa.closed "+dialedPair+" sa=child reason=temporary failure") {
-		t.Fatalf("the first refusal of the forced rekey of the SA the peer's rekey made closed the IKE SA, the session recorded %q", recorded)
-	}
+	pair.staysOpen(t, "the first refusal of the forced rekey of the SA the peer's rekey made")
 }
 
-// a reload makes no exchange and replaces no SA, so a rekey it forces that a second reload calls off before it starts ends no run
-// and one refusal past the run's span then closes the IKE SA
-func TestReloadEndsNoTemporaryFailureRun(t *testing.T) {
-	bubble.Run(testReloadEndsNoTemporaryFailureRun)(t)
+// a Child SA rekey a reload forces and a second reload calls off before it starts was never refused, so the run of the IKE SA's refused rekey goes on through both
+func TestReloadEndsNoTemporaryFailureRunOfTheOtherRekey(t *testing.T) {
+	bubble.Run(testReloadEndsNoTemporaryFailureRunOfTheOtherRekey)(t)
 }
 
-func testReloadEndsNoTemporaryFailureRun(t *testing.T) {
-	// the seeded run's span ends this long after the seed
-	const spanLeft = 2 * time.Second
+func testReloadEndsNoTemporaryFailureRunOfTheOtherRekey(t *testing.T) {
+	// a schedule's rekey falls due lead less its jitter into the session, so lead is longer than forcedJitter
+	const lead = forcedJitter + time.Second
 	dialing := new(atomic.Pointer[Suites])
 	dialing.Store(&Suites{})
-	var seeded time.Time
 	pair := dialRefusing(t, func(cfg *PeerConfig) {
 		cfg.Suites = func() Suites { return *dialing.Load() }
-		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute
-		cfg.RekeyJitter = forcedJitter
-		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
+		cfg.ChildRekeyInterval, cfg.IKERekeyInterval = 2*time.Hour, time.Hour
+		cfg.RekeyMargin, cfg.RekeyJitter = time.Hour-lead, forcedJitter
+		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
 	}, func(initiator, responder *Session) {
-		// a forced rekey waits forcedDelay, and every other draw is none
+		// a schedule's delay and a forced rekey's draw forcedDelay, and every retry draws none
 		initiator.rekeyJitterSource = func(max time.Duration) (time.Duration, error) {
 			if max == forcedJitter {
 				return forcedDelay, nil
 			}
 			return 0, nil
 		}
-		seeded = time.Now()
-		initiator.temporary = seededStreak(initiator, seeded.Add(-temporaryFailureSpan+spanLeft))
 		refuseRekeys(initiator, responder)
 	})
+	time.Sleep(lead + refusedEvery/2)
 	aes128 := suitesOf(t, Crypto{ESP: ESPSuites{Cipher: []string{"aes128gcm"}}})
 	dialing.Store(&aes128)
 	pair.initiator.SuitesChanged()
-	const unlisted = "ike.suite.unlisted " + dialedPair + " sa=child suite=aes256gcm action=rekey"
-	for deadline := time.Now().Add(answerBudget); !slices.Contains(pair.dialed.recorded(), unlisted); time.Sleep(recordPoll) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the reload forced no rekey, the session recorded %q", pair.dialed.recorded())
-		}
+	synctest.Wait()
+	if unlisted := pair.dialed.times("ike.suite.unlisted " + dialedPair + " sa=child suite=aes256gcm action=rekey"); len(unlisted) != 1 {
+		t.Fatalf("the reload forced %d Child SA rekeys, want 1, the session recorded %q", len(unlisted), pair.dialed.recorded())
 	}
-	// the lists hold the Child SA's cipher again before the forced rekey's delay runs out, so its schedule falls due on the SA it counted from
+	// the lists hold the Child SA's cipher again before the forced rekey's delay runs out
 	dialing.Store(&Suites{})
 	pair.initiator.SuitesChanged()
-	time.Sleep(time.Until(seeded.Add(spanLeft + quietPeriod)))
+	time.Sleep(temporaryFailureSpan)
 	if got := childRekeyLines(pair, "ike.rekey.started"); got != 0 {
 		t.Fatalf("%d Child SA rekeys started after the second reload listed the cipher again, want none, the session recorded %q", got, pair.dialed.recorded())
 	}
-	if err := pair.initiator.RekeyChildProactively(); err == nil {
-		t.Fatal("a rekey the peer refuses succeeded")
+	refused, closed := pair.dialed.times("ike.rekey.failed "+dialedPair+" sa=ike"), pair.closings("ike")
+	if len(refused) == 0 || len(closed) != 1 || closed[0].Sub(refused[0]) != temporaryFailureSpan {
+		t.Fatalf("the IKE SA's rekey was refused at %v and closed the IKE SA at %v, want that %s after the first refusal, the session recorded %q", refused, closed, temporaryFailureSpan, pair.dialed.recorded())
 	}
-	closed := "ike.sa.closed " + dialedPair + " sa=child reason=temporary failure"
-	for deadline := time.Now().Add(answerBudget); !slices.Contains(pair.dialed.recorded(), closed); time.Sleep(recordPoll) {
-		if time.Now().After(deadline) {
-			t.Fatalf("one refusal past the span of a run only reloads followed did not close the IKE SA, the session recorded %q", pair.dialed.recorded())
-		}
+}
+
+// a reload that lists the SA of a refused forced rekey again calls off its retry, so this end asks for nothing more until the scheduled rekey and receives nothing meanwhile
+// one refusal of the scheduled rekey past the span then starts a new run rather than closing the IKE SA
+// each SA's schedule calls its retry off by a condition of its own
+func TestReloadThatCallsOffARefusedRekeyEndsItsTemporaryFailureRun(t *testing.T) {
+	// the scheduled rekey falls due this long into the session, past the span of a run the forced rekey's refusal starts
+	const lead = 2 * temporaryFailureSpan
+	for _, tc := range []struct {
+		sa string
+		// unlisted leaves out the cipher of sa
+		unlisted   Crypto
+		child, ike time.Duration
+	}{
+		{sa: "child", unlisted: Crypto{ESP: ESPSuites{Cipher: []string{"aes128gcm"}}}, child: time.Hour},
+		{sa: "ike", unlisted: Crypto{IKE: IKESuites{Cipher: []string{"aes128gcm"}}}, ike: time.Hour},
+	} {
+		t.Run(tc.sa, bubble.Run(func(t *testing.T) {
+			dialing := new(atomic.Pointer[Suites])
+			dialing.Store(&Suites{})
+			start := time.Now()
+			pair := dialRefusing(t, func(cfg *PeerConfig) {
+				cfg.Suites = func() Suites { return *dialing.Load() }
+				cfg.ChildRekeyInterval, cfg.IKERekeyInterval, cfg.RekeyMargin = tc.child, tc.ike, time.Hour-lead
+				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = refusedEvery, refusedEvery
+			}, func(initiator, responder *Session) {
+				initiator.rekeyJitterSource = unjittered
+				refuseRekeys(initiator, responder)
+			})
+			unlisted := suitesOf(t, tc.unlisted)
+			dialing.Store(&unlisted)
+			pair.initiator.SuitesChanged()
+			synctest.Wait()
+			if got := pair.failures(tc.sa); got != 1 {
+				t.Fatalf("%d rekeys failed once the session settled, want the forced one, the session recorded %q", got, pair.dialed.recorded())
+			}
+			// the lists hold the SA's cipher again before the forced rekey's retry falls due
+			dialing.Store(&Suites{})
+			pair.initiator.SuitesChanged()
+			time.Sleep(time.Until(start.Add(lead - refusedEvery/2)))
+			if got := len(pair.dialed.times("ike.rekey.started " + dialedPair + " sa=" + tc.sa)); got != 1 {
+				t.Fatalf("%d rekeys started before the scheduled one, want the forced one alone, the session recorded %q", got, pair.dialed.recorded())
+			}
+			time.Sleep(refusedEvery)
+			if got := pair.failures(tc.sa); got != 2 {
+				t.Fatalf("%d rekeys failed, want the forced one and the scheduled one, the session recorded %q", got, pair.dialed.recorded())
+			}
+			pair.staysOpen(t, "one TEMPORARY_FAILURE "+lead.String()+" after the only other one")
+		}))
 	}
 }
 
