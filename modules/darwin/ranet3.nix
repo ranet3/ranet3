@@ -6,6 +6,7 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
@@ -14,7 +15,8 @@ let
   cfg = config.networking.ranet3;
   ranet3 = lib.getExe cfg.package;
   socketfilterfw = "/usr/libexec/ApplicationFirewall/socketfilterfw";
-  inherit (import ../common/daemon.nix { inherit lib cfg; })
+  inherit (import ../common/daemon.nix { inherit lib cfg options; })
+    exitDefault
     etcName
     configPath
     controlSocket
@@ -32,6 +34,7 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      exitDefault
       {
         assertion = toString cfg.configFile != configPath;
         message = "networking.ranet3.configFile names ${configPath}, the path the module installs it at, so the link would point at itself.";

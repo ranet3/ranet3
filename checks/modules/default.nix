@@ -225,6 +225,35 @@ let
   failed =
     config:
     lib.concatMapStringsSep "\n" (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
+  # the module's own among them, since a NixOS host of this check fails others, as for its file systems
+  ownFailed =
+    config:
+    failed {
+      assertions = lib.filter (
+        a: !a.assertion && lib.hasPrefix "networking.ranet3" a.message
+      ) config.assertions;
+    };
+  # the daemon's refusal of a file that writes the kill switch and no exit
+  noneNeedsDefault = builtins.head (
+    builtins.head (
+      goLines "internal/config/exit_file.go" "return errors\\.New\\(`(config: cap\\.exit fallback .*)`\\)"
+    )
+  );
+  exits = exit: { networking.ranet3.settings.cap = { inherit exit; }; };
+  noneAlone = exits { fallback = "none"; };
+  # each host whose file the daemon takes, or whose file the module cannot read
+  exitsTaken = [
+    (exits { })
+    (exits { fallback = "uplink"; })
+    (exits {
+      default = "auto";
+      fallback = "none";
+    })
+    {
+      imports = [ noneAlone ];
+      networking.ranet3.configFile = writeText "ranet3.toml" "node = \"example/gateway\"\n";
+    }
+  ];
   etcNames = config: lib.concatStringsSep " " (lib.attrNames config.environment.etc);
   # the module's steps of an activation of the system $1 in nix-darwin's order, with nix-darwin's etc and launchd steps
   # between them as nix-darwin runs them, and the files it installs under $RANET3_ROOT in place of /
@@ -340,6 +369,11 @@ runCommand "ranet3-modules"
     darwinEtcSource = toString darwinDefault.environment.etc."ranet3/config.toml".source;
     darwinConfigFile = toString darwinDefault.networking.ranet3.configFile;
     darwinFailed = failed darwinDefault;
+    inherit noneNeedsDefault;
+    darwinNoneFailed = ownFailed (darwin noneAlone);
+    darwinExitsFailed = lib.concatMapStrings (extra: ownFailed (darwin extra)) exitsTaken;
+    nixosNoneFailed = ownFailed (host false noneAlone);
+    nixosExitsFailed = lib.concatMapStrings (extra: ownFailed (host false extra)) exitsTaken;
     darwinOffFailed = failed (darwin {
       networking.ranet3.extraArgs = [
         "--control"
@@ -403,6 +437,10 @@ runCommand "ranet3-modules"
     same "the darwin etc entries for a YAML file" "$darwinYamlEtc" "ranet3/config.yaml"
     same "the darwin etc entry's source" "$darwinEtcSource" "$darwinConfigFile"
     same "the darwin assertions that fail" "$darwinFailed" ""
+    holds "the darwin assertions that fail with the kill switch and no exit" "$darwinNoneFailed" "$noneNeedsDefault"
+    same "the darwin assertions that fail with a file the daemon takes or the module cannot read" "$darwinExitsFailed" ""
+    holds "the NixOS assertions that fail with the kill switch and no exit" "$nixosNoneFailed" "$noneNeedsDefault"
+    same "the NixOS assertions that fail with a file the daemon takes or the module cannot read" "$nixosExitsFailed" ""
     holds "the darwin assertions that fail with the socket off" "$darwinOffFailed" "turns the control socket off"
     holds "the darwin assertions that fail with the file at the link" "$darwinSelfFailed" "the link would point at itself"
     # last <case> <postActivation text>: the reload after the secrets

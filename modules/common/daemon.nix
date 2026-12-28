@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
 # what both modules derive from networking.ranet3 for the daemon's command lines
-{ lib, cfg }:
+{
+  lib,
+  cfg,
+  options,
+}:
 
 let
   configExtension = lib.last (
@@ -22,6 +26,19 @@ let
   sockets = controlArgs cfg.extraArgs;
 in
 rec {
+  # whether the daemon runs the file rendered from settings, the one case in
+  # which a module can read what the file holds. Read from priorities alone, so
+  # a configFile set by hand never forces the settings it replaces
+  generated = options.networking.ranet3.configFile.highestPrio == (lib.mkOptionDefault null).priority;
+  # The daemon refuses a file with fallback = "none" and no default at every
+  # start, and a restart has ended the old daemon by then, which takes a host
+  # reached over the mesh alone out of reach. So the evaluation refuses such
+  # settings, in the daemon's words.
+  exitDefault = {
+    assertion =
+      generated -> (cfg.settings.cap.exit.fallback or null == "none" -> cfg.settings.cap.exit ? default);
+    message = "networking.ranet3.settings gives a file the daemon refuses: config: cap.exit fallback = \"none\" is written and default is absent, so the file chooses no exit for the kill switch: write default = \"auto\" or a path's name to have both, or remove fallback for direct egress";
+  };
   # the daemon reads the file's format by its extension, which the link keeps
   etcName = "ranet3/config.${configExtension}";
   configPath = "/etc/${etcName}";

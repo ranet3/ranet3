@@ -14,10 +14,6 @@
 let
   cfg = config.networking.ranet3;
   ranet3 = lib.getExe cfg.package;
-  # whether the daemon runs the file rendered from settings, the one case in
-  # which the module can read the port. Read from priorities alone, so a
-  # configFile set by hand never forces the settings it replaces
-  generated = options.networking.ranet3.configFile.highestPrio == (lib.mkOptionDefault null).priority;
   # the daemon names its tun ranet3 unless link.tun says otherwise
   # ranet* also covers a ranet%d template and a ranet0 that a hand-written configFile names
   tunNames = [
@@ -32,7 +28,9 @@ let
     "CAP_NET_ADMIN"
   ]
   ++ lib.optional (generated && cfg.settings.link.port < 1024) "CAP_NET_BIND_SERVICE";
-  inherit (import ../common/daemon.nix { inherit lib cfg; })
+  inherit (import ../common/daemon.nix { inherit lib cfg options; })
+    generated
+    exitDefault
     etcName
     configPath
     controlSocket
@@ -46,6 +44,7 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      exitDefault
       {
         assertion = cfg.openFirewall -> generated;
         message = "networking.ranet3.openFirewall reads the port from settings, which a configFile set by hand replaces.";
