@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-27
+updated: 2026-12-28
 order: 100
 ---
 
@@ -22,7 +22,7 @@ changing the route behavior of an unkeyed node.
 
 |                                                        | Linux                                                                                                                                                                                                                                                                    | macOS                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kernel                                                 | Linux 4.20 or later, and 5.2 or later for `cap.egress`                                                                                                                                                                                                                   | no minimum checked                                                                                                                                                                                                                                             |
+| Kernel                                                 | Linux 4.20 or later, 5.2 or later for `cap.egress`, and 5.12 or later for [the kill switch](routing.md#the-kill-switchs-owner-on-linux)                                                                                                                                  | no minimum checked                                                                                                                                                                                                                                             |
 | Tun                                                    | `ranet3`, or the device `link.tun` names                                                                                                                                                                                                                                 | `utun` for the next free unit, or `utunN`                                                                                                                                                                                                                      |
 | Tun queues                                             | 1 per CPU the Go runtime uses, up to 256                                                                                                                                                                                                                                 | 1                                                                                                                                                                                                                                                              |
 | Underlay sockets                                       | 1 per family, batched with `recvmmsg`, `UDP_GRO` and `UDP_SEGMENT`                                                                                                                                                                                                       | 1 per family, 1 datagram per call                                                                                                                                                                                                                              |
@@ -131,6 +131,12 @@ table
 ([`d164385ec572`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=d164385ec572cbe3335a635ac308760e126d4ec0)),
 where [the translator](exit-nodes.md#the-nftables-chains) writes its translation
 beside the antispoof filter and the kill switch.
+
+A node whose file asks for the kill switch needs Linux 5.12 or later, the first
+where a socket can own an nftables table, as
+[the kill switch's owner](routing.md#the-kill-switchs-owner-on-linux) gives. On
+an older kernel its start is refused with an error that names the running
+version. Every other node needs Linux 4.20, or 5.2 for `cap.egress`.
 
 3 more behaviors are Linux only:
 

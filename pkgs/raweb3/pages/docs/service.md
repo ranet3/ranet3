@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-27
+updated: 2026-12-28
 order: 40
 ---
 
@@ -449,10 +449,10 @@ Where the daemon's stop had begun before the node closed itself, the failure
 alone does not make it exit 1. A stop signal behind either failure still
 releases the kill switch if it comes before the daemon has begun to stop for the
 failure, and a `ranet3 down` or `ranet3 disable reconciler` does if it is
-accepted before the reconciler withdraws. If every restart is refused, the
-operator removes the switch by hand as
-[routing](routing.md#the-kill-switch-on-linux) gives, on macOS as
-[its section](routing.md#the-kill-switch-on-macos) gives.
+accepted before the reconciler withdraws. If every restart is refused,
+[routing](routing.md#ways-out-of-a-refused-start-on-linux) gives what becomes of
+the switch and the ways out. On macOS the operator then removes the switch by
+hand as [its section](routing.md#the-kill-switch-on-macos) gives.
 
 The reconciler tries to withdraw its routes and rules. On Linux with `cap.table`
 it can leave [the down set](routing.md#the-overlay-while-a-node-is-down) and
@@ -467,8 +467,9 @@ the shutdown and the table in force asks for
 any existing switch in place, its chains on Linux or
 [its rejects](routing.md#the-kill-switch-on-macos) on macOS, unless a
 `ranet3 down` or `ranet3 disable reconciler` was accepted before it withdraws,
-as [routing](routing.md#the-kill-switch-on-linux) gives. An earlier ordinary
-stop can remove the switch.
+as [routing](routing.md#the-kill-switch-on-linux) gives. The same section gives
+what a start on Linux leaves that the reconciler's first pass refuses. An
+earlier ordinary stop can remove the switch.
 
 If the tun hands over a frame the daemon cannot read as packets, the failure
 costs that frame alone, as [metrics](metrics.md#tun-reads) describes. An exit's

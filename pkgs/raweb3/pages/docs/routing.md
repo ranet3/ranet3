@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-27
+updated: 2026-12-28
 order: 45
 ---
 
@@ -1346,32 +1346,40 @@ without an earlier exception meet the counted drop. The separate
     end's, is then an address of this node, and what the host sends there stays
     on the host.
 
-On Linux the table carries no owner flag, so the kernel does not delete the
-chains with the process that wrote them. The withdrawals below describe the
+On Linux the table `inet ranet3` carries no owner flag, so the kernel does not
+delete the chains with the process that wrote them. Each withdrawal and takeover
+below is one by [the switch's owner](#the-kill-switchs-owner-on-linux), and any
+other daemon leaves the switch alone. The withdrawals below describe the
 ordinary rules and the kill switch. [Sourced routing](#sourced-routing-on-linux)
 can keep its own rules and filter, and a failure there can stop a withdrawal
-before it reaches the switch.
+before it reaches the ordinary rules and the switch. The stop then
+[warns](#watching-it) of chains that still stand or that it could not list.
 
 - They are written by the reconciler's first pass, which the start waits up to
   10 s for before it dials a session, and again by each pass whose inputs moved,
   in one transaction with their sets. A first pass that cannot list the tun's
   addresses is logged as `kernel reconcile failed, retrying`. Without a sourced
   key it starts without the chains until a retry writes them. With a sourced
-  key, even a pass that fails before ordinary route writes repairs the switch
-  independently and reports the failure. It tries to disarm the pair lookups.
-  With a sourced key the start dials only past a first pass that failed nothing
-  and read the chains back as written, in either
-  [state](#the-kill-switchs-state). A first pass that fails, one whose chains
-  still do not read back as written after its own write, and one that has not
-  ended within the 10 s each refuse the start, whether the host holds no rule of
-  the reconciler's or the rules an earlier instance left. The daemon logs the
-  refusal's error, which where the chains do not read back leads with the
-  switch's fault, that they do not read back as written and then what the read
-  found, as `daemon part failed, so the exit status is 1` with `part=kernel`,
-  stops as on `SIGTERM` and exits 1 for
+  key, even a pass that fails before ordinary route writes tries to repair the
+  switch's chains independently and reports the failure, but can leave 5405,
+  5435, 5445 and 5450 as they were. It tries to disarm the pair lookups. While
+  passes fail, `ranet3 status` shows the `Kernel` row as `not ready` and gives
+  the last pass's error in the `Kernel:` note below the table. With a sourced
+  key the start dials only past a first pass that failed nothing and read the
+  chains back as written, in either [state](#the-kill-switchs-state). A first
+  pass that fails, one whose chains still do not read back as written after its
+  own write, and one that has not ended within the 10 s each refuse the start,
+  whether the host holds no rule of the reconciler's or the rules an earlier
+  instance left. The daemon logs the refusal's error, which where the chains do
+  not read back leads with the switch's fault, that they do not read back as
+  written and then what the read found, as
+  `daemon part failed, so the exit status is 1` with `part=kernel`, stops as the
+  item on a refused first pass below gives and exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). Chains left
-  by an earlier instance are taken over: a pass that reads them back as written
-  keeps them, with their drop's count, and one that does not rewrites them.
+  by an earlier instance
+  [whose writer has ended](#the-kill-switchs-owner-on-linux) are taken over: a
+  pass that reads them back as written keeps them, with their drop's count, and
+  one that does not rewrites them.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
   and the table as [sharing a host](coexistence.md#the-nftables-table) gives. A
@@ -1379,22 +1387,25 @@ before it reaches the switch.
   instance left. A start that finds the
   [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes them once
   it has built the node, before it builds the antispoof filter, even if a later
-  part refuses the start.
-- A start that a refusal or `SIGINT` or `SIGTERM` ends before its build
-  completes runs no pass, so it writes no chain. It leaves those an earlier
-  instance left, with the rules and routes of its protocol, unless it found the
-  `down` flag and got as far as deleting them.
+  part refuses the start. It and a start without `cap.table` delete
+  [the switch's rules](#the-switchs-rules-after-a-killed-run) too.
+- A start that a refusal, as beside another program's rule at a sourced
+  priority, or `SIGINT` or `SIGTERM` ends before its build completes runs no
+  pass, so it writes no chain. It leaves those an earlier instance left, with
+  the rules and routes of its protocol, unless it found the `down` flag and got
+  as far as deleting the chains and the switch's rules. See
+  [the ways out of a refused start](#ways-out-of-a-refused-start-on-linux).
 - The stop a failed tun or
   [an unread antispoof request](reloading.md#prepublication-failures) causes
   withdraws the rules, routes and addresses, 5445 and mode 3's steered defaults
   among them, but it first adds
   [the down set](#the-overlay-while-a-node-is-down) and leaves it, unless
   `ranet3 disable reconciler` stopped the reconciler. The antispoof filter's
-  chains follow [its lifetime](antispoof.md#where-it-runs). Where
-  `fallback = "none"` is in force, as it is in mode 3 unless `"uplink"` is
-  written, it deletes no chain of the kill switch: chains that are there it
-  leaves as found, with no rule behind them, whatever the last pass read or
-  wrote, and before any pass an earlier instance's. A `ranet3 down` or
+  chains follow [its lifetime](antispoof.md#where-it-runs). Where the
+  reconciler's table asks for `fallback = "none"`, as it does in mode 3 unless
+  `"uplink"` is written, it deletes no chain of the kill switch: chains that are
+  there it leaves as found, with no rule behind them, whatever the last pass
+  read or wrote, and before any pass an earlier instance's. A `ranet3 down` or
   `ranet3 disable reconciler` taken before it withdraws has it delete them as
   those do. The chains alone then judge what leaves, by main's routes and the
   sets the last pass wrote: what 5445 sent to a carve-out or this node's own
@@ -1402,25 +1413,101 @@ before it reaches the switch.
   default or the steered defaults carried meets the drop unless another line
   passes it, and a connect they refuse waits out its retransmissions rather than
   meeting 5450's `ENETUNREACH`. Where no chain is there the host's traffic
-  leaves by its routes. It [logs a warning](#watching-it) that says whether a
-  listing found the chains, found none, or failed, but where the chains were
-  deleted or found absent since the last pass that asked for them, as after
-  `ranet3 down`, `ranet3 disable reconciler` or a pass under `"uplink"`, the
-  stop lists nothing and logs nothing. Where the file in force asks for no
-  switch it deletes the chains as the stops above do. The daemon exits 1 for
+  leaves by its routes, but for what a rule the stop could not withdraw still
+  refuses. It [logs a warning](#watching-it) that says whether a listing found
+  the chains, found none, or failed, but where the chains were deleted or found
+  absent since the last pass that asked for them, as after `ranet3 down`,
+  `ranet3 disable reconciler` or a pass under `"uplink"`, the stop lists nothing
+  and logs nothing. Where the reconciler's table asks for no switch it deletes
+  the chains as the stops above do. That table decides whether they stay, not
+  the file the node serves: after an unread request behind a reload's table it
+  is the reload's. The stop keeps only chains that are there and writes none, so
+  behind a reload from `"uplink"` to `"none"` no chain stands until a pass under
+  the reload's table has written them. The daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
   stays down, the operator deletes the chains left with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
   and `nft delete chain inet ranet3 output`.
+- The stop of a start its first pass refuses, which takes a file with
+  `cap.table.sourced`, does the same: it withdraws the rules, 5445 and 5450 and
+  an earlier instance's among them, the routes and the addresses, and leaves the
+  down set and any sourced protection. Where `fallback = "none"` is in force and
+  the node is not down it leaves the chains it finds, an earlier instance's or
+  its own, and otherwise it deletes them. Its [warning](#watching-it) gives the
+  last pass's state, whether the host's traffic can leave outside the mesh, and
+  [the ways out](#ways-out-of-a-refused-start-on-linux). A signal that comes
+  while the start waits for the pass, before a refusal, deletes them as a clean
+  stop does. Stopping the service between two refused starts leaves them, since
+  no daemon runs then to delete them.
+- Chains left that way that the last pass read back as written, and that nobody
+  has changed since, go on keeping the host's traffic off the uplink for as long
+  as every start is refused, even where no start has ever got past its first
+  pass. The chains pass the LAN and the services `inbound` lists. Both work
+  then, unless a rule the stop could not withdraw refuses their replies, as 5450
+  for `lo` does. The mesh does not run, so a remote host that is reached over
+  neither may need its console. This ends once a start gets past its first pass,
+  or once someone takes one of the ways out.
+- After the stop of a failed tun or of a refused start only the state `holding`
+  or `passing` says that the last pass read the chains back as written, and
+  RANet3 does not watch them once it has stopped. In any other state, with no
+  chain there, or with chains the stop could not list, the host's traffic can
+  leave by its own routes, since 5450 went with the rules. Where the stop could
+  not withdraw every rule, one that stands can still refuse that traffic.
+- Where a failure of [sourced routing](#sourced-routing-on-linux) cut the
+  withdrawal short, the ordinary rules stay beside the chains, which the log
+  names, and under `fallback = "none"` 5450 refuses the host's traffic even once
+  the chains are gone. While the file has `cap.table.sourced`, a start is
+  refused beside another program's rule at a sourced priority, and the log names
+  the rule and a kill switch that stands, or that may, where it could not be
+  listed. Take that rule away at the program that wrote it. Only where no
+  program does any more, and the rule stands at 5399 under `cap.table.proto`,
+  delete it by hand with RANet3 stopped:
+  `ip -6 rule del priority 5399 protocol 155`, at the default protocol, repeated
+  until `ip -6 rule` shows no rule of that protocol there. That takes every rule
+  of that protocol there, not the one alone. Look at each in `ip -6 rule` first,
+  and do not begin while another program may still use one of them. The
+  reconciler's own goes too, and the start writes it again. The other ways back
+  are [those out of a refused start](#ways-out-of-a-refused-start-on-linux).
+- Each stop, `ranet3 down` and `ranet3 disable reconciler` first read who
+  [manages the switch](#the-kill-switchs-owner-on-linux). Where three reads
+  fail, the chains and the rules at 5445 and 5450 stay as they are, so neither
+  stands without the other. If one of those rules stands, or the rules cannot be
+  listed, nothing else is withdrawn either: without the rules ahead of it 5450
+  for `lo` would also refuse the LAN and the services `inbound` lists. Where
+  they worked before the stop, they go on working this way. If none stands,
+  everything but the chains goes. The log names what stands and the commands
+  that delete it. After `ranet3 down` or `ranet3 disable reconciler` the
+  reconciler tries again until the read succeeds. A stop of the daemon adds
+  [the down set](#the-overlay-while-a-node-is-down) to what stands and exits 1.
+  A stop does the same while
+  [no daemon is known to manage](#the-kill-switchs-owner-on-linux) such a rule,
+  as one with an older version's chains, and where it then cannot list the
+  rules.
+- Any other stop that leaves a rule at 5445 or 5450 under its own
+  `cap.table.proto` [names it](#watching-it) with the commands that open the
+  host again: those for the chains that stand and then those for the rules, 5450
+  ahead of 5445, since 5450 goes on refusing the host's traffic once the chains
+  are gone. Where a command would take another program's rule that stands ahead
+  of one of them, it gives none for the rules of that family. Beside another
+  daemon that holds the table `inet ranet3switch` it names none, since the rules
+  are that daemon's. A daemon without `cap.table` looks for no rule at its stop,
+  one under another protocol finds none of them, and one that a second signal
+  ends at once logs nothing. `ip rule` and `ip -6 rule` list what stands then.
+  Read both whole before a delete by hand. Linux deletes the first rule the
+  command matches, also one that has more to it, such as `not` or `oif`. Stop
+  where a rule that is not one of the switch's stands ahead of the one you mean
+  at the same priority and protocol, whoever wrote it.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
-  `ranet3 down` withdraws them. With RANet3 stopped, the operator removes the
-  switch by deleting its chains, `nft delete chain inet ranet3 routed`,
-  `nft delete chain inet ranet3 fallback` and
-  `nft delete chain inet ranet3 output`, and then its rules. `ip -4 rule` and
-  `ip -6 rule` list a rule of the switch in one of these two forms and with
-  nothing more, where `<link>` is `lo` or a link `forward` names and 155 is
-  `cap.table.proto`:
+  `ranet3 down` withdraws them. That is the safer way, and it leaves the down
+  set. Three other starts
+  [take the switch away](#the-switchs-rules-after-a-killed-run) as well. With
+  RANet3 stopped, the operator removes the switch by deleting its chains,
+  `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
+  and `nft delete chain inet ranet3 output`, and then its rules. `ip -4 rule`
+  and `ip -6 rule` list a rule of the switch in one of these two forms and with
+  nothing more, where `<link>` is `lo` or a link `forward` names, with
+  `[detached]` behind it once that link is gone, and 155 is `cap.table.proto`:
 
   ```text
   5445: from all to <prefix> lookup main proto 155
@@ -1428,15 +1515,23 @@ before it reaches the switch.
   ```
 
   Linux deletes
-  [the first rule that matches](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/core/fib_rules.c?id=940de590b839f71d6dc846160534bf202401b8b7)
+  [the first rule that matches](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/core/fib_rules.c?id=940de590b839f71d6dc846160534bf202401b8b7#n439)
   what the delete names, whatever else that rule selects by. So a rule of
   another program at 5450 with the same protocol and link that also selects
   `ipproto tcp` can go in place of the switch's. The operator deletes a rule at
   one of these priorities only where every rule listed there has its form and
   none is listed twice, and otherwise leaves that priority as it is until the
-  other program has withdrawn its rule. The other rules of the protocol stay,
-  since they refuse the overlay and hold
+  other program has withdrawn its rule. The rules at 5450 go ahead of those at
+  5445, and in a family where a 5450 has to stay the 5445 stay too, since
+  without them it would also refuse this node's own prefixes and the carve-outs.
+  The other rules of the protocol stay, since they refuse the overlay and hold
   [sourced routing](#sourced-routing-on-linux).
+- The sourced filter can stay after a stop too. It drops protected packets
+  alone, so the host's other traffic does not need its chains deleted. Only to
+  give up that protection as well the operator deletes them, in this order:
+  `nft delete chain inet ranet3 sourced`,
+  `nft delete chain inet ranet3 sourcedoutput` and
+  `nft delete chain inet ranet3 sourcedcheck`.
 - Nothing outlives a reboot, so the switch holds from RANet3's start, not from
   boot.
 
@@ -1453,11 +1548,11 @@ table `inet ranet3`. Any other failed read writes nothing, a read that follows a
 write and a read whose fresh dump fails or still holds the table among them: the
 pass logs `kernel reconcile failed, retrying`, `status --long` names the switch
 `not holding` with the error, and the pass is [retried](#when-a-pass-runs).
-While the chains do not read back as written, or cannot be written, such as on a
-kernel without `nf_tables`, the reconciler leaves 5405 and 5435 out and keeps
-5445 and 5450, so an unmarked lookup from the uplink's address meets 5440, 5445
-or 5450 rather than main, but for a route of main longer than /0, which still
-wins at 5410 as in mode 2, the cost
+While the chains do not read back as written, or cannot be written, a pass that
+writes the rules leaves 5405 and 5435 out and keeps 5445 and 5450, so an
+unmarked lookup from the uplink's address meets 5440, 5445 or 5450 rather than
+main, but for a route of main longer than /0, which still wins at 5410 as in
+mode 2, the cost
 [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) names. While
 the chains hold, their drop takes that route's traffic beyond the LAN unless
 another line passes it. `status --long` names the switch `not holding` with the
@@ -1508,6 +1603,236 @@ sends no notification. The switch finds the set at the next pass that reads its
 chains, as given above, the periodic pass every `cap.table.reconcile` at the
 latest. The first write of the switch after the rule is gone makes the set
 again.
+
+#### The kill switch's owner on Linux
+
+One daemon at a time manages the switch of a network namespace. It alone writes
+and deletes the three chains, their sets and the rules at 5445 and 5450. While
+it does, it holds the empty nftables table `inet ranet3switch`, which its own
+socket owns. That takes Linux 5.12, the first with the table's owner flag. The
+kernel
+[refuses every other process's change](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_tables_api.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1000)
+to an owned table and deletes it as soon as the socket closes, after `SIGKILL`
+too. `nft flush ruleset` leaves it. The switch's chains stay in `inet ranet3`
+and outlive the process.
+
+The last line of each chain carries a comment that names `ranet3switch`. Chains
+with that comment, while nobody holds the table, were written by a daemon that
+has ended. Chains without it may belong to an older version of RANet3 that still
+runs, so a daemon that does not hold the table leaves them alone. The one that
+holds it writes its own chains again where another program flushed them.
+
+- A start whose file asks for the switch takes the table before it makes
+  anything but its control socket, and a reload that begins to ask for it takes
+  the table before the reload is accepted. The daemon keeps it until it ends, or
+  until a pass under a later file that asks for no switch has deleted the
+  switch. A reload that is refused before a pass has taken it up lets the table
+  go again and leaves a switch that stands as it is. One that is refused later
+  has taken that switch over, and the next pass deletes it where the file in
+  force asks for none. On a node that is down, a reload that begins to ask
+  deletes a switch whose daemon has ended, as a start that finds the `down` flag
+  does.
+- Such a start exits 1, and such a reload is refused and leaves the file in
+  force, where another daemon holds the table, where chains stand without that
+  comment, where the table stands with no owner, and on a kernel without the
+  owner flag. Neither changes the switch, and the error names the cause and the
+  way out.
+- A daemon whose file asks for no switch runs in each of these cases. It leaves
+  the chains and the rules at 5445 and 5450 as they are, through its passes,
+  `ranet3 down` and its stop, and [warns once](#watching-it). It does not look
+  again until it is started again or its own file asks for the switch, so it
+  also leaves the switch of a daemon that crashes and comes back.
+- Where the chains carry the comment and nobody holds the table, a start that
+  asks takes the switch over, and one that does not ask deletes it.
+- Rules at 5445 and 5450 carry no such comment. Where they stand without a
+  chain, a daemon whose file asks for no switch leaves them and names them, with
+  the commands that delete them where those take no other rule. The first pass
+  of one whose file asks for the switch takes those of its `cap.table.proto`
+  over.
+- Where the chains come to carry an older version's comment while a daemon holds
+  the table, that daemon no longer changes them or the rules at 5445 and 5450,
+  on a node that was already down as well, also once that comment is gone and
+  none is left. The rules stay as they are even where its file, its prefixes or
+  the host's links change, so 5450 can refuse what a new 5445 would let out. A
+  link that `forward` begins to name gets no 5450 then, and what it forwards can
+  leave by the uplink where the older version's chains do not hold that link
+  either. The log says once that the switch there is left alone. On a node that
+  is up each pass whose file asks for the switch then fails with the reason and
+  is tried again, and `status --long` names the switch `not holding` with it.
+  Once those chains are gone, or carry this version's comment again, the next
+  pass writes the switch and brings the rules to the file again. A node that was
+  already down makes no pass, so there the rules stay until it is up, until its
+  daemon starts again, or until somebody deletes them with the commands the log
+  gives.
+- Without 5405 and 5410 ahead of it a 5450 would refuse the LAN and the answers
+  of the services `inbound` lists. So while no other daemon holds the table, a
+  daemon that leaves a rule at 5445 or 5450 alone leaves every rule and every
+  route at its stop, its `ranet3 down` and its `ranet3 disable reconciler`, as
+  `SIGKILL` does. Where an earlier withdrawal already took the rules ahead of
+  5450, a stop ends as usual. A daemon without `cap.exit`, whose own rules have
+  no 5405 and no 5435, leaves those that stand beside such a rule. One whose
+  file asks for the switch keeps 5410, but its passes take 5405 and 5435 out
+  while its own chains do not read back, so those services then answer only
+  where 5410 or 5445 routes the reply.
+- That stop exits 1. After the two commands, which answer ahead of the
+  withdrawal, the daemon logs
+  `kernel could not withdraw everything it was asked to stop holding, retrying`.
+  Either way the error names the commands that open the host again, and a reboot
+  does the same. A daemon that still runs takes the rest away by its next try
+  once the rules at 5445 and 5450 are gone. One that holds the table takes those
+  rules too once no chain stands.
+- A reload beside such chains is refused where it begins to ask for the switch.
+  Where the file in force asks for it already, the reload is accepted for
+  everything else, and its answer names those chains. With `cap.table.sourced`
+  it is refused instead, and the file in force stays. The answer then says that
+  the state `could not be restored`, since the pass that puts the old file back
+  meets the same chains. Each pass that begins beside them fails, arms no
+  sourced pair and tries to
+  [disarm those that stand](#sourced-routing-on-linux).
+
+The table settles who manages the switch and nothing else. A second daemon under
+the same `cap.table.proto` still deletes the first one's other rules, so each
+needs a `cap.table.id` and a `cap.table.proto` of its own. An older version
+knows nothing of the table and can overwrite or delete a newer one's switch.
+Linux changes chains and policy rules in separate steps. So a stop, a pass or a
+start of the newer version that takes its switch away can delete the rules at
+5445 and 5450 and leave the chains, where the older version writes them in
+between. Never run both on one host.
+
+#### The switch's rules after a killed run
+
+After `SIGKILL`, or a stop that a failure of
+[sourced routing](#sourced-routing-on-linux) cut short, 5450 goes on refusing
+the host's traffic, also once the chains are gone. Two starts take the whole
+switch away without a pass, since somebody asked for that: one of a node that is
+[down](control-socket.md#taking-a-node-off-the-mesh), once it has built the
+node, and one whose file has no `cap.table`. Each does so only where it may
+[manage the switch](#the-kill-switchs-owner-on-linux). It deletes the chains
+first and then, only behind chains it deleted itself and only if none is left,
+the switch's rules in both families, 5450 ahead of 5445. Any other start that is
+refused before the reconciler's first pass leaves the chains and the rules. The
+first pass itself takes the whole switch away as well where the file asks for
+none, a chain of the switch stands and the daemon may manage it. It brings the
+other ordinary rules to that file. The list below is for the two starts without
+a pass.
+
+- A rule goes only where it is exactly one the switch writes, under the protocol
+  of `cap.table.proto`: 5445 to one prefix, or 5450 for one link. Every other
+  rule stays, those of the killed run and another program's.
+- Where a 5450 cannot be deleted, the 5445 of its family stay too, since without
+  them it would also refuse this node's own prefixes and the carve-outs. That
+  happens beside another program's rule that Linux would delete in its place.
+  [The log](#watching-it) names each rule that stays.
+- Without `cap.table` the file names no protocol, so such a start looks for the
+  rules under the default 155 alone. Those a run wrote under another protocol
+  stay.
+
+#### An upgrade with the kill switch on Linux
+
+A version from before `inet ranet3switch` that was killed, or whose mesh failed,
+leaves chains that a newer one does not touch. Hand the switch over clean before
+the upgrade:
+
+1. Run `uname -r` and check that it names Linux 5.12 or later. Do not go on
+   below that: the newer version refuses every start whose file asks for the
+   switch there, which would leave the host off the mesh and without the switch.
+2. Have the console of a remote host at hand, since a rule that stays can end a
+   login from the LAN too, as step 3 says. Connect to the host over its uplink
+   or its LAN and not over the mesh, since the next command ends the mesh and
+   the node stays down through restarts and reboots until step 5. Then run
+   `ranet3 down`. Once step 3 finds nothing left, and until step 5, the host's
+   own traffic leaves by its own routes.
+3. Run `nft list table inet ranet3` and check that it shows none of the chains
+   `fallback`, `output` and `routed`. A table that is not there is as good. The
+   answer of `ranet3 down` alone does not show this: on a healthy node it comes
+   before the chains are deleted, and it does not report a delete that fails.
+   Then run `ip rule` and `ip -6 rule` and check that neither shows a rule at
+   5445 or 5450 under `cap.table.proto`, `proto 155` at the default. A 5450 for
+   `lo` that stays refuses the host's own traffic, the replies to a login from
+   the LAN among it, and one for another link what that link forwards. Where a
+   chain or such a rule still shows after a few seconds, the log says why. Do
+   not go on before it is gone.
+4. Upgrade RANet3 and restart it. The node stays down.
+5. Run `ranet3 up`, and check that `ranet3 status --long` names the switch
+   `holding` or `passing`.
+
+A clean stop of the older version deletes its chains too. A service manager that
+kills a slow stop leaves them, so check as in step 3 before the new version
+starts.
+
+#### An older kill switch that still stands on Linux
+
+A start of the newer version that asks for the switch then exits 1, and the log
+says that the kill switch that stands `does not carry this version's mark`.
+Until someone deletes it or the host reboots, the older switch stays as it is.
+Nothing says that it still holds the host's traffic. Its chains pass at most
+what [its lines](#the-kill-switch-on-linux) name, such as the LAN and the
+services `inbound` lists. Whether those work is up to the rules as well: where
+5450 for `lo` stands without 5405 and 5410 ahead of it, they do not, but for the
+prefixes of 5445. The mesh does not run, so have the console of a remote host at
+hand.
+
+1. Make sure that no other RANet3 runs on the host, an older version above all.
+   One that runs has to be stopped first, and a clean stop deletes its switch.
+2. Delete the chains with the commands the log gives:
+   `nft delete chain inet ranet3 routed`,
+   `nft delete chain inet ranet3 fallback` and
+   `nft delete chain inet ranet3 output`. Rules at 5450 can still refuse the
+   host's traffic then. Where none stands, as after a stop that withdrew them,
+   that traffic leaves by the host's own routes until step 3 has written the
+   switch.
+3. Start RANet3 again. It writes the switch, and brings the rules of
+   `cap.table.proto` to what its file asks for. On a node that was taken down
+   `ranet3 up` does that. Check that `ranet3 status --long` names the switch
+   `holding` or `passing`.
+
+Where the file no longer asks for the switch, the rules at 5445 and 5450 stay,
+and the log of that start names them. It gives the commands that delete them,
+but for a family where another program's rule stands ahead of one of them, which
+the command would take.
+
+#### Ways out of a refused start on Linux
+
+[The switch's lifetime](#the-kill-switch-on-linux) gives which chains and rules
+a refused start leaves, for a refusal before the reconciler's first pass and for
+one at it. While every start is refused no daemon answers `ranet3 down`. The
+ways below are for a switch this version wrote. One an older version left has
+[a way of its own](#an-older-kill-switch-that-still-stands-on-linux).
+
+Two ways keep the switch, or write it again, where the file still asks for it:
+
+- Remove the cause the log names and start RANet3 again with the same file. A
+  first pass that does not refuse the start in its turn takes the chains over
+  and brings the rules to what the file asks for. This is the safer way.
+- Past a refusal of [sourced routing](#sourced-routing-on-linux), start RANet3
+  with a file without `cap.table.sourced`. Its first pass takes the chains over
+  too, or writes them where they are gone. The sourced rules and filter an
+  earlier instance left stay as they are, and no pass brings them up to date.
+
+The others end the switch. Unless a rule still refuses it, what the mesh does
+not carry then leaves by the host's own routes, the uplink's default among them:
+
+- A `ranet3 down`, once one of the two ways above has a daemon running,
+  withdraws the chains and the ordinary rules. It leaves the down set, which
+  refuses the overlay's destinations, and the sourced protection.
+- A start that is not refused in its turn and whose file asks for no switch,
+  with `fallback = "uplink"` or without `cap.exit`, deletes the chains and
+  brings the ordinary rules to that file. Without `cap.table` it deletes the
+  chains and [the switch's rules](#the-switchs-rules-after-a-killed-run), and
+  the other rules stay.
+- On a node that is down, where a chain stands, a start that gets as far as
+  building the node deletes the chains and
+  [the switch's rules](#the-switchs-rules-after-a-killed-run), whatever its file
+  asks for. With `cap.table` its first pass then puts the down set in place of
+  the ordinary rules, unless a failure of sourced routing ends it first. A start
+  that runs no pass, since a later part refuses it or its file has no
+  `cap.table`, leaves the other rules.
+- With RANet3 stopped, the operator deletes the chains by hand, as
+  [the switch's lifetime](#the-kill-switch-on-linux) gives. After a stop that
+  withdrew the ordinary rules, as at a refused first pass, that is enough, and
+  the down set stays. Where the rules stayed, the switch's own have to go too,
+  as the same section gives. The other rules of the protocol stay, and with them
+  the hold on the overlay.
 
 #### Mode 3 on Linux
 
@@ -1729,9 +2054,10 @@ the kill switch where it asks for one, without error then asks the lookups
 overlay's alone. A pass that failed earlier asks none, and it and a pass whose
 lookups failed keep the last answers. A lookup found taken fails the pass, as
 lookups that cannot be asked do. A failed delete of the switch warns without
-failing a running pass, but counts as an error on withdrawal.
-[Sourced routing](#sourced-routing-on-linux) gives the order for the mirror, its
-rules and its own lookups.
+failing a running pass, but counts as an error on withdrawal. On Linux a pass
+that cannot read [whose switch it is](#the-kill-switchs-owner-on-linux) fails,
+also where its file asks for none. [Sourced routing](#sourced-routing-on-linux)
+gives the order for the mirror, its rules and its own lookups.
 
 - A change in the mesh, or a kernel notification, starts a pass 250 milliseconds
   later. Changes in that window join the same pass. On Linux the notifications
@@ -2088,9 +2414,10 @@ The reconciler deletes and withdraws only what it owns. For
 protocol alone cannot distinguish a foreign lookalike. On Linux it owns the
 routes in its own table that carry its protocol and leave by its tun, and its
 holds and throws there. It also owns the ordinary rules of its protocol and the
-addresses it added to the tun, and the chains `fallback`, `output` and `routed`
-and their sets in the nftables table `inet ranet3` by their names, whoever wrote
-them, which it writes, reads back and deletes as
+addresses it added to the tun. Of the rules it owns those at 5445 and 5450 only
+while it is [the kill switch's owner](#the-kill-switchs-owner-on-linux), and
+then also the chains `fallback`, `output` and `routed` and their sets in the
+nftables table `inet ranet3`, which it writes, reads back and deletes as
 [the kill switch](#the-kill-switch-on-linux) gives. On macOS it is the routes of
 its own shape out of its own utun, and on `lo0` the reject routes of the
 switch's shape at the switch's keys and the overlay's, whoever wrote them, as
@@ -2847,12 +3174,26 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel's kill switch holds the host's traffic that no route of the mesh takes`                                                                                | info  | the switch came to [hold](#the-kill-switchs-state), or holds again once it reads back, with `where`, the chains or the rejects on `lo0`, and `note`                                                                                                                                                             |
 | `kernel's kill switch passes the host's traffic that a route of the mesh takes into the tun`                                                                   | info  | the switch came to [pass](#the-kill-switchs-state), with `where` and `note`                                                                                                                                                                                                                                     |
 | `kernel's kill switch is no longer asked for`                                                                                                                  | info  | a reload or a withdrawal ended the switch, with `where`                                                                                                                                                                                                                                                         |
-| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"` the stop of a failed tun or an unread request left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                                                                                    |
+| `kernel is leaving its kill switch after the mesh failed`                                                                                                      | warn  | under `fallback = "none"`, or where a failure of sourced routing ended the withdrawal first, the stop of a failed tun or an unread request left the switch it found, with `where` and the last pass's `state`, empty before one                                                                                 |
 | `kernel found no kill switch to leave after the mesh failed, so the host's traffic leaves by its routes`                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request found no switch, with `where` and the last pass's `state`, empty before one                                                                                                                                                             |
-| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"` the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                                                                                             |
+| `kernel found no kill switch to leave after the mesh failed, and could not withdraw every rule, so one that stands can still refuse the host's traffic`        | warn  | under `fallback = "none"` the same stop found no switch and left rules, with `where` and `state`                                                                                                                                                                                                                |
+| `kernel is leaving any kill switch there after the mesh failed, which it could not list`                                                                       | warn  | under `fallback = "none"`, or where a failure of sourced routing ended the withdrawal first, the stop of a failed tun or an unread request could not list the switch and deleted none, with `where`, `state` and `err`                                                                                          |
+| `kernel is leaving its kill switch after the sourced withdrawal failed`                                                                                        | warn  | a failure of [sourced routing](#sourced-routing-on-linux) ended any other stop, `ranet3 down` and `ranet3 disable reconciler` among them, ahead of the switch it found, with `where` and the last pass's `state`, once, its retries included, until the reconciler runs again or the daemon stops               |
+| `kernel is leaving any kill switch there after the sourced withdrawal failed, which it could not list`                                                         | warn  | the same stop could not list the switch and deleted none, with `where`, `state` and `err`, once, its retries included, until the reconciler runs again or the daemon stops                                                                                                                                      |
+| `kernel is leaving its kill switch after the start was refused`                                                                                                | warn  | under `fallback = "none"` the stop of a start its first pass refused left the switch it found, with `where`, the last pass's `state`, `detail`, whether the host's traffic can leave outside the mesh, and `fix`, the ways out                                                                                  |
+| `kernel found no kill switch to leave after the start was refused, so the host's traffic leaves by its routes`                                                 | warn  | the same stop found no switch, with `where` and `state`                                                                                                                                                                                                                                                         |
+| `kernel found no kill switch to leave after the start was refused, and could not withdraw every rule, so one that stands can still refuse the host's traffic`  | warn  | the same stop found no switch and left rules, with `where` and `state`                                                                                                                                                                                                                                          |
+| `kernel is leaving any kill switch there after the start was refused, which it could not list`                                                                 | warn  | the same stop could not list the switch and deleted none, with `where`, `state`, `err`, `detail` and `fix`                                                                                                                                                                                                      |
 | `kernel's kill switch does not read back as written`                                                                                                           | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                 |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                 | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                  |
-| `kernel could not delete a kill switch an earlier instance may have left, which keeps the host's traffic off the uplink until it is deleted`                   | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
+| `kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted`     | warn  | a start or reload asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) failed to delete the switch, on macOS or the holds at its configuration's prefixes, with `where`, `err` and `fix`                                                 |
+| `kernel is leaving the kill switch there alone, since`, followed by the cause                                                                                  | warn  | a daemon that may not take over or delete [the switch that stands](#the-kill-switchs-owner-on-linux) leaves it whole, with `where` and `fix`, once until its own file asks for the switch and it takes it                                                                                                       |
+| `kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone`                                            | warn  | a stop, `ranet3 down` or `ranet3 disable reconciler` left rules at 5445 or 5450 of its `cap.table.proto`, with `rules` and `fix`, the commands for the chains that stand and then for those rules, once, its retries included, until the reconciler runs again or the daemon stops                              |
+| `kernel could not list the rules of a kill switch that its stop may leave`                                                                                     | warn  | the same stop could not list the rules, with `err` and `fix`, how to find and delete them, once in the same way                                                                                                                                                                                                 |
+| `kernel deleted the rules of a kill switch an earlier instance left`                                                                                           | info  | a start [took them away](#the-switchs-rules-after-a-killed-run) behind the chains, with `protocol` and `rules`                                                                                                                                                                                                  |
+| `kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic`                   | warn  | the same start left the rules it names, with `protocol`, `rules`, `err` and `fix`, the commands for them or, where the rules did not list, how to find and delete them, but none where a command would take another program's rule or leave a 5450 without its 5445                                             |
+| `kernel could not list the policy rules to find those of a kill switch an earlier instance may have left`                                                      | warn  | the same start deleted no rule, with `err`                                                                                                                                                                                                                                                                      |
+| `kernel could not let its kill switch go, and tries again behind the next pass`                                                                                | warn  | a pass deleted the switch and its daemon could not give up [its table](#the-kill-switchs-owner-on-linux), so another daemon that asks for the switch is refused meanwhile, with `where` and `err`                                                                                                               |
 | `kernel's first pass has not ended within the wait`                                                                                                            | warn  | under `fallback = "none"` or a sourced key the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                        |
 | `kernel could not put back the cap.table before a refused reload`                                                                                              | warn  | [restoration](#sourced-routing-on-linux) failed or could not be verified, with the answer as `err`                                                                                                                                                                                                              |
 | `kernel could not read the DNS servers systemd-resolved queries through each link`                                                                             | warn  | status could not name the resolvers beyond the LAN, once until it can                                                                                                                                                                                                                                           |

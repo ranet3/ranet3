@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-14
+updated: 2026-12-28
 order: 110
 ---
 
@@ -910,7 +910,9 @@ with no such rule.
 On Linux the antispoof filter, kill switch, sourced filter and translator share
 `inet ranet3`, each owning its chains and other objects by name. The translator
 alone also holds [the source guard](exit-nodes.md#the-nftables-chains) in
-`inet ranet3guard`, on a socket of its own:
+`inet ranet3guard`, on a socket of its own. The daemon that manages the kill
+switch also holds the empty table `inet ranet3switch`, which another program
+leaves alone, as [its owner](routing.md#the-kill-switchs-owner-on-linux) gives:
 
 | Writer                                                                                     | Chains                                                                                                                                                                        | Sets and objects                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -955,6 +957,15 @@ again a second later. No writer's write wakes another writer's pass, but for the
 chain writes above that wake the kill switch. Each writer makes the table where
 it is missing.
 
+Ahead of a withdrawal each writer lists the rules of every chain in the table,
+chain by chain. Where a base chain lists fewer rules than the kernel counts for
+it in each of four tries, the withdrawal deletes nothing and fails with an error
+that names the chain and both counts. The kill switch finds the owner of its
+chains by the same listing. Beside a base chain that lists short, another
+program's in the table too, a start that asks for the switch exits 1, a reload
+that begins to ask for it is refused, and a pass that reads it fails, also where
+its file asks for no switch.
+
 A writer's rewrite is the transaction that writes its chains and sets whole:
 every write of the translator and of the kill switch, and every write of the
 antispoof filter but its fill of its sets alone, which sends only the ranges
@@ -974,7 +985,9 @@ without a withdrawal, the table carries no flag but dormant and nothing else is
 left in it. Otherwise the table stays. A transaction that deletes it names the
 generation of the ruleset its listing read, so nf_tables refuses it where
 anything changed the ruleset since, and the withdrawal lists the table again and
-fails after 3 such changes.
+fails after 3 such changes. The withdrawal of the kill switch first reads in its
+listing whose switch it is, so it names the generation wherever it deletes
+anything, and fails after 30.
 
 nf_tables deletes no chain that a rule of another chain or an element of a named
 map goes to, and no set or object that a rule or an element of a map uses. A

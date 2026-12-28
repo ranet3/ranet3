@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-21
+updated: 2026-12-28
 order: 55
 ---
 
@@ -687,6 +687,12 @@ The lifetime of its chains and sets:
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
   start to take over, or everything of the filter's, the kill switch's and the
   translator's by `nft delete table inet ranet3`.
+- The stop of a start that
+  [the reconciler's first pass refuses](routing.md#the-kill-switch-on-linux)
+  leaves them too, those it wrote itself among them, whatever `fallback` asks
+  for, and logs
+  `antispoof filter is leaving its chains after the start was refused`. The next
+  start takes them over, and the operator removes them, as after a failed tun.
 - After `SIGKILL` they stay, since the table carries no owner flag: the tun goes
   with the process, `entry` passes every packet at its first line, and
   `antispoof` keeps dropping forged sources until RANet3 starts again and takes
@@ -1036,6 +1042,7 @@ anchor, its spelling past 63 bytes.
 | `antispoof leaves out an exemption naming a device inside the mesh, where no overlay or carved drop applies`                                                                                                                                                                  | warn  | the start or a reload brought in an exemption under the exact name of the mesh tun or the loopback link, which writes no rule, with `interface` and `prefix`                                              |
 | `antispoof filter withdrawn`                                                                                                                                                                                                                                                  | info  | its chains and sets are removed at shutdown, or by a start that ended in its build after making them                                                                                                      |
 | `antispoof filter is leaving its chains after the mesh failed`                                                                                                                                                                                                                | warn  | the stop a failed tun or an unread request causes left its chains, with `where`                                                                                                                           |
+| `antispoof filter is leaving its chains after the start was refused`                                                                                                                                                                                                          | warn  | the stop of a start the reconciler's first pass refused left its chains, with `where`                                                                                                                     |
 | `antispoof filter is leaving the chains it found`                                                                                                                                                                                                                             | info  | a start that ended before its build completed left the chains its first pass's read found, with `where`. A read that failed logs only the start's refusal                                                 |
 | `nf_tables notification read failed, reconnecting`                                                                                                                                                                                                                            | warn  | a read of the filter's notification socket failed, with `table`, `chains` and `err`, and the monitor subscribes again, whose rejoin wakes a pass that reads what another writer changed meanwhile         |
 | `nf_tables notification subscription failed, retrying`                                                                                                                                                                                                                        | warn  | the monitor's subscription after a read error failed, with `table`, `chains` and `err`, and it tries again after twice the last wait, 5 seconds at most                                                   |

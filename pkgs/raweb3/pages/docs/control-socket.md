@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-24
+updated: 2026-12-28
 order: 80
 ---
 
@@ -104,7 +104,10 @@ If another daemon owns the default socket, a second Linux start using the
 default `link.tun` and `link.port` warns and can write `trust.store` in the
 shared state directory. With otherwise valid startup inputs, the exclusive
 default tun then refuses it before route reconciliation. A second daemon with
-distinct `link.tun` and `link.port` can instead run without a control socket.
+distinct `link.tun` and `link.port` can instead run without a control socket. On
+Linux it leaves the kill switch of the first one alone, and its start is refused
+if its file asks for one too, as
+[the kill switch's owner](routing.md#the-kill-switchs-owner-on-linux) gives.
 
 ## Version
 
@@ -683,14 +686,14 @@ Where the daemon stops after
 finds the reconciler's last withdrawal begun waits for it to end. If that left
 the kill switch, or failed, the command returns an error. Where a failure of
 [sourced routing](routing.md#sourced-routing-on-linux) ended the withdrawal
-before it reached the kill switch, the error gives that failure alone, and a
-switch that was there still stands. The daemon can end before it has sent that
-reply. A `down` that comes before the last withdrawal has begun waits for no
-pass, as at any other time. If that withdrawal then fails to delete the switch,
-only the log says so. The node is down all the same, and its next start tries
-again to delete the switch once it has built the node. An `up` that such a stop
-overtakes waits in the same way, once the daemon has marked the node down again.
-A caller that leaves ends the wait of its command.
+before it reached the kill switch, the error names a switch that still stands,
+or that could not be listed, ahead of that failure. The daemon can end before it
+has sent that reply. A `down` that comes before the last withdrawal has begun
+waits for no pass, as at any other time. If that withdrawal then fails to delete
+the switch, only the log says so. The node is down all the same, and its next
+start tries again to delete the switch once it has built the node. An `up` that
+such a stop overtakes waits in the same way, once the daemon has marked the node
+down again. A caller that leaves ends the wait of its command.
 
 On an already down node, `down` checks the flag and restores it with the
 recorded time if missing. If the check or repair fails, the command returns an
