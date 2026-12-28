@@ -642,9 +642,12 @@ func (c *Client) Run(ctx context.Context) (err error) {
 }
 
 // firstDial puts the node on the mesh as up does, under reloadMu, and dials
-// nothing once the stop has begun
+// nothing once the stop has begun. A reload asked for before Run can hold the
+// lock and stop the node, and Run then ends without waiting for it.
 func (c *Client) firstDial() {
-	c.reloadMu.Lock()
+	if !c.lockUntil(c.ctx) {
+		return
+	}
 	defer c.reloadMu.Unlock()
 	if c.refuseWhileStopping("dial") == nil {
 		c.syncMesh()

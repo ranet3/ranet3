@@ -83,6 +83,29 @@ func (c *Client) lockAhead() {
 	c.waitMu.Unlock()
 }
 
+// lockUntil waits for reloadMu until ctx ends and reports whether the caller holds it. It lets go of a lock that comes behind that end.
+func (c *Client) lockUntil(ctx context.Context) bool {
+	locked := make(chan struct{})
+	go func() {
+		c.reloadMu.Lock()
+		select {
+		case locked <- struct{}{}:
+		case <-ctx.Done():
+			c.reloadMu.Unlock()
+		}
+	}()
+	select {
+	case <-locked:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil {
+		c.reloadMu.Unlock()
+		return false
+	}
+	return true
+}
+
 // yielding reports that a caller of lockAhead waits for reloadMu, which the caller holds.
 func (c *Client) yielding() bool {
 	c.waitMu.Lock()

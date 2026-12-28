@@ -225,10 +225,11 @@ func (c *Client) growTUN(mtu int, steering *srv6.SteerTable) error {
 
 // followExit finishes each publication a reload left waiting for the
 // reconciler, ends the choice a start without cap.exit found, and notes when
-// nothing of an exit is left, until ctx ends.
+// nothing of an exit is left, until ctx ends. It finishes the turn it is in, and
+// waits no longer for a reload that holds the lock, since the one that stopped
+// the node still has its end to record.
 func (c *Client) followExit(ctx context.Context) {
-	for {
-		c.reloadMu.Lock()
+	for c.lockUntil(ctx) {
 		read := c.readExit()
 		c.endChoice(read)
 		var drained <-chan struct{}

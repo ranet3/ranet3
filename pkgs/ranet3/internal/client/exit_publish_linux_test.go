@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/ranet3/transport"
 )
 
 // publishCase is a node whose reconciler reports only what the test settles.
@@ -1157,6 +1159,88 @@ func TestPublishExitRunsWithTheClient(t *testing.T) {
 	cancel()
 	if err := awaited(t, "the client to end", ended); err != nil {
 		t.Errorf("the client ended with %v", err)
+	}
+}
+
+// A reload that stopped the node still holds the lock while it records its end.
+// The client's run ends without waiting for that, at its first dial as in its
+// loop, and leaves the lock free for the next caller.
+func TestRunEndsWhileAReloadHoldsTheLock(t *testing.T) {
+	for _, looping := range []bool{false, true} {
+		t.Run(fmt.Sprintf("looping %t", looping), func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+			ended := make(chan error, 1)
+			run := func() { ended <- p.c.Run(t.Context()) }
+			if looping {
+				read := p.settle(p.stamp(), nil)
+				go run()
+				p.decided(t, read)
+			}
+			p.c.reloadMu.Lock()
+			release := sync.OnceFunc(p.c.reloadMu.Unlock)
+			defer release()
+			if looping {
+				p.c.reread()
+			} else {
+				go run()
+			}
+			time.Sleep(publishQuiet) // the run waits for the lock by now
+			if err := p.c.stopUnread(errUnread); !errors.Is(err, errUnread) {
+				t.Fatalf("the reload that stops the node answered %v", err)
+			}
+			if err := awaited(t, "the run to end beside the reload that stopped it", ended); !errors.Is(err, errUnread) {
+				t.Errorf("the run ended with %v, want the unread request", err)
+			}
+			release()
+			time.Sleep(publishQuiet) // what the run left waiting has had the lock by now
+			within(t, "the lock behind the run", p.c.reloadMu.Lock)
+			defer p.c.reloadMu.Unlock()
+		})
+	}
+}
+
+// A turn of the loop can still write to the tun, so the run closes the node only behind it.
+func TestRunClosesTheNodeBehindTheTurnItsLoopIsIn(t *testing.T) {
+	p := publishOf(t, publishExitOf("near", "none", "near", "far"))
+	began, finish := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(finish) })
+	defer resume()
+	var armed, over atomic.Bool
+	hold := sync.OnceFunc(func() {
+		close(began)
+		<-finish
+		over.Store(true)
+	})
+	adapter := p.c.reconcilerNow()
+	adapter.Reports = func() (kernel.ExitReport, uint64, <-chan struct{}, <-chan struct{}) {
+		if armed.Load() {
+			hold()
+		}
+		return p.reports()
+	}
+	p.c.SetReconciler(adapter)
+	closeHub := p.c.closeHub
+	p.c.closeHub = func(hub *transport.Hub) error {
+		if !over.Load() {
+			t.Error("the run closed the node while a turn of its loop was under way")
+		}
+		return closeHub(hub)
+	}
+	armed.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- p.c.Run(ctx) }()
+	awaited(t, "a turn of the loop", began)
+	cancel()
+	select {
+	case err := <-ended:
+		t.Fatalf("the run ended with %v while a turn of its loop was under way", err)
+	case <-time.After(publishQuiet):
+	}
+	resume()
+	if err := awaited(t, "the run to end behind the turn", ended); err != nil {
+		t.Errorf("the run ended with %v", err)
 	}
 }
 
