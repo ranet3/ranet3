@@ -63,6 +63,9 @@ testers.runNixOSTest {
 
   meta.platforms = lib.platforms.linux;
 
+  # a run takes most of the driver's default of an hour on a hosted runner, and one cut off there is red with no test failed
+  globalTimeout = 5400;
+
   # The tests build their own namespaces, links, rules and tables, so the
   # machine needs nothing but a kernel, root, and iproute2 and nft to read the
   # result back with.
