@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-24
+updated: 2026-12-28
 order: 10
 ---
 
@@ -1257,7 +1257,7 @@ can configure are in
 | Wait after a dial the host has no route for                       | 10 seconds, doubling after each such dial in a row up to 1 minute                                                                                         | A dialer waits this long before it dials again, unless [woken](../platforms.md#moving-hosts)                                  |
 | Sends of the Delete that ends an IKE SA                           | 2, waiting 2 and 4 seconds after each                                                                                                                     | The IKE SA is deemed failed after 6 seconds                                                                                   |
 | SA lifetime                                                       | `cap.crypto.rekey.child` and `cap.crypto.rekey.ike`                                                                                                       | A Child SA goes unused and an IKE SA starts only its Delete, and with no rekey the IKE SA is deleted                          |
-| `TEMPORARY_FAILURE` answers on 1 IKE SA                           | 5 minutes with no rekey of either SA completed by either end                                                                                              | The IKE SA is deleted, and the session ends                                                                                   |
+| `TEMPORARY_FAILURE` answers on 1 IKE SA                           | 5 minutes with no rekey of either SA completed by either end and the refused rekey still retried                                                          | The next one to that rekey deletes the IKE SA, and the session ends                                                           |
 | Peer rekeys                                                       | 1 per second for each kind of SA                                                                                                                          | A faster rekey is answered `TEMPORARY_FAILURE`                                                                                |
 | Replaced Child SA awaiting the peer's Delete                      | up to 30 seconds, then this end deletes it                                                                                                                | Every Child SA rekey in either direction, and a peer's IKE SA rekey, is refused meanwhile                                     |
 | Replaced IKE SA awaiting the peer's Delete                        | up to 2 minutes after this end replaced it, and no longer than its lifetime, or as long as it keeps an answer for the peer's resends                      | It is dropped, and a later rekey of the current IKE SA, the peer's or this end's, drops it sooner                             |

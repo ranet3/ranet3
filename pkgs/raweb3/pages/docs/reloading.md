@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-24
+updated: 2026-12-28
 order: 70
 ---
 
@@ -715,13 +715,17 @@ before an IKE SA that a later reload left out. A reload that only adds
 transforms or kex entries, a joined entry among them, starts no rekey.
 
 A forced rekey the peer refuses is retried on the backoff of
-`cap.crypto.rekey.retry` for as long as the lists leave the SA out. Once a later
-reload lists it again, the SA goes back to its scheduled rekey, or to none where
-its interval is 0. A forced rekey runs inside the SA's lifetime like any other:
-an SA whose peer keeps refusing reaches its lifetime and closes the IKE SA, as
+`cap.crypto.rekey.retry` for as long as the lists leave the SA out, unless
+`TEMPORARY_FAILURE` answers for 5 minutes close the IKE SA first, as
+[the configuration reference](configuration-reference.md#capcryptorekey)
+describes. Where the lists hold the SA again once the retry falls due, the retry
+is called off, and the SA goes back to its scheduled rekey, or to none where its
+interval is 0. A forced rekey runs inside the SA's lifetime like any other: an
+SA whose peer keeps refusing reaches its lifetime and closes the IKE SA, as
 [the configuration reference](configuration-reference.md#capcryptorekey)
 describes. An SA whose interval is 0 has no lifetime, and its forced rekey keeps
-retrying while the lists leave it out.
+retrying while the lists leave it out, unless those 5 minutes close the IKE SA
+first.
 
 An IKE SA whose PRF the lists leave out is not rekeyed, since a rekey keeps the
 PRF. The session records an `ike.suite.unlisted` with `action=replace`, deletes
