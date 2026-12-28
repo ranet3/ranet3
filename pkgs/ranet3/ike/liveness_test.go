@@ -1027,8 +1027,8 @@ func TestChildRekeyAdmissionSurvivesReplacement(t *testing.T) {
 		if err := s.RekeyChild(); err == nil || starts != 0 {
 			t.Fatalf("unsettled refusal on a replaced SA admitted a local start: %v", err)
 		}
-		if err := settle(); err != nil || r.failures != 0 || s.temporary.child != original {
-			t.Fatalf("stale refusal changed the replacement or streak: count %d, streak %+v, error %v", r.failures, s.temporary, err)
+		if err := settle(); err != nil || r.failures != 0 || r.temporary != (temporaryStreak{}) {
+			t.Fatalf("stale refusal changed the replacement or streak: count %d, streak %+v, error %v", r.failures, r.temporary, err)
 		}
 		if err := s.RekeyChild(); err == nil || starts != 0 {
 			t.Fatalf("settled refusal on a replaced SA admitted a local start: %v", err)
@@ -1039,8 +1039,8 @@ func TestChildRekeyAdmissionSurvivesReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.childRetry.end(childOutcome{generation, refusal})
-		if err := settle(); err != nil || s.temporary.child != generation {
-			t.Fatalf("the replacement did not start its own refusal streak: %+v, error %v", s.temporary, err)
+		if err := settle(); err != nil || r.temporary.child != generation {
+			t.Fatalf("the replacement did not start its own refusal streak: %+v, error %v", r.temporary, err)
 		}
 		time.Sleep(temporaryFailureSpan)
 		s.childRetry.end(childOutcome{generation, refusal})
@@ -1241,9 +1241,9 @@ func TestStaleChildFailureCountsOnlyTowardSessionBackoff(t *testing.T) {
 				}
 				wantAdmission := now.Add(2 * DefaultRetryFirst)
 				if r.failures != 1 || r.counted != current || r.lastErr != failure ||
-					!r.deadline.Equal(wantSchedule) || r.due || r.waiting || !s.childRetry.opens().Equal(wantAdmission) || s.temporary.child != 0 {
+					!r.deadline.Equal(wantSchedule) || r.due || r.waiting || !s.childRetry.opens().Equal(wantAdmission) || r.temporary != (temporaryStreak{}) {
 					t.Fatalf("replacement %d has count %d, error %v, deadline %v, due %t, waiting %t, admission %v, streak %+v, want one failure due %v and session opens %v",
-						r.counted, r.failures, r.lastErr, r.deadline, r.due, r.waiting, s.childRetry.opens(), s.temporary, wantSchedule, wantAdmission)
+						r.counted, r.failures, r.lastErr, r.deadline, r.due, r.waiting, s.childRetry.opens(), r.temporary, wantSchedule, wantAdmission)
 				}
 				time.Sleep(2 * DefaultRetryFirst)
 				s.childRetry.end(childOutcome{current, failure})
@@ -1307,8 +1307,8 @@ func TestChildRetryBackoffSurvivesRepeatedPeerRekeys(t *testing.T) {
 			if r.failures != 1 || r.counted != generation || !s.childRetry.opens().Equal(r.deadline) {
 				t.Fatalf("generation %d: count %d on %v, deadline %v, session admission %v", generation, r.failures, r.counted, r.deadline, s.childRetry.opens())
 			}
-			if s.temporary.child != generation || !s.temporary.since.Equal(now) {
-				t.Fatalf("generation %d: refusal streak %+v, want this generation from %v", generation, s.temporary, now)
+			if r.temporary.child != generation || !r.temporary.since.Equal(now) {
+				t.Fatalf("generation %d: refusal streak %+v, want this generation from %v", generation, r.temporary, now)
 			}
 			if generation == 7 && now.Sub(first) < temporaryFailureSpan {
 				t.Fatalf("the seventh refusal happened after %v, want past the refusal span", now.Sub(first))

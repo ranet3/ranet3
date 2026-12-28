@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-23
+updated: 2026-12-28
 order: 35
 ---
 
@@ -674,8 +674,14 @@ logs `ike deleting the IKE SA` with the reason, records `ike.sa.closed`, sends a
 Delete for the IKE SA and ends, and the node that dialed it dials again. A rekey
 still under way at the lifetime may yet replace the SA, and the IKE SA closes
 only if that rekey fails. A peer that answers this end's rekeys on 1 IKE SA with
-`TEMPORARY_FAILURE` for 5 minutes closes it the same way. A rekey of the IKE SA
-or the Child SA that completes, whichever end started it, ends those 5 minutes,
+`TEMPORARY_FAILURE` for 5 minutes closes it the same way. The 5 minutes count
+from the first such answer to a rekey this end still retries, the IKE SA's or
+the Child SA's, and the first such answer to that rekey past them closes the IKE
+SA. A peer that answers every retry so gives it within the longest delay of
+[`retry`](#capcryptorekeyretry) after them, 10 minutes after its first one at
+the latest with the defaults, beside the time the exchanges take. A rekey of the
+IKE SA or the Child SA that completes, whichever end started it, ends those 5
+minutes, as does a retry [called off](reloading.md#capcrypto) as it falls due,
 and the next `TEMPORARY_FAILURE` starts them again.
 
 ### `cap.crypto.rekey.retry`

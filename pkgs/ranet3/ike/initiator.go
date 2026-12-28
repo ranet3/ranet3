@@ -311,8 +311,6 @@ type Session struct {
 	rekeyJitterSource func(time.Duration) (time.Duration, error)
 	// clock is read once for each pass of Run's loop
 	clock func() time.Time
-	// temporary is run's alone
-	temporary temporaryStreak
 	// dpdEvery is how long a session goes without an authenticated message before it probes
 	dpdEvery time.Duration
 	// retransmitAfter is the first retransmission timeout of Run's requests

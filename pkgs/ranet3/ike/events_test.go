@@ -28,6 +28,7 @@ var defaultSuite = map[string]string{"child": "aes256gcm", "ike": "aes256gcm/sha
 type recorder struct {
 	mu      sync.Mutex
 	lines   []string
+	at      []time.Time
 	answers []string
 }
 
@@ -44,7 +45,7 @@ func (r *recorder) record(local, remote identity.Identity, kind string, attrs ..
 		r.answers = append(r.answers, strings.Join(line, " "))
 		return
 	}
-	r.lines = append(r.lines, strings.Join(line, " "))
+	r.lines, r.at = append(r.lines, strings.Join(line, " ")), append(r.at, time.Now())
 }
 
 func (r *recorder) recordedAnswers() []string {
@@ -57,6 +58,19 @@ func (r *recorder) recorded() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.lines)
+}
+
+// times is when each event recorded as line happened
+func (r *recorder) times(line string) []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var at []time.Time
+	for i, got := range r.lines {
+		if got == line {
+			at = append(at, r.at[i])
+		}
+	}
+	return at
 }
 
 // onEvent is a Recorder that runs do where the session records kind, on the goroutine that records it

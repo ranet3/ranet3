@@ -101,6 +101,8 @@ type rekeySchedule struct {
 	due      bool
 	failures uint
 	lastErr  error
+	// temporary lasts only while this end still retries the rekey the peer refused, so a rearm ends it with the failures
+	temporary temporaryStreak
 	// forced marks a rekey the lists asked for, which runs only while they still leave out its SA
 	forced bool
 	// waiting belongs to a Child worker until settlement supersedes it or the slot opens
@@ -191,7 +193,7 @@ func (s *Session) ikeExpired(ctx *ikeContext) bool {
 	return s.timing.IKERekeyInterval > 0 && !time.Now().Before(ctx.established.Add(s.timing.IKERekeyInterval))
 }
 
-// temporaryStreak is a run of TEMPORARY_FAILURE refusals, with the IKE SA and the Child SA generation it began under
+// temporaryStreak is a run of TEMPORARY_FAILURE refusals of one schedule's rekey, with the IKE SA and the Child SA generation it began under
 type temporaryStreak struct {
 	on    *ikeContext
 	child uint64
@@ -342,7 +344,7 @@ func (r *rekeySchedule) reset(delay time.Duration) {
 
 // a forced or retry deadline does not carry over to a replacement
 func (s *Session) rearm(schedule *rekeySchedule) error {
-	schedule.forced, schedule.failures, schedule.lastErr = false, 0, nil
+	schedule.forced, schedule.failures, schedule.lastErr, schedule.temporary = false, 0, nil, temporaryStreak{}
 	counted := schedule.current()
 	if schedule.interval == 0 {
 		schedule.timer.Stop()
@@ -366,7 +368,7 @@ func (s *Session) settleRekey(schedule *rekeySchedule, child uint64, err error) 
 		return time.Time{}, s.rearm(schedule)
 	}
 	schedule.failures, schedule.lastErr = schedule.failures+1, err
-	if s.temporary.outlasted(s.currentContext(), child, err, time.Now()) {
+	if schedule.temporary.outlasted(s.currentContext(), child, err, time.Now()) {
 		return time.Time{}, &saEnding{reason: "temporary failure", err: fmt.Errorf("ike: the peer answered TEMPORARY_FAILURE for %s: %w", temporaryFailureSpan, err)}
 	}
 	failures := schedule.failures
