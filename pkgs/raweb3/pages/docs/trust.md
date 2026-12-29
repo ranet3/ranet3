@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-27
+updated: 2026-12-29
 order: 38
 ---
 
@@ -219,9 +219,23 @@ What recovery takes depends on what is lost:
      the signers whose snapshots the node can still hold.
   2. Check that `ranet3 status` notes `Trust: reset store ready for` and a
      fingerprint. Leave the node running until it does. A note
-     `Trust: reset store waits` gives what is missing.
+     `Trust: reset store waits` gives what is missing. A note
+     `Trust: compromised keys not persisted` names the stage at which the write
+     of `trust.store` failed. Only a start or a reload tries it again. Correct
+     the cause, which the write's line in [the log](#store-writes-in-the-log)
+     gives. Then reload the node, which is refused as in step 1 but writes the
+     keys, and check the status again.
   3. Stop the node, install the new snapshot at `auth.trust`, run `trust reset`
      with the payload digest `trust init` printed, and start the node.
+
+The steps of the last case cannot recover a node whose `trust.store` already
+records 64 other keys, since the signer of its snapshot has no place there. A
+shorter `auth.revoked` frees none, `trust reset` refuses a store that does not
+record its signer as revoked, and no command drops a recorded key. What is left
+is to stop the node, remove `trust.store` by hand, install the new snapshot at
+`auth.trust` and start the node. The node then loses what
+[removing the store](#what-is-refused) loses, so list in `auth.revoked` the
+recorded keys that it must go on refusing.
 
 ## Publisher state
 
