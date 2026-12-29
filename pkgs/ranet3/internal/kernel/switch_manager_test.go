@@ -996,6 +996,61 @@ func TestPassThatFailsAheadOfItsRulesLeavesTheChainsBesideThem(t *testing.T) {
 	}
 }
 
+// A pass that asks for no switch and judged its rules leaves the chains too where the delete of a rule of the switch failed, since without
+// them a start that finds the rule leaves it. Once the delete lands, the next pass takes both, that of a start behind this process's end
+// too. Where another rule's write failed and no rule of the switch stands, the chains go at once.
+func TestPassWithAFailedRuleWriteLeavesTheChainsBesideTheSwitchsRulesAlone(t *testing.T) {
+	failure := errors.New("the write fails for the test")
+	for _, c := range []struct {
+		name string
+		// stays is the priority of the rules of the switch that stand and do not delete, 0 for none and another rule that is not added
+		stays uint32
+		// lives has this process make the next pass, in place of a start behind its end
+		lives bool
+	}{
+		{"a 5450 stays", priorityRefused, true},
+		{"a 5450 stays and this process ends", priorityRefused, false},
+		{"a 5445 stays", priorityOwnPastMesh, true},
+		{"a 5445 stays and this process ends", priorityOwnPastMesh, false},
+		{"another rule is missing", 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
+			maps.DeleteFunc(k.rules, func(rule Rule, _ bool) bool { return rule.Priority != c.stays })
+			stay := k.stands()
+			if keeps := c.stays != 0; keeps != (stay != 0) {
+				t.Fatalf("%d rules of the switch stand at %d", stay, c.stays)
+			}
+			if stay != 0 {
+				k.failDelRule = failure
+			} else {
+				k.failAddRule = map[Rule]error{{Family: FamilyIPv4, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)}: failure}
+			}
+			report, err := r.reconcileTurn()
+			if !errors.Is(err, failure) || !report.RulesJudged || report.RuleError == "" || k.stands() != stay {
+				t.Fatalf("the pass was answered %v, with its rules judged %v and the error %q, and left %d of the switch's rules, want %v, judged and %d",
+					err, report.RulesJudged, report.RuleError, k.stands(), failure, stay)
+			}
+			if kept := k.fallback != nil; kept != (stay != 0) || kept == (report.Switch == ExitSwitchDeleted) {
+				t.Errorf("beside %d rules of the switch the pass left the chains %v and reports the switch %q, want them kept %v", stay, kept, report.Switch, stay != 0)
+			}
+			k.failDelRule, k.failAddRule = nil, nil
+			next := r
+			if !c.lives {
+				// this process ends there without a stop, and the next start finds what stands
+				k.managed = false
+				next = newReconciler(r.table, r.rt, r.table.Assigned(nil), netstack.NewRouteTable(), k)
+			}
+			if err := passOf(next); err != nil {
+				t.Fatal(err)
+			}
+			if k.fallback != nil || k.stands() != 0 {
+				t.Errorf("the next pass left the chains %v and %d of the switch's rules, want neither", k.fallback != nil, k.stands())
+			}
+		})
+	}
+}
+
 // switchRulesHeld is each rule of the switch the kernel holds, sorted by its text
 func (k *managedKernel) switchRulesHeld() []Rule {
 	k.mu.Lock()

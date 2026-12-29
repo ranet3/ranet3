@@ -2318,9 +2318,9 @@ func (r *Reconciler) settleSwitch(report *ExitReport) {
 	if !report.AskedKnown || report.Asked || r.sw == nil || report.Switch != "" {
 		return
 	}
-	// A pass that came to no rule keeps the chains beside one that stands, since without them no later start knows that rule for this
-	// version's and it stays.
-	if !report.RulesJudged && r.mayLeaveSwitchRules() {
+	// A pass that came to no rule or failed to write one keeps the chains beside a rule of the switch that stands, since without them no
+	// later start knows that rule for this version's and it stays.
+	if (!report.RulesJudged || report.RuleError != "") && r.mayLeaveSwitchRules() {
 		return
 	}
 	report.Switch, report.SwitchError = r.guardedClear()
