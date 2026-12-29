@@ -88,7 +88,7 @@ in
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "On NixOS, opens `settings.link.port` and, when `link.discover` is on, UDP 49472 in the firewall. On darwin, lets the binary through the application firewall. Darwin activation removes only earlier registrations recorded as its own, never unrelated entries.";
+      description = "On NixOS, opens `settings.link.port` in the firewall. On darwin, lets the binary through the application firewall. Darwin activation removes only earlier registrations recorded as its own, never unrelated entries.";
     };
 
     group = lib.mkOption {
