@@ -310,7 +310,7 @@ func drainsThePacketOnACore(t *testing.T, by func(*linkGauge) tunGauge) {
 					t.Fatal(err)
 				}
 				// what came too late is not counted for the next send
-				awaitDone(t, "the drain behind the send", drainOf(m))
+				waitUntil(t, "the datagram's verdict", func() bool { return m.TransitCounters().NoRoute != before })
 				return got
 			}
 			for n := range tc.sends {
