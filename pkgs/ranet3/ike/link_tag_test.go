@@ -809,9 +809,12 @@ func TestTaggedRequestIsAsLongAsItsAnswer(t *testing.T) {
 }
 
 // the octet goes on the schedule of the dial's requests until a tagged request comes, and no more then, though that one is refused for its group and another has to come
+// one from an excluded interface leaves the schedule as it is
 func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
-		l, began := newLink(t, true, asConfigured), time.Now()
+		var excluded atomic.Bool
+		excluded.Store(true)
+		l, began := newLink(t, true, func(cfg *ResponderConfig) { cfg.Excluded = func(int) bool { return excluded.Load() } }), time.Now()
 		l.h.lists.Store(&Suites{kex: []kexEntry{{group: DH_ECP_256}}})
 		sent := func() (after []time.Duration) {
 			synctest.Wait()
@@ -828,11 +831,18 @@ func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 		if err := l.mux(linkNear, linkFar).SendIKE(encodeTestSAInit(t, 6, bytes.Repeat([]byte{7}, 32), ikeProposal(), nil)); err != nil {
 			t.Fatal(err)
 		}
+		if err := l.mux(linkNear, linkFar).SendIKE(l.key.tagged(encodeTestSAInit(t, 8, bytes.Repeat([]byte{7}, 32), twoGroups, nil), nil)); err != nil {
+			t.Fatal(err)
+		}
 		time.Sleep(12 * time.Second)
 		want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second}
 		if got := sent(); !slices.Equal(got, want) {
 			t.Errorf("the octets went at %v, want %v", got, want)
 		}
+		if got := l.far.Refusals()[slices.Index(transport.RefusalCauses[:], "interface")]; got != 1 {
+			t.Errorf("%d requests count as refused for their interface, want 1", got)
+		}
+		excluded.Store(false)
 		if err := l.mux(linkNear, linkFar).SendIKE(l.key.tagged(encodeTestSAInit(t, 7, bytes.Repeat([]byte{7}, 32), twoGroups, nil), nil)); err != nil {
 			t.Fatal(err)
 		}

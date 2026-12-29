@@ -74,6 +74,16 @@ func (h *Hub) heldTo(p Pair, to Endpoint) (Endpoint, error) {
 	return h.keep(p)
 }
 
+// arrivedOn is the index of the interface the message that brought from came in on, and zero where the bind names none
+func arrivedOn(from Endpoint) int {
+	e, ok := from.(keptEndpoint)
+	if !ok {
+		return 0
+	}
+	p, _ := e.keeps()
+	return p.Interface
+}
+
 // answerFrom is the endpoint of an answer to a message that brought arrived, held to the address and interface the message reached
 func (h *Hub) answerFrom(arrived Endpoint) (Endpoint, error) {
 	e, ok := arrived.(keptEndpoint)
@@ -131,6 +141,9 @@ func (h *Hub) Expect(p Pair, read func(raw []byte) Tag) (*Expected, error) {
 // Unclaimed is the queue e's messages arrive on, each with an endpoint that keeps the pair's local address, which a mux of NewMuxTo then keeps too
 // it is never closed, and Hub.Done says when to stop
 func (e *Expected) Unclaimed() <-chan Unclaimed { return e.queue }
+
+// RefuseInterface counts a message of the queue that e's owner leaves unanswered for the interface it came in on
+func (e *Expected) RefuseInterface() { e.hub.refused[refusedInterface].Add(1) }
 
 // Open sends the pair's remote address one NAT keepalive, so that a firewall of this host takes the peer's first message for an answer
 // once e closed it sends nothing and answers net.ErrClosed
