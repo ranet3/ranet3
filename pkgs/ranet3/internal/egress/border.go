@@ -71,15 +71,33 @@ func InterfacePattern(name string) (pattern string, wildcard bool) {
 	return strings.CutSuffix(name, "*")
 }
 
-// Names reports e naming link, as its accept's iifname match does. The shared
-// list, under no interface, names none, since every link has a name.
-func (e Exemption) Names(link string) bool {
-	pattern, wildcard := InterfacePattern(e.Interface)
+// NamesInterface reports whether name, split by InterfacePattern, matches the interface called link
+func NamesInterface(name, link string) bool {
+	pattern, wildcard := InterfacePattern(name)
 	if wildcard {
 		return strings.HasPrefix(link, pattern)
 	}
 	return pattern == link
 }
+
+// InterfaceNameFault says why name matches no interface, or matches each with its lone *, and is empty for a name that can stand in a configuration
+func InterfaceNameFault(name string) string {
+	pattern, _ := InterfacePattern(name)
+	switch {
+	case pattern == "" || strings.Contains(pattern, "*"):
+		return "is not an interface name, nor one followed by a single trailing *, the only wildcard"
+	case strings.ContainsRune(pattern, 0):
+		return "contains a NUL byte, which terminates the native interface name"
+	// IFNAMSIZ less its terminator, on Linux and the BSDs alike
+	case len(pattern) > 15:
+		return fmt.Sprintf("is %d bytes before any *, and an interface name is at most 15", len(pattern))
+	}
+	return ""
+}
+
+// Names reports e naming link, as its accept's iifname match does. The shared
+// list, under no interface, names none, since every link has a name.
+func (e Exemption) Names(link string) bool { return NamesInterface(e.Interface, link) }
 
 // Normalized is the configuration as the filter runs it: each list in one
 // order, an omitted list and an empty one the same. The order is not
@@ -192,17 +210,12 @@ func (b Border) Validate() error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(a.Interface)) {
 		key := fmt.Sprintf("cap.antispoof.interface.%q", name)
-		pattern, _ := InterfacePattern(name)
+		fault := InterfaceNameFault(name)
 		switch {
 		case name == "*":
 			return fmt.Errorf("egress: %s names every interface, which is cap.antispoof exempt", key)
-		case pattern == "" || strings.Contains(pattern, "*"):
-			return fmt.Errorf("egress: %s is not an interface name, nor one followed by a single trailing *, the only wildcard", key)
-		case strings.ContainsRune(pattern, 0):
-			return fmt.Errorf("egress: %s contains a NUL byte, which terminates the native interface name", key)
-		// IFNAMSIZ less its terminator, on Linux and the BSDs alike
-		case len(pattern) > 15:
-			return fmt.Errorf("egress: %s is %d bytes before any *, and an interface name is at most 15", key, len(pattern))
+		case fault != "":
+			return fmt.Errorf("egress: %s %s", key, fault)
 		case len(a.Interface[name].Exempt) == 0:
 			return fmt.Errorf("egress: %s exempts nothing: write its exempt, or leave the entry out", key)
 		}
