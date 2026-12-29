@@ -114,6 +114,39 @@ func TestUpRetainsDownFlagWhenSourcedEnableFails(t *testing.T) {
 	}
 }
 
+// an up that is refused, by its admission or by a flag that stays, starts nothing of the mesh, neither during the admission nor behind it
+func TestRefusedUpStartsNothingOfTheMesh(t *testing.T) {
+	for name, admit := range map[string]func(flag string) error{
+		"by its admission": func(string) error { return errors.New("sourced refusal did not read back") },
+		// a directory that holds a file is the flag no remove takes away
+		"by a flag that stays": func(flag string) error {
+			return errors.Join(os.Remove(flag), os.Mkdir(flag, 0o700), os.WriteFile(filepath.Join(flag, "held"), nil, 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, _ := downable(t, t.TempDir())
+			if _, err := c.Down(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			admissions, during := 0, ""
+			c.SetReconciler(Reconciler{Enable: func(_ context.Context, on bool) error {
+				if !on {
+					return nil
+				}
+				admissions++
+				during = offTheMesh(c)
+				return admit(flagOf(c))
+			}})
+			if result, err := c.Up(context.Background()); err == nil || admissions != 1 {
+				t.Fatalf("up answered %+v and %v after %d admissions, want a refusal after one", result, err, admissions)
+			}
+			if after := offTheMesh(c); during != "" || after != "" || c.downSince.Load() == nil {
+				t.Errorf("a refused up ran %q during its admission and %q behind it, down since %v, want nothing and the node down", during, after, c.downSince.Load())
+			}
+		})
+	}
+}
+
 // A refused admission cannot rely on writing a flag after its state directory
 // becomes unwritable, since a restart must still observe the original down.
 func TestRefusedUpRetainsDurableDownWhenFlagCannotBeRestored(t *testing.T) {
@@ -609,13 +642,13 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 // offTheMesh says what of the mesh c still runs, empty where it runs nothing
 func offTheMesh(c *Client) string {
 	c.dialersMu.Lock()
-	dialers, responder, speaking, discovering, direct := len(c.dialers), c.responder != nil, c.speakerRun != nil, c.discoveryRun != nil, c.directRun != nil
+	dialers, responder, speaking, direct := len(c.dialers), c.responder != nil, c.speakerRun != nil, c.directRun != nil
 	c.dialersMu.Unlock()
 	sessions, neighbors := len(c.sessions.paths()), len(c.speaker.Stats().Neighbors)
-	if dialers == 0 && !responder && !speaking && !discovering && !direct && sessions == 0 && neighbors == 0 {
+	if dialers == 0 && !responder && !speaking && !direct && sessions == 0 && neighbors == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d dialers, responder %v, speaker %v, discovery %v, direct sessions %v, %d sessions and %d neighbors", dialers, responder, speaking, discovering, direct, sessions, neighbors)
+	return fmt.Sprintf("%d dialers, responder %v, speaker %v, direct sessions %v, %d sessions and %d neighbors", dialers, responder, speaking, direct, sessions, neighbors)
 }
 
 // down tells the peer its session is gone, once, and leaves nothing of the mesh running or answering
@@ -708,6 +741,7 @@ func TestDownSaysNothingAboutReconnecting(t *testing.T) {
 	if _, err := alpha.client.Down(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, convergeBudget, "the down to be logged once", func() bool { return written.count("control: this node is down") == 1 })
 	// bravo loses its peer and says it will retry, as it should, so only the lines naming the peer of alpha count
 	dialingBravo := "peer " + bravo.cfg.Node.String()
 	for _, line := range written.lines("reconnecting in") {

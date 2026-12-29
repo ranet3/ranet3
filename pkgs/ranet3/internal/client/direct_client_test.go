@@ -21,7 +21,6 @@ func TestDirectSessionsFollowDownAndUp(t *testing.T) {
 		moves, other := m.nodes[0], m.nodes[1]
 		logHandoff(t, moves.Client, other.Client)
 		for _, n := range m.nodes {
-			n.discovery = newDiscovery(n.Client)
 			n.direct.transmit = func(_ netip.Addr, raw []byte) error { m.carry([][]byte{raw}); return nil }
 			n.syncMesh()
 			t.Cleanup(func() { n.stopDialers(); n.leave() })

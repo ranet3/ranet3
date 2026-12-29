@@ -8,9 +8,11 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -58,6 +60,45 @@ func TestSweepWaitsForEveryDialerItStops(t *testing.T) {
 		t.Errorf("the sweep left %d dialers in the map", got)
 	}
 	c.peers.Wait()
+}
+
+// whoever stops a loop of the mesh waits until it has ended, beside another that stops it too, as a down beside a shutdown does
+func TestEveryStopOfALoopWaitsForItsEnd(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		c := &Client{ctx: t.Context()}
+		var held *meshRun
+		release := make(chan struct{})
+		loop := func(ctx context.Context) {
+			<-ctx.Done()
+			<-release
+		}
+		c.syncRun(&held, loop)
+		if held == nil {
+			t.Fatal("no loop runs on a node that is on the mesh")
+		}
+		down := time.Now()
+		c.downSince.Store(&down)
+		left := make(chan struct{}, 2)
+		for range cap(left) {
+			go func() {
+				c.syncRun(&held, loop)
+				left <- struct{}{}
+			}()
+		}
+		// both stops are blocked behind this, or have left
+		synctest.Wait()
+		if early := len(left); early != 0 {
+			t.Errorf("%d of %d stops returned while the loop they stopped was still running", early, cap(left))
+		}
+		close(release)
+		synctest.Wait()
+		if ended := len(left); ended != cap(left) {
+			t.Errorf("%d of %d stops returned once the loop had ended, want all", ended, cap(left))
+		}
+		if held != nil {
+			t.Error("a loop that ended is still held as running")
+		}
+	})(t)
 }
 
 // a dialer dropped while the node runs tells its peer the session is gone, once
