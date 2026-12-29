@@ -74,9 +74,7 @@ in
       networkConfig.ManageForeignRoutingPolicyRules = lib.mkDefault false;
     };
 
-    networking.firewall.allowedUDPPorts = lib.mkIf cfg.openFirewall (
-      [ cfg.settings.link.port ] ++ lib.optionals (cfg.settings.link.discover or false) [ 49472 ]
-    );
+    networking.firewall.allowedUDPPorts = lib.mkIf cfg.openFirewall [ cfg.settings.link.port ];
 
     environment.etc.${etcName}.source = cfg.configFile;
 
