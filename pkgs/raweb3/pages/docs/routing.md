@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-29
+updated: 2026-12-30
 order: 45
 ---
 
@@ -295,8 +295,9 @@ are. A direct session ends when:
   liveness checks fail
 - a configured session with the other node begins
 - a new trust document, or a reload of the `cap.crypto` lists, no longer lets
-  the two prove themselves as they did. This starts no
-  [hold](#direct-neighbors), so the next session's routes are used at once
+  the two prove themselves as they did, or that reload leaves out the PRF of its
+  IKE SA, which no rekey changes. This starts no [hold](#direct-neighbors), so
+  the next session's routes are used at once
 - the node goes [down](control-socket.md#taking-a-node-off-the-mesh) or stops
 
 After an attempt that led to no session, or a session that ended by itself

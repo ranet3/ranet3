@@ -468,9 +468,13 @@ func (s *sessionSet) configured(node identity.Identity) bool {
 	return false
 }
 
-// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer
+// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer or that no rekey brings it back to the lists in force
+// such a one would end itself a moment later, which would count against its node
 func (s *sessionSet) unfit(live *liveSession) error {
 	if err := s.refuses(live.session, live.peer, live.key); err != nil || live.direct == nil {
+		return err
+	}
+	if err := live.session.PRFUnlisted(); err != nil {
 		return err
 	}
 	a := live.direct.attempt
