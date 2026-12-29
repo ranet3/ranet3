@@ -20,7 +20,6 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
-	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -490,11 +489,14 @@ func (d *direct) sourceHeld(a *directAttempt) bool {
 	if d.stateOf(a.link) != linkGone {
 		return true
 	}
-	if a.held != nil {
-		d.finishes(a, handoff.Dropped)
-	} else {
+	if a.held == nil {
 		d.stop(a, byLostAddress)
+		return false
 	}
+	if live := set.live[directPath(a.Node, d.self())]; live != nil && live.direct.attempt == a {
+		live.direct.sees(linkGone)
+	}
+	d.finishes(a, handoff.Dropped)
 	return false
 }
 
@@ -522,22 +524,14 @@ func (d *direct) networkChanged() {
 	set.mu.Lock()
 	var gone []*liveSession
 	for path, live := range set.live {
-		direct := live.direct
-		if direct == nil {
+		if live.direct == nil {
 			continue
 		}
-		now := state(direct.attempt.link)
-		was := direct.down
-		direct.down = now == linkDown
-		switch {
-		case now == linkGone:
+		now := state(live.direct.attempt.link)
+		live.direct.sees(now)
+		if now == linkGone {
 			set.retire(path, live)
 			gone = append(gone, live)
-		case was == direct.down:
-		case direct.down:
-			direct.neighbor.Unselect(babel.LinkDown)
-		default:
-			direct.neighbor.MarkLinkUp()
 		}
 	}
 	// after the sessions, since one that is held uses up the ask of its node

@@ -28,8 +28,8 @@ type directSession struct {
 	peer    *netstack.Peer
 	// neighbor is there from the moment the set has the session, and the set's mu guards it
 	neighbor directHandle
-	// down is whether its link was down at the last look, under the set's mu
-	down bool
+	// state is that of its link at the last look, under the set's mu
+	state linkState
 	// carries is whether payload its peer sends reaches the mesh, from its registration until a trust document forbids it
 	carries atomic.Bool
 	// received is whether the session brought such a packet since the last look, and used whether one passed at all, in either direction
@@ -56,7 +56,7 @@ type directHandle interface {
 	HoldsOwnedRoute() bool
 	// DirectStat counts those addresses and tells how the last loss of the link holds them back
 	DirectStat() babel.DirectStat
-	// Unselect takes its routes out of use at once, after babel.LinkDown until the link proves itself again, and after babel.SessionForbidden until the session ends
+	// Unselect takes its routes out of use at once, after babel.LinkDown and babel.AddressRemoved until the link proves itself again, which can be for the next session at the same path, and after babel.SessionForbidden until the session ends
 	// it may come after Close and touches nothing then
 	Unselect(loss babel.LinkLoss)
 	// MarkLinkUp has the neighbor's routes wait for a new sign of life on the link and not for its last loss
@@ -116,6 +116,22 @@ func (d *direct) register(live *liveSession) {
 	// the link has not gone down since the attempt has it, which would have ended that
 	direct.neighbor.MarkLinkUp()
 	direct.carries.Store(true)
+}
+
+// sees takes now as the state of the link of direct, and tells the speaker of a change
+// the set's mu is held
+func (direct *directSession) sees(now linkState) {
+	if direct.state == now {
+		return
+	}
+	switch direct.state = now; now {
+	case linkUp:
+		direct.neighbor.MarkLinkUp()
+	case linkDown:
+		direct.neighbor.Unselect(babel.LinkDown)
+	case linkGone:
+		direct.neighbor.Unselect(babel.AddressRemoved)
+	}
 }
 
 // watch ends live, which holds path, where it has no route in time or carries nothing for ten minutes

@@ -42,7 +42,7 @@ func (c *Client) DebugHandoff() []control.HandoffNode {
 		}
 		link, stat := live.direct.attempt.link, live.direct.neighbor.DirectStat()
 		row(live.peer.Node()).Session = &control.HandoffSession{
-			Path: path, Link: link.name, Address: link.address, Age: control.Duration(time.Since(live.adopted)), Down: live.direct.down,
+			Path: path, Link: link.name, Address: link.address, Age: control.Duration(time.Since(live.adopted)), Down: live.direct.state == linkDown,
 			Hosts: stat.Hosts, InUse: stat.InUse, Hold: control.Duration(stat.Hold), Left: control.Duration(stat.Left), Waiting: stat.Waiting,
 		}
 	}
