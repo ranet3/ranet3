@@ -267,41 +267,40 @@ fleet then has to firewall.
 Every path starts with `/v0`. A read answers GET and HEAD, and a verb answers
 POST.
 
-| Path                  | Method    | Request                                                            | Answer                                           |
-| --------------------- | --------- | ------------------------------------------------------------------ | ------------------------------------------------ |
-| `/v0/status`          | GET, HEAD | none                                                               | the node, a JSON object                          |
-| `/v0/neighbors`       | GET, HEAD | none                                                               | Babel neighbors, a JSON list                     |
-| `/v0/routes`          | GET, HEAD | none                                                               | Babel routes, a JSON list                        |
-| `/v0/sessions`        | GET, HEAD | none                                                               | IKE sessions, a JSON list                        |
-| `/v0/peers`           | GET, HEAD | none                                                               | dialed peers, a JSON list                        |
-| `/v0/exit`            | GET, HEAD | none                                                               | the exit and those to choose from, a JSON object |
-| `/v0/metrics`         | GET, HEAD | none                                                               | the Prometheus text format                       |
-| `/v0/disable`         | POST      | `subsystem`                                                        | a result                                         |
-| `/v0/enable`          | POST      | `subsystem`                                                        | a result                                         |
-| `/v0/redial`          | POST      | `peer` or `all`                                                    | a result                                         |
-| `/v0/rekey`           | POST      | `peer` or `all`                                                    | a result                                         |
-| `/v0/reload`          | POST      | empty body                                                         | a result                                         |
-| `/v0/down`            | POST      | empty body                                                         | a result                                         |
-| `/v0/up`              | POST      | empty body                                                         | a result                                         |
-| `/v0/exit/use`        | POST      | `exit` or `sids`                                                   | a result                                         |
-| `/v0/exit/clear`      | POST      | empty body                                                         | a result                                         |
-| `/v0/debug/events`    | GET, HEAD | query `kind`, `peer`, `attr`, `since`, `follow`                    | events, 1 JSON object per line                   |
-| `/v0/debug/discovery` | GET, HEAD | none                                                               | LAN discovery view, a JSON object                |
-| `/v0/debug/handoff`   | GET, HEAD | none                                                               | direct sessions view, a JSON list                |
-| `/v0/debug/pmtu`      | GET, HEAD | query `peer`                                                       | path MTU view, a JSON object                     |
-| `/v0/debug/sender`    | GET, HEAD | query `peer`                                                       | sender view, a JSON object                       |
-| `/v0/debug/runtime`   | GET, HEAD | none                                                               | process view, a JSON object                      |
-| `/v0/debug/updown`    | GET, HEAD | none                                                               | up and down view, a JSON object                  |
-| `/v0/debug/netmon`    | GET, HEAD | none                                                               | network watch view, a JSON object                |
-| `/v0/debug/rules`     | GET, HEAD | none                                                               | rules view, a JSON object                        |
-| `/v0/debug/route`     | GET, HEAD | query `src`, `dst`, `iif`, `peer`                                  | route view, a JSON object                        |
-| `/v0/debug/egress`    | GET, HEAD | none                                                               | exit view, a JSON object                         |
-| `/v0/debug/exit`      | GET, HEAD | none                                                               | chosen exit view, a JSON object                  |
-| `/v0/debug/segments`  | GET, HEAD | none                                                               | segments view, a JSON object                     |
-| `/v0/debug/trust`     | GET, HEAD | none                                                               | trust view, a JSON object                        |
-| `/v0/debug/probe`     | POST      | `peer` or `all`                                                    | a result                                         |
-| `/v0/debug/nat`       | POST      | `peer` or `all`                                                    | IKE sessions, a JSON list                        |
-| `/v0/debug/trace`     | GET       | query `src`, `dst`, `proto`, `decision`, `peer`, `rate`, `payload` | trace lines, 1 JSON object per line              |
+| Path                 | Method    | Request                                                            | Answer                                           |
+| -------------------- | --------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| `/v0/status`         | GET, HEAD | none                                                               | the node, a JSON object                          |
+| `/v0/neighbors`      | GET, HEAD | none                                                               | Babel neighbors, a JSON list                     |
+| `/v0/routes`         | GET, HEAD | none                                                               | Babel routes, a JSON list                        |
+| `/v0/sessions`       | GET, HEAD | none                                                               | IKE sessions, a JSON list                        |
+| `/v0/peers`          | GET, HEAD | none                                                               | dialed peers, a JSON list                        |
+| `/v0/exit`           | GET, HEAD | none                                                               | the exit and those to choose from, a JSON object |
+| `/v0/metrics`        | GET, HEAD | none                                                               | the Prometheus text format                       |
+| `/v0/disable`        | POST      | `subsystem`                                                        | a result                                         |
+| `/v0/enable`         | POST      | `subsystem`                                                        | a result                                         |
+| `/v0/redial`         | POST      | `peer` or `all`                                                    | a result                                         |
+| `/v0/rekey`          | POST      | `peer` or `all`                                                    | a result                                         |
+| `/v0/reload`         | POST      | empty body                                                         | a result                                         |
+| `/v0/down`           | POST      | empty body                                                         | a result                                         |
+| `/v0/up`             | POST      | empty body                                                         | a result                                         |
+| `/v0/exit/use`       | POST      | `exit` or `sids`                                                   | a result                                         |
+| `/v0/exit/clear`     | POST      | empty body                                                         | a result                                         |
+| `/v0/debug/events`   | GET, HEAD | query `kind`, `peer`, `attr`, `since`, `follow`                    | events, 1 JSON object per line                   |
+| `/v0/debug/handoff`  | GET, HEAD | none                                                               | direct sessions view, a JSON list                |
+| `/v0/debug/pmtu`     | GET, HEAD | query `peer`                                                       | path MTU view, a JSON object                     |
+| `/v0/debug/sender`   | GET, HEAD | query `peer`                                                       | sender view, a JSON object                       |
+| `/v0/debug/runtime`  | GET, HEAD | none                                                               | process view, a JSON object                      |
+| `/v0/debug/updown`   | GET, HEAD | none                                                               | up and down view, a JSON object                  |
+| `/v0/debug/netmon`   | GET, HEAD | none                                                               | network watch view, a JSON object                |
+| `/v0/debug/rules`    | GET, HEAD | none                                                               | rules view, a JSON object                        |
+| `/v0/debug/route`    | GET, HEAD | query `src`, `dst`, `iif`, `peer`                                  | route view, a JSON object                        |
+| `/v0/debug/egress`   | GET, HEAD | none                                                               | exit view, a JSON object                         |
+| `/v0/debug/exit`     | GET, HEAD | none                                                               | chosen exit view, a JSON object                  |
+| `/v0/debug/segments` | GET, HEAD | none                                                               | segments view, a JSON object                     |
+| `/v0/debug/trust`    | GET, HEAD | none                                                               | trust view, a JSON object                        |
+| `/v0/debug/probe`    | POST      | `peer` or `all`                                                    | a result                                         |
+| `/v0/debug/nat`      | POST      | `peer` or `all`                                                    | IKE sessions, a JSON list                        |
+| `/v0/debug/trace`    | GET       | query `src`, `dst`, `proto`, `decision`, `peer`, `rate`, `payload` | trace lines, 1 JSON object per line              |
 
 The events query's `since` takes a nonnegative
 [duration](cli.md#duration-input).
@@ -842,12 +841,10 @@ Shutdown can interrupt the wait beyond the grace, as
 [protocol deviations page](design/protocol-deviations.md#closing-sas) for how
 this can fall short of RFC 7296 section 2.4.
 
-[LAN discovery](discovery.md) closes its socket and drops its entries. After the
-transition it sends no query or answer. With `cap.table`, the transition asks
-the reconciler to withdraw routes, rules, tun addresses and
-[the kill switch's](routing.md#the-kill-switch-on-linux) chains, or on macOS
-[its rejects](routing.md#the-kill-switch-on-macos). From before that until the
-reconciler reports all of it withdrawn, the tun
+With `cap.table`, the transition asks the reconciler to withdraw routes, rules,
+tun addresses and [the kill switch's](routing.md#the-kill-switch-on-linux)
+chains, or on macOS [its rejects](routing.md#the-kill-switch-on-macos). From
+before that until the reconciler reports all of it withdrawn, the tun
 [refuses what only a default would carry](routing.md#how-a-change-goes-in),
 without `cap.exit` only
 [where an exit can have led traffic into it](routing.md#a-node-without-capexit).
@@ -899,9 +896,9 @@ where it waits and fails as a first `down` does. See
 
 The flag outlives the process. A daemon that finds it at startup stays down
 through restarts and reboots while it remains. The tun, control socket and
-metrics open, but the mesh and LAN discovery stay off. The directory named by
-`--state-dir` defaults to `/var/lib/ranet3` on Linux and `/var/db/ranet3` on
-macOS. The daemon creates it at mode 0700 if missing.
+metrics open, but the mesh stays off. The directory named by `--state-dir`
+defaults to `/var/lib/ranet3` on Linux and `/var/db/ranet3` on macOS. The daemon
+creates it at mode 0700 if missing.
 
 If the flag is empty or its timestamp is malformed, the daemon still starts
 down. It logs a warning and uses the flag's modification time as the time the
@@ -927,8 +924,8 @@ during that attempt, repeat `down` before restarting the daemon to restore the
 flag with the recorded time. If the write fails, the node stays down, but a
 restart can bring it up. After the [start](reloading.md#a-pending-reload)
 succeeds, or if no pass is required, `up` removes the flag before starting the
-speaker, responder, dialers and LAN discovery. A flag already gone counts as
-removed. If removal fails, `up` reports
+speaker, responder and dialers. A flag already gone counts as removed. If
+removal fails, `up` reports
 `the down flag could not be removed, so this node stays down` and asks the
 reconciler and exit to stop again. If enabled, the reconciler restores the
 addresses, rules and routes, and
