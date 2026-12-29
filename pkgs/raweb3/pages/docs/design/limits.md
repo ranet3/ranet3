@@ -553,9 +553,9 @@ its source is not this node's, so a host the Mac forwards for loses what it
 sends toward an exit. This build has no rule that picks a forwarded packet's
 route by the link it arrived on, and
 [refuses `forward`](../platforms.md#gaps-on-macos). At the start, at each reload
-and at each `ranet3 exit use` or `ranet3 exit clear`, where
-`net.inet.ip.forwarding` or `net.inet6.ip6.forwarding` reads 1 and the node
-takes or holds an exit, the daemon warns
+and at each `ranet3 exit use`, where `net.inet.ip.forwarding` or
+`net.inet6.ip6.forwarding` reads 1 and the node takes or holds an exit, the
+daemon warns
 `config: this node forwards IPv4 under cap.exit, and on macOS a forwarded packet toward an exit in a family the mode covers follows the mode into the tun, which drops a source this node does not own`,
 naming each family it forwards, and records an `exit.forwarding` event for each,
 as [debugging](../development/debug.md#events) lists. Forwarding switched on
