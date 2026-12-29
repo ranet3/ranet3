@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-27
+updated: 2026-12-31
 order: 38
 ---
 
@@ -219,9 +219,33 @@ What recovery takes depends on what is lost:
      the signers whose snapshots the node can still hold.
   2. Check that `ranet3 status` notes `Trust: reset store ready for` and a
      fingerprint. Leave the node running until it does. A note
-     `Trust: reset store waits` gives what is missing.
+     `Trust: reset store waits` gives what is missing. A note
+     `Trust: compromised keys not persisted` names the stage at which the write
+     of `trust.store` failed. Only a start or a reload tries it again. Correct
+     the cause, which the write's line in [the log](#store-writes-in-the-log)
+     gives. Then reload the node, which is refused as in step 1 but writes the
+     keys, and check the status again. A reload that repeats only a failed
+     directory sync logs no line, so the status alone tells how it went.
   3. Stop the node, install the new snapshot at `auth.trust`, run `trust reset`
      with the payload digest `trust init` printed, and start the node.
+
+The steps of the last case cannot recover a node whose `trust.store` already
+records 64 other keys, since the signer of its snapshot has no place there. A
+shorter `auth.revoked` frees none, `trust reset` refuses a store that does not
+record its signer as revoked, and no command drops a recorded key. What is left
+is to start with a new store, which loses what
+[removing the store](#what-is-refused) loses. Keep the recorded keys first:
+
+1. While the node runs, save the output of `ranet3 status --json`. The
+   `compromised` list under `trust` has the `key` of each recorded entry.
+2. Stop the node and keep a copy of `trust.store` outside the state directory.
+3. List the recorded keys in `auth.revoked`, each with a `height` of 1. It takes
+   at most 64 entries, those it has already included. A key that does not fit is
+   lost: the new store does not record it, and the node accepts its signatures
+   again if `auth.authority` ever lists it.
+4. Put the new signer's key in `auth.authority` in place of the old keys and
+   install the new snapshot at `auth.trust`.
+5. Remove `trust.store` and start the node.
 
 ## Publisher state
 
