@@ -466,11 +466,16 @@ func TestDocumentEndsASessionItForbids(t *testing.T) {
 	}
 }
 
-// forbidsBySuites puts lists of cap.crypto in force at n that no session of these tests meets
-func (n *directNode) forbidsBySuites() {
-	cfg := *n.config()
-	cfg.Cap.Crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"}}}
-	n.serving.Store(&servingState{cfg: &cfg, index: n.index()})
+// strongerKex is lists of cap.crypto that no session of these tests meets
+var strongerKex = ike.IKESuites{Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"}}
+
+// lists has the node go by suites, as a reload does
+func (n *directNode) lists(suites ike.IKESuites) {
+	n.sessions.publishAndRevoke(nil, func() {
+		cfg := *n.config()
+		cfg.Cap.Crypto = &ike.Crypto{IKE: suites}
+		n.serving.Store(&servingState{cfg: &cfg, index: n.index()})
+	})
 }
 
 // the routes over a session that a document or the lists of cap.crypto forbid are gone with it, though its close waits two seconds for a peer that answers nothing
@@ -479,10 +484,7 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 		"a document": func(t *testing.T, m *directMesh, near *directNode) {
 			near.serves(signedIndex(t, append(m.records(), signedRecord(t, directThird, m.nodes[1].keys, nil))...))
 		},
-		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) {
-			near.forbidsBySuites()
-			near.sessions.revoke()
-		},
+		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) { near.lists(strongerKex) },
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			m, near, far := directPair(t, 0)
@@ -512,8 +514,7 @@ func TestListsStopASessionThatAlreadyCloses(t *testing.T) {
 		near.sessions.mu.Lock()
 		near.sessions.retire(directPath(far.id, near.id), live)
 		near.sessions.mu.Unlock()
-		near.forbidsBySuites()
-		go func() { near.sessions.revoke(); close(done) }()
+		go func() { near.lists(strongerKex); close(done) }()
 		synctest.Wait()
 		if losses := near.speaker.registered()[0].losses; !slices.Equal(losses, []babel.LinkLoss{babel.SessionForbidden}) || live.direct.carries.Load() {
 			t.Errorf("the speaker was told %v, and payload is taken: %t", losses, live.direct.carries.Load())
@@ -579,25 +580,51 @@ func TestDocumentEndsAnExchangeItForbids(t *testing.T) {
 	})(t)
 }
 
-// a document that forbids an attempt ends it for good at each step, though the one before is back at once, and no failure is counted however long the end takes
-func TestDocumentForAMomentEndsAnAttempt(t *testing.T) {
-	for name, forbid := range map[string]func(m *directMesh, records []trustdoc.Node) []trustdoc.Node{
-		"a key": func(m *directMesh, records []trustdoc.Node) []trustdoc.Node {
+// a document or lists that forbid an attempt end it for good at each step, though the ones before are back at once, and no failure is counted however long the end takes
+// both ends have settled as a message arrives, so no lists change here in the very moment an exchange or a session begins
+func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
+	signs := func(change func(m *directMesh, records []trustdoc.Node) []trustdoc.Node) func(m *directMesh) {
+		return func(m *directMesh) {
+			m.sign(change(m, m.records())...)
+			m.sign(m.records()...)
+		}
+	}
+	lists := func(suites ike.IKESuites) func(m *directMesh) {
+		return func(m *directMesh) {
+			for _, suites := range []ike.IKESuites{suites, {}} {
+				for _, n := range m.nodes {
+					n.lists(suites)
+				}
+			}
+		}
+	}
+	for name, test := range map[string]struct {
+		forbids func(m *directMesh)
+		from    int
+	}{
+		"a key": {forbids: signs(func(m *directMesh, records []trustdoc.Node) []trustdoc.Node {
 			return append(records, signedRecord(m.t, directThird, m.nodes[1].keys, nil))
-		},
-		"an address": func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node {
+		})},
+		"an address": {forbids: signs(func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node {
 			records[0].Addresses, records[2].Addresses = nil, records[0].Addresses
 			return records
-		},
-		"a record": func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node { return slices.Delete(records, 1, 2) },
+		})},
+		"a record": {forbids: signs(func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node { return slices.Delete(records, 1, 2) })},
+		"the lists leave out the algorithm of the keys": {forbids: lists(ike.IKESuites{Sig: []string{"mldsa65"}})},
+		// the handshake reads the lists itself, with the ones before back by then, so no attempt ends ahead of the answer to the proof, and at that one the end that answers has an exchange to end
+		"the lists leave out the key exchange": {forbids: lists(strongerKex), from: stepQuestion},
 	} {
 		// ahead of the first request's arrival the end that answers has nothing to end
 		for i, step := range directSteps[:stepDelete] {
+			if i < test.from {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, %d, %s", name, i, step.name), bubble.Run(func(t *testing.T) {
 				m := newDirectMesh(t, nodeSpecs(2)...)
 				m.wire(t)
+				m.flight = messageFlight
 				near, far := m.nodes[0], m.nodes[1]
-				var reached atomic.Bool
+				var reached, back atomic.Bool
 				m.within(func() {
 					m.passed = func(message exchangeMessage) {
 						if step.is(message, near) && reached.CompareAndSwap(false, true) {
@@ -607,16 +634,16 @@ func TestDocumentForAMomentEndsAnAttempt(t *testing.T) {
 									return !message.link && message.kind == ike.INFORMATIONAL && message.size <= bareSize
 								}
 							})
-							m.sign(forbid(m, m.records())...)
-							m.sign(m.records()...)
+							test.forbids(m)
+							back.Store(true)
 						}
 					}
 				})
 				m.runs(t)
 				near.wants(far.in6())
 				after(time.Now(), 22*time.Second)
-				if !reached.Load() {
-					t.Fatal("the step was never reached")
+				if !reached.Load() || !back.Load() {
+					t.Fatalf("the step was reached: %t, and the change came back: %t", reached.Load(), back.Load())
 				}
 				for n, peer := range map[*directNode]*directNode{near: far, far: near} {
 					n.left(t)

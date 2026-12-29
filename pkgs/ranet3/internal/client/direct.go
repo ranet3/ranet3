@@ -419,16 +419,18 @@ func (d *direct) look() {
 	}
 }
 
-// forbids reports whether the trust document no longer lets the ends of a prove themselves
+// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves
 // a key that goes ends no exchange proved under another one, but a handshake under way, which may use it
 // the set's mu is held
 func (d *direct) forbids(a *directAttempt) bool {
 	x := d.client.index()
 	local, remote := d.keys(x, a.Node)
 	switch {
-	case a.exchange != nil && d.stands(x, a.exchange, a.Node, a.own, a.other) != nil:
+	case !d.proves(x, a.Node):
 		return true
-	case a.exchange == nil && (!d.proves(x, a.Node) || a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil):
+	case a.exchange == nil && a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil:
+		return true
+	case a.exchange != nil && (d.stands(x, a.exchange, a.Node, a.own, a.other) != nil || a.exchange.PQUnmet() != nil || a.exchange.AuthUnmet() != nil):
 		return true
 	case slices.ContainsFunc(a.local, func(used trustdoc.DeviceSigner) bool {
 		return !slices.ContainsFunc(local, func(key trustdoc.DeviceSigner) bool { return key.Public().Equal(used.Public()) })
@@ -562,7 +564,7 @@ func (d *direct) setOwners(x *trustdoc.Index) {
 	}
 }
 
-// published stops each attempt that the trust document now in force forbids, and forgets the nodes it no longer has
+// published stops each attempt that the trust document or the lists now in force forbid, and forgets the nodes that document no longer has
 // the set's mu is held
 func (d *direct) published() {
 	if d == nil {
