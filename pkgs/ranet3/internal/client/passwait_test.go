@@ -47,14 +47,35 @@ func reloadEvents(t *testing.T, bus *events.Bus) <-chan control.Delivery {
 	return following.C()
 }
 
-func followClientReload(t *testing.T, c *Client) <-chan control.Delivery {
+// stopAfterFailure has a test that fails end the pass it holds with release and only then stop c, since the verb that
+// waits for that pass holds the node against the stop
+func stopAfterFailure(t *testing.T, c *Client, release func()) {
 	t.Helper()
-	following := reloadEvents(t, c.events)
 	t.Cleanup(func() {
 		if t.Failed() {
-			within(t, "shutdown after a failed reload", c.BeginStop)
+			release()
+			within(t, "the stop of the node after a failed test", c.BeginStop)
 		}
 	})
+}
+
+// answerAfterFailure has a test that fails answer an offer no stand-in owes, as a reconciler that stops does
+// it follows stopAfterFailure, since the cleanup registered last runs first and the stop waits for this answer
+func answerAfterFailure(t *testing.T, answer chan error) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			(&reconcilerStandIn{answers: []chan error{answer}}).answerAll()
+		}
+	})
+}
+
+// followClientReload is c's daemon.reload events
+// a test that fails answers the tables reconciler still owes an answer before it stops c
+func followClientReload(t *testing.T, c *Client, reconciler *reconcilerStandIn) <-chan control.Delivery {
+	t.Helper()
+	following := reloadEvents(t, c.events)
+	stopAfterFailure(t, c, reconciler.answerAll)
 	return following
 }
 
@@ -105,6 +126,10 @@ func answerReload(t testing.TB, c *Client, answer chan error, err error) {
 func nextReload(t testing.TB, c *Client, following <-chan control.Delivery) (map[string]string, bool) {
 	t.Helper()
 	delivery := awaited(t, "the next daemon.reload event", following)
+	// following passes no other kind, so only a closed stream gives one
+	if delivery.Event.Kind != "daemon.reload" {
+		t.Fatal("the event stream closed ahead of the next daemon.reload event")
+	}
 	return delivery.Event.Attrs, pendingOf(c) != nil
 }
 
@@ -137,7 +162,7 @@ func pendingReloadOf(t *testing.T, prepare func(*Client, *reconcilerStandIn, *co
 	writeConfig(t, path, &next)
 	c.SetConfigPath(path)
 	spentWait(c)
-	held.following = followClientReload(t, c)
+	held.following = followClientReload(t, c, reconciler)
 	var result control.Result
 	var err error
 	// the answer the reload outlasts its wait for is held back, so a reload that waits for it never returns
@@ -623,7 +648,7 @@ func TestDownAndDisableEndTheWaitOfAReload(t *testing.T) {
 			writeConfig(t, path, &next)
 			c.SetConfigPath(path)
 			endlessWait(c)
-			following := followClientReload(t, c)
+			following := followClientReload(t, c, reconciler)
 			type answered struct {
 				result control.Result
 				err    error
@@ -657,16 +682,18 @@ func TestDownAndDisableEndTheWaitOfAReload(t *testing.T) {
 	}
 }
 
-// passJudge is a reconciler's switch that judges a start in a pass, which ends when release is closed or its caller leaves
+// passJudge is a reconciler's switch that judges a start in a pass, which ends once release is called or its caller leaves
 type passJudge struct {
-	mu      sync.Mutex
-	asked   []bool
-	started chan struct{}
-	release chan struct{}
+	mu       sync.Mutex
+	asked    []bool
+	started  chan struct{}
+	released chan struct{}
+	release  func()
 }
 
 func newPassJudge() *passJudge {
-	return &passJudge{started: make(chan struct{}, 8), release: make(chan struct{})}
+	released := make(chan struct{})
+	return &passJudge{started: make(chan struct{}, 8), released: released, release: sync.OnceFunc(func() { close(released) })}
 }
 
 func (j *passJudge) enable(wait context.Context, on bool) error {
@@ -682,7 +709,7 @@ func (j *passJudge) enable(wait context.Context, on bool) error {
 		return fmt.Errorf("the start was withdrawn: %w", err)
 	}
 	select {
-	case <-j.release:
+	case <-j.released:
 		return nil
 	case <-wait.Done():
 		return fmt.Errorf("the start was withdrawn: %w", context.Cause(wait))
@@ -701,6 +728,7 @@ func judgedNode(t *testing.T) (*Client, *passJudge) {
 	c, _, _ := downable(t, t.TempDir())
 	judge := newPassJudge()
 	c.SetReconciler(Reconciler{Enable: judge.enable, DropHold: func() {}})
+	stopAfterFailure(t, c, judge.release)
 	return c, judge
 }
 
@@ -719,7 +747,7 @@ func TestUpAndEnableFailWhereTheirWaitEnds(t *testing.T) {
 		}
 		spentWait(c)
 		// the pass itself would succeed, so only the wait's end fails the start
-		close(judge.release)
+		judge.release()
 		before := len(judge.calls())
 		result, err := c.Up(ctx)
 		if !errors.Is(err, errPassWait) || len(result.Acted) != 0 || c.Status().Down == nil {
@@ -738,7 +766,7 @@ func TestUpAndEnableFailWhereTheirWaitEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		spentWait(c)
-		close(judge.release)
+		judge.release()
 		before := len(judge.calls())
 		result, err := c.SetSubsystem(ctx, control.SubsystemReconciler, true)
 		if !errors.Is(err, errPassWait) || len(result.Acted) != 0 || c.subsystemRunning(control.SubsystemReconciler) {
@@ -925,7 +953,7 @@ func TestVerbThatGetsTheNodePastItsWaitStartsNothing(t *testing.T) {
 			t.Errorf("the up in its wait answered %v, want its wait ended for the down", err)
 		}
 		// a start the second up asked for would succeed from here on
-		close(judge.release)
+		judge.release()
 		if err := awaited(t, "the answer of the up behind it", second); !errors.Is(err, errAskedLate) || c.Status().Down == nil {
 			t.Errorf("the up that got the node past its wait answered %v with the node down %t, want it late and the node down", err, c.Status().Down != nil)
 		}
@@ -938,7 +966,7 @@ func TestVerbThatGetsTheNodePastItsWaitStartsNothing(t *testing.T) {
 	})
 	t.Run("an enable of the reconciler", func(t *testing.T) {
 		c, judge := judgedNode(t)
-		close(judge.release)
+		judge.release()
 		if _, err := c.SetSubsystem(ctx, control.SubsystemReconciler, false); err != nil {
 			t.Fatal(err)
 		}
@@ -1198,6 +1226,7 @@ func TestDaemonStopEndsEachWaitAndAPendingReloadAheadOfItsOwnEvent(t *testing.T)
 		c.SetConfigPath(path)
 		endlessWait(c)
 		following := stopEvents(t, bus)
+		stopAfterFailure(t, c, reconciler.answerAll)
 		reloaded := make(chan control.Result, 1)
 		go func() {
 			result, err := c.Reload(ctx)
@@ -1494,7 +1523,7 @@ func TestSignalReloadLeftPendingIsNoFailure(t *testing.T) {
 	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
 	writeConfig(t, path, &next)
 	spentWait(c)
-	following := followClientReload(t, c)
+	following := followClientReload(t, c, reconciler)
 	var err error
 	// the answer the reload outlasts its wait for is held back, so a reload that waits for it never returns
 	within(t, "the reload asked by signal to return once its wait has ended", func() { err = c.ReloadFrom(path) })
@@ -1580,7 +1609,7 @@ func TestReloadsWaitForTheTableBeforeHasWhatItsFirstWaitLeft(t *testing.T) {
 		}
 		return reconciler.setTable(table, overlay, announced)
 	}})
-	following := followClientReload(t, c)
+	following := followClientReload(t, c, reconciler)
 	var err error
 	// the answer to the table before is held back until the reload has returned, so a reload that waits for it never does
 	within(t, "the reload to be refused once its budget has ended", func() { err = c.ReloadFrom(path) })

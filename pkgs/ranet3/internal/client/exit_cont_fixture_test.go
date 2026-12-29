@@ -35,6 +35,7 @@ func contPending(t *testing.T, answer chan error, atOffer error, back chan error
 		stand.answers = append(stand.answers, back)
 		stand.mu.Unlock()
 	})
+	answerAfterFailure(t, answer)
 
 	var problem string
 	c := h.c

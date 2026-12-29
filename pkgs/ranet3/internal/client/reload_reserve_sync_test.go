@@ -54,7 +54,7 @@ func TestReloadReserveSync(t *testing.T) {
 				writeConfig(t, path, &next)
 			}
 
-			following := followClientReload(t, c)
+			following := followClientReload(t, c, tables)
 			reloadCount := func() int {
 				return len(bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.reload" }, 0))
 			}

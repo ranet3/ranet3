@@ -71,6 +71,7 @@ func failedBackOf(t *testing.T, moved bool) *failedBack {
 	}
 	b.holds(t, b.served, b.before, b.after)
 	b.filter.steps = nil
+	stopAfterFailure(t, b.c, b.reconciler.answerAll)
 	return b
 }
 
@@ -263,7 +264,7 @@ func TestLateRestorationAnswerLeavesTheFilterAndRequiresAnotherTable(t *testing.
 			}})
 			refuseTUNMTU(t, c, &next, mtu, nil)
 			writeConfig(t, path, &next)
-			following := followClientReload(t, c)
+			following := followClientReload(t, c, reconciler)
 			var err error
 			within(t, "the reload to be refused once its wait has ended", func() { err = c.ReloadFrom(path) })
 			if !errors.Is(err, mtu) || c.config() != served || reconciler.handed() != 2 {
@@ -325,7 +326,7 @@ func TestWayBackRefusedByTheFilterAheadOfTheTableHandsTheReconcilerNone(t *testi
 	reconciler.answers = []chan error{answerOf(nil)}
 	refuseTUNMTU(t, c, &next, mtu, func() { refuse(stuck) })
 	writeConfig(t, path, &next)
-	following := followClientReload(t, c)
+	following := followClientReload(t, c, reconciler)
 	err := c.ReloadFrom(path)
 	if !errors.Is(err, mtu) || !errors.Is(err, stuck) || c.config() != served {
 		t.Fatalf("the reload answered %v and serves the file before %t, want %v and %v in it and the file before", err, c.config() == served, mtu, stuck)
@@ -574,8 +575,10 @@ func TestPendingReloadRefusedShowsNoEndAheadOfItsRecord(t *testing.T) {
 			}})
 			writeConfig(t, path, &next)
 			spentWait(c)
-			following := followClientReload(t, c)
-			if err := c.ReloadFrom(path); err != nil {
+			following := followClientReload(t, c, reconciler)
+			var err error
+			within(t, "the reload to be left pending once its wait has ended", func() { err = c.ReloadFrom(path) })
+			if err != nil {
 				t.Fatalf("the reload answered %v, want it left pending", err)
 			}
 			if _, pending := nextReload(t, c, following); !pending {
@@ -642,7 +645,7 @@ func TestReloadRefusedWithTheTableBeforeUnansweredShowsNoEnd(t *testing.T) {
 		return reconciler.setTable(table, overlay, announced)
 	}})
 	writeConfig(t, path, &next)
-	following, shown := followClientReload(t, c), shownAtEvents(t, c)
+	following, shown := followClientReload(t, c, reconciler), shownAtEvents(t, c)
 	var err error
 	within(t, "the reload to be refused once its wait has ended", func() { err = c.ReloadFrom(path) })
 	if _, pending := nextReload(t, c, following); !pending || !errors.Is(err, mtu) || !errors.Is(err, stuck) || c.config() != served {

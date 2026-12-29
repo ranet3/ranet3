@@ -205,7 +205,7 @@ func TestReloadReserveWaitRemainingBudget(t *testing.T) {
 	next := *old
 	next.Cap.Table = &kernel.Table{Reconcile: schema.Duration(time.Minute)}
 	writeConfig(t, path, &next)
-	following := followClientReload(t, c)
+	following := followClientReload(t, c, reconciler)
 	answer := make(chan error, 1)
 	reconciler.answers = []chan error{answer}
 
