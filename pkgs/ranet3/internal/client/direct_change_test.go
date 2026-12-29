@@ -485,6 +485,9 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 			near.serves(signedIndex(t, append(m.records(), signedRecord(t, directThird, m.nodes[1].keys, nil))...))
 		},
 		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) { near.lists(strongerKex) },
+		"lists without its PRF": func(_ *testing.T, _ *directMesh, near *directNode) {
+			near.lists(ike.IKESuites{PRF: []string{"sha256"}})
+		},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			m, near, far := directPair(t, 0)

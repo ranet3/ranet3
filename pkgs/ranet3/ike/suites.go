@@ -768,6 +768,14 @@ func (s *Session) SuitesChanged() {
 // so the session deletes the SA and a new handshake under the lists in force replaces it
 var ErrPRFUnlisted = errors.New("ike: cap.crypto ike prf no longer holds the IKE SA's PRF, which no rekey changes")
 
+// PRFUnlisted is ErrPRFUnlisted where the lists in force leave out the PRF of the session's IKE SA, and nil otherwise
+func (s *Session) PRFUnlisted() error {
+	if _, _, prf := s.unlisted(); prf {
+		return ErrPRFUnlisted
+	}
+	return nil
+}
+
 // Suite is the transforms a session's SAs use, each by the name cap.crypto lists it under
 type Suite struct {
 	IKECipher, IKEPRF, IKEKex string
