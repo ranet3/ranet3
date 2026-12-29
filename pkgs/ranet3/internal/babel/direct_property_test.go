@@ -97,7 +97,7 @@ func TestDirectHoldFollowsOutages(t *testing.T) {
 			now = start.Add(delay)
 			s.sweepExpiredLocked(now)
 			wantHop(ht, s, key, transit)
-			h.Ready()
+			echoed(h)
 			end := start.Add(time.Duration(seconds) * time.Second)
 			if now.Before(end) {
 				s.sweepExpiredLocked(end.Add(-1))
@@ -113,12 +113,12 @@ func TestDirectHoldFollowsOutages(t *testing.T) {
 			}
 		}
 		h.Unselect(LinkDown)
-		h.Ready()
-		if got := len(directEvents(s, "handoff.ready", "evidence")); got != len(lengths) {
-			ht.Fatalf("unmarked answer changed the ready count to %d", got)
+		echoed(h)
+		if got := len(directEvents(s, "handoff.ready", "")); got != len(lengths) {
+			ht.Fatalf("unmarked echo changed the ready count to %d", got)
 		}
 		h.MarkLinkUp()
-		h.Ready()
+		echoed(h)
 		s.sweepExpiredLocked(now.Add(10*time.Second - 1))
 		wantHop(ht, s, key, transit)
 		s.sweepExpiredLocked(now.Add(10 * time.Second))
@@ -137,18 +137,19 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 		directUpdate(s, transit, key, 96, start)
 		directUpdate(s, h.state, key, 0, start)
 		wantHop(ht, s, key, h.state)
-		var holds, signals, answers []string
+		var holds, signals []string
+		var echoes int
 		var release time.Time
 		var marked, forbidden *PeerHandle
 		check := func() {
 			want := transit
-			if h != forbidden && len(answers) == len(holds) && !now.Before(release) {
+			if h != forbidden && echoes == len(holds) && !now.Before(release) {
 				want = h.state
 			}
 			wantHop(ht, s, key, want)
 			wantDirectHolds(ht, s, holds...)
 			wantDirectSignals(ht, s, signals...)
-			wantDirectReady(ht, s, answers...)
+			wantDirectReady(ht, s, echoes)
 		}
 		lengths := [...]int{10, 20, 40, 80, 160}
 		for step := range 24 {
@@ -162,7 +163,7 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 			}
 			switch action {
 			case 0:
-				if len(answers) == len(holds) {
+				if echoes == len(holds) {
 					length := time.Duration(lengths[min(len(holds), len(lengths)-1)]) * time.Second
 					release = now.Add(length)
 					holds = append(holds, length.String())
@@ -174,15 +175,15 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 				h.MarkLinkUp()
 				marked = h
 			case 2:
-				h.Ready()
-				if len(answers) < len(holds) && h == marked {
-					answers = append(answers, "ike_answer")
+				echoed(h)
+				if echoes < len(holds) && h == marked {
+					echoes++
 				}
 			case 3:
 				h.MarkLinkUp()
-				h.Ready()
-				if len(answers) < len(holds) {
-					answers = append(answers, "ike_answer")
+				echoed(h)
+				if echoes < len(holds) {
+					echoes++
 				}
 			case 4, 5:
 				old := h
@@ -195,7 +196,7 @@ func TestDirectRegistrationLifecycle(t *testing.T) {
 				old.Unselect(AddressRemoved)
 				old.Unselect(SessionForbidden)
 				old.MarkLinkUp()
-				old.Ready()
+				echoed(old)
 				old.Close()
 			case 6:
 				h.Unselect(SessionForbidden)
@@ -580,7 +581,7 @@ func TestDirectAdvertisementsMatchSpeakerWithoutDirectLink(t *testing.T) {
 				h.Unselect(LinkDown)
 			case 5:
 				h.MarkLinkUp()
-				h.Ready()
+				echoed(h)
 			case 3:
 				for j, speaker := range []*Speaker{s, ref} {
 					n := neighbors[peer][j]

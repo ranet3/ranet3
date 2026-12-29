@@ -176,11 +176,11 @@ func TestDirectSignalAfterSilentLoss(t *testing.T) {
 	*now = now.Add(20 * time.Second)
 	s.sweepExpiredLocked(*now)
 	wantHop(t, s, key, transit)
-	wantDirectReady(t, s)
+	wantDirectReady(t, s, 0)
 	h.MarkLinkUp()
-	h.Ready()
+	echoed(h)
 	wantHop(t, s, key, h.state)
-	wantDirectReady(t, s, "ike_answer")
+	wantDirectReady(t, s, 1)
 	wantDirectSignals(t, s, "link_down")
 }
 
@@ -195,8 +195,8 @@ func TestDirectTimeoutAcrossReady(t *testing.T) {
 	h.state.lastHelloHold -= time.Hour
 	directUpdate(s, h.state, key, 0, *now)
 	wantDirectHolds(t, s, "10s")
-	h.Ready()
-	wantDirectReady(t, s, "ike_answer")
+	echoed(h)
+	wantDirectReady(t, s, 1)
 	s.sweepExpiredLocked(*now)
 	wantDirectHolds(t, s, "10s")
 	renewDirect(s, h.state, 1)
@@ -214,7 +214,7 @@ func TestDirectTimeoutAcrossReady(t *testing.T) {
 	wantHop(t, s, key, transit)
 	renewDirect(s, h.state, 2)
 	wantHop(t, s, key, h.state)
-	wantDirectReady(t, s, "ike_answer")
+	wantDirectReady(t, s, 1)
 }
 
 // The session of the last ordinary route closes. A retraction then carries this node's own router-id whether a direct route is left or not, so the
@@ -311,7 +311,7 @@ func TestDirectReplacedHandleCannotChangeTheNewSession(t *testing.T) {
 	defer replacement.Close()
 	h.Unselect(LinkDown)
 	h.MarkLinkUp()
-	h.Ready()
+	echoed(h)
 	if s.Stats().Handoff.Holddowns != 0 {
 		t.Fatal("retired session started a hold")
 	}
@@ -391,7 +391,7 @@ func TestDirectTimeoutAtDetach(t *testing.T) {
 					t.Fatalf("got %d neighbor downs, want %d", got, downs)
 				}
 				directUpdate(s, r.state, key, 0, *now)
-				wantDirectReady(t, s)
+				wantDirectReady(t, s, 0)
 				if loss == "waiting" {
 					wantDirectSignals(t, s, "link_down")
 				} else {
@@ -420,8 +420,8 @@ func TestDirectTimeoutAtDetach(t *testing.T) {
 				if loss == "waiting" {
 					wantHop(t, s, key, transit)
 					r.MarkLinkUp()
-					r.Ready()
-					wantDirectReady(t, s, "ike_answer")
+					echoed(r)
+					wantDirectReady(t, s, 1)
 				}
 				wantHop(t, s, key, r.state)
 			})
@@ -444,10 +444,10 @@ func TestDirectReplacementKeepsOutage(t *testing.T) {
 				h.MarkLinkUp()
 				stamp := queueDirectHello(t, s, h.state)
 				*now = start.Add(time.Second)
-				var ready []string
+				var ready int
 				if evidence == "early" {
-					h.Ready()
-					ready = []string{"ike_answer"}
+					echoed(h)
+					ready = 1
 				}
 				*now = start.Add(2 * time.Second)
 				switch via {
@@ -460,7 +460,7 @@ func TestDirectReplacementKeepsOutage(t *testing.T) {
 					directUpdate(s, o.state, key, 32, *now)
 					o.Unselect(LinkDown)
 					o.MarkLinkUp()
-					o.Ready()
+					echoed(o)
 					wantHop(t, s, key, o.state)
 					o.state.lastHelloHold -= time.Hour
 					s.sweepExpiredLocked(*now)
@@ -481,10 +481,10 @@ func TestDirectReplacementKeepsOutage(t *testing.T) {
 					t.Fatalf("replacement wakes at %s from loss, want 10s", due.Sub(start))
 				}
 				echoDirect(s, r.state, stamp)
-				r.Ready()
+				echoed(r)
 				h.MarkLinkUp()
-				r.Ready()
-				wantDirectReady(t, s, ready...)
+				echoed(r)
+				wantDirectReady(t, s, ready)
 				*now = start.Add(10*time.Second - 1)
 				s.sweepExpiredLocked(*now)
 				wantHop(t, s, key, transit)
@@ -494,14 +494,14 @@ func TestDirectReplacementKeepsOutage(t *testing.T) {
 					wantHop(t, s, key, transit)
 					r.MarkLinkUp()
 					echoDirect(s, r.state, stamp)
-					h.Ready()
+					echoed(h)
 					h.Unselect(AddressRemoved)
-					wantDirectReady(t, s)
+					wantDirectReady(t, s, 0)
 					wantHop(t, s, key, transit)
-					r.Ready()
+					echoed(r)
 				}
 				wantHop(t, s, key, r.state)
-				wantDirectReady(t, s, "ike_answer")
+				wantDirectReady(t, s, 1)
 				wantDirectSignals(t, s, "link_down")
 				wantDirectHolds(t, s, "10s")
 				r.Unselect(AddressRemoved)
@@ -522,7 +522,7 @@ func TestDirectReplacementAfterDeadlineBeforeSweep(t *testing.T) {
 			h.Unselect(LinkDown)
 			h.MarkLinkUp()
 			if state == "ready" {
-				h.Ready()
+				echoed(h)
 				*now = now.Add(11 * time.Second)
 			} else {
 				*now = now.Add(10 * time.Second)
@@ -533,14 +533,14 @@ func TestDirectReplacementAfterDeadlineBeforeSweep(t *testing.T) {
 				t.Fatal("replacement inherited an elapsed deadline")
 			}
 			if state == "waiting" {
-				r.Ready()
-				wantDirectReady(t, s)
+				echoed(r)
+				wantDirectReady(t, s, 0)
 				wantHop(t, s, key, transit)
 				r.MarkLinkUp()
-				r.Ready()
+				echoed(r)
 			}
 			wantHop(t, s, key, r.state)
-			wantDirectReady(t, s, "ike_answer")
+			wantDirectReady(t, s, 1)
 			wantDirectHolds(t, s, "10s")
 		})
 	}
@@ -559,7 +559,7 @@ func TestDirectRepeatedReplacementKeepsBackoff(t *testing.T) {
 		holds = append(holds, length.String())
 		h.Unselect(LinkDown)
 		h.MarkLinkUp()
-		h.Ready()
+		echoed(h)
 		*now = start.Add(time.Second)
 		h = addDirectPath(t, s, h.state.peer.ID, h.state.identity)
 		directUpdate(s, h.state, key, 0, *now)
@@ -585,7 +585,7 @@ func TestDirectDetachedHistoryAtReset(t *testing.T) {
 				*now = start.Add(time.Minute)
 				if state == "ready" {
 					h.MarkLinkUp()
-					h.Ready()
+					echoed(h)
 				}
 				h.Close()
 				*now = start.Add(gap)
@@ -598,10 +598,10 @@ func TestDirectDetachedHistoryAtReset(t *testing.T) {
 					r.Unselect(AddressRemoved)
 					wantDirectHolds(t, s, "10s")
 					r.MarkLinkUp()
-					r.Ready()
+					echoed(r)
 				}
 				wantHop(t, s, key, r.state)
-				wantDirectReady(t, s, "ike_answer")
+				wantDirectReady(t, s, 1)
 				r.Unselect(LinkDown)
 				length := 10 * time.Second
 				if gap < 10*time.Minute {
@@ -609,7 +609,7 @@ func TestDirectDetachedHistoryAtReset(t *testing.T) {
 				}
 				wantDirectHolds(t, s, "10s", length.String())
 				r.MarkLinkUp()
-				r.Ready()
+				echoed(r)
 				*now = now.Add(length - 1)
 				s.sweepExpiredLocked(*now)
 				wantHop(t, s, key, transit)
@@ -671,18 +671,18 @@ func TestDirectHistorySeparatesPathsAndNodes(t *testing.T) {
 	s.sweepExpiredLocked(*now)
 	wantHop(t, s, key, transit)
 	a.MarkLinkUp()
-	a.Ready()
+	echoed(a)
 	wantHop(t, s, key, a.state)
 	a.Unselect(LinkDown)
 	wantHop(t, s, key, transit)
 	b.MarkLinkUp()
-	b.Ready()
+	echoed(b)
 	wantHop(t, s, key, b.state)
 	c = addDirectPath(t, s, id, directIdentity(2))
 	directUpdate(s, c.state, other, 0, *now)
 	wantHop(t, s, other, nil)
 	c.MarkLinkUp()
-	c.Ready()
+	echoed(c)
 	wantHop(t, s, other, c.state)
 	wantDirectHolds(t, s, "10s", "10s", "10s", "20s")
 }
@@ -730,10 +730,10 @@ func TestDirectHistoryFollowsListedNodes(t *testing.T) {
 					s.sweepExpiredLocked(*now)
 					wantHop(t, s, key, transit)
 					r.MarkLinkUp()
-					r.Ready()
-					wantDirectReady(t, s, "ike_answer")
+					echoed(r)
+					wantDirectReady(t, s, 1)
 				} else {
-					wantDirectReady(t, s)
+					wantDirectReady(t, s, 0)
 				}
 				wantHop(t, s, key, r.state)
 				wantDirectHolds(t, s, "10s")
@@ -767,7 +767,7 @@ func TestDirectEvidenceAfterWithdrawal(t *testing.T) {
 				s.sweepExpiredLocked(*now)
 				wantHop(t, s, key, transit)
 				h.MarkLinkUp()
-				h.Ready()
+				echoed(h)
 				wantHop(t, s, key, h.state)
 				return
 			}
@@ -775,11 +775,11 @@ func TestDirectEvidenceAfterWithdrawal(t *testing.T) {
 				h = addDirectPath(t, s, id, remote)
 			}
 			h.MarkLinkUp()
-			h.Ready()
+			echoed(h)
 			if action == "close" {
-				wantDirectReady(t, s, "ike_answer")
+				wantDirectReady(t, s, 1)
 			} else {
-				wantDirectReady(t, s)
+				wantDirectReady(t, s, 0)
 			}
 			directUpdate(s, h.state, key, 0, *now)
 			wantHop(t, s, key, transit)
@@ -1250,10 +1250,24 @@ func directEvents(s *Speaker, kind, field string) []string {
 	return values
 }
 
-func wantDirectReady(t tester, s *Speaker, evidence ...string) {
+func wantDirectReady(t tester, s *Speaker, times int) {
 	t.Helper()
-	if got := directEvents(s, "handoff.ready", "evidence"); !slices.Equal(got, evidence) {
-		t.Fatalf("ready evidence %q, want %q", got, evidence)
+	if got := len(directEvents(s, "handoff.ready", "")); got != times {
+		t.Fatalf("a link proved itself %d times, want %d", got, times)
+	}
+}
+
+// echoed is the evidence of an echo to a Hello queued since the last mark, without the IHU that brings it, whose expiry the test would then have to follow.
+func echoed(h *PeerHandle) {
+	s := h.speaker
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := h.directLocked(); d != nil && d.waiting && d.marked {
+		now, clock := s.clock.read()
+		defer s.routes.at(clock)()
+		s.directReady(h.state, now)
+		s.routes.recomputeNeighbor(h.state, now)
+		s.wake()
 	}
 }
 
@@ -1292,8 +1306,8 @@ func TestDirectOutageNeedsTimeAndEvidence(t *testing.T) {
 	directUpdate(s, h.state, key, 0, *now)
 	h.MarkLinkUp()
 	h.Unselect(LinkDown)
-	h.Ready()
-	wantDirectReady(t, s)
+	echoed(h)
+	wantDirectReady(t, s, 0)
 	wantHop(t, s, key, transit)
 	if !s.deadlineLocked().Equal(now.Add(10 * time.Second)) {
 		t.Fatal("first hold has no wake at 10 seconds")
@@ -1301,10 +1315,10 @@ func TestDirectOutageNeedsTimeAndEvidence(t *testing.T) {
 	*now = now.Add(2 * time.Second)
 	h.MarkLinkUp()
 	h.Unselect(AddressRemoved)
-	h.Ready()
-	wantDirectReady(t, s)
+	echoed(h)
+	wantDirectReady(t, s, 0)
 	h.MarkLinkUp()
-	h.Ready()
+	echoed(h)
 	wantHop(t, s, key, transit)
 	*now = now.Add(8 * time.Second)
 	s.sweepExpiredLocked(*now)
@@ -1316,17 +1330,17 @@ func TestDirectOutageNeedsTimeAndEvidence(t *testing.T) {
 	if due := s.deadlineLocked(); !due.IsZero() && !due.After(*now) {
 		t.Fatal("elapsed hold still wakes the speaker")
 	}
-	h.Ready()
-	wantDirectReady(t, s, "ike_answer")
+	echoed(h)
+	wantDirectReady(t, s, 1)
 	wantHop(t, s, key, transit)
 	h.MarkLinkUp()
-	h.Ready()
+	echoed(h)
 	wantHop(t, s, key, h.state)
-	h.Ready()
+	echoed(h)
 	wantDirectSignals(t, s, "link_down", "address_removed", "link_down")
 	stats := s.Stats().Handoff
 	if stats.Holddowns != 2 || stats.Signaled["link_down"] != 2 || stats.Signaled["address_removed"] != 1 ||
-		!slices.Equal(directEvents(s, "handoff.ready", "evidence"), []string{"ike_answer", "ike_answer"}) ||
+		len(directEvents(s, "handoff.ready", "")) != 2 ||
 		!slices.Equal(directEvents(s, "handoff.holddown", "duration"), []string{"10s", "20s"}) {
 		t.Fatalf("wrong outage records %+v", stats)
 	}
@@ -1380,12 +1394,12 @@ func TestDirectEchoWindowStartsAtLatestMark(t *testing.T) {
 	echoDirect(s, r.state, unmarked)
 	echoDirect(s, r.state, first)
 	echoDirect(s, h.state, fresh)
-	wantDirectReady(t, s)
+	wantDirectReady(t, s, 0)
 	wantHop(t, s, key, transit)
 	h.MarkLinkUp()
 	h.Close()
 	echoDirect(s, r.state, fresh)
-	wantDirectReady(t, s, "babel_echo")
+	wantDirectReady(t, s, 1)
 	wantHop(t, s, key, r.state)
 	wantDirectHolds(t, s, "10s")
 }
@@ -1435,10 +1449,10 @@ func TestDirectEchoUsesReceiveSample(t *testing.T) {
 				t.Fatalf("receive sampled the hold clock %d more times", reads)
 			}
 			if tc.ok {
-				wantDirectReady(t, s, "babel_echo")
+				wantDirectReady(t, s, 1)
 				wantHop(t, s, key, h.state)
 			} else {
-				wantDirectReady(t, s)
+				wantDirectReady(t, s, 0)
 				wantHop(t, s, key, transit)
 			}
 		})
@@ -1453,10 +1467,10 @@ func TestDirectEchoChecksSeparateReceiveTimestamp(t *testing.T) {
 	stamp := queueDirectHello(t, s, h.state)
 	for _, recv := range []uint32{stamp - 1, stamp + uint32(3*time.Minute/time.Microsecond) + 1} {
 		s.handlePacketLocked(h.state, s.linkLocal, directEchoPacket(stamp), *now, recv)
-		wantDirectReady(t, s)
+		wantDirectReady(t, s, 0)
 	}
 	echoDirect(s, h.state, stamp)
-	wantDirectReady(t, s, "babel_echo")
+	wantDirectReady(t, s, 1)
 }
 
 func TestDirectEchoPreservesRTT(t *testing.T) {
@@ -1481,9 +1495,9 @@ func TestDirectEchoPreservesRTT(t *testing.T) {
 				t.Fatalf("measured RTT %s, want 8ms", h.state.measuredRTT)
 			}
 			if extra == 0 {
-				wantDirectReady(t, s, "babel_echo")
+				wantDirectReady(t, s, 1)
 			} else {
-				wantDirectReady(t, s)
+				wantDirectReady(t, s, 0)
 			}
 		})
 	}
@@ -1530,11 +1544,11 @@ func TestDirectHelloReservationPairsSamples(t *testing.T) {
 			} else {
 				arrival++
 				echoDirect(s, h.state, stamps[0])
-				wantDirectReady(t, s)
+				wantDirectReady(t, s, 0)
 				arrival = second + 3*time.Minute
 				echoDirect(s, h.state, stamps[1])
 			}
-			wantDirectReady(t, s, "babel_echo")
+			wantDirectReady(t, s, 1)
 		})
 	}
 }
@@ -1555,7 +1569,7 @@ func TestDirectEchoNeedsQueuedHelloAfterLinkUp(t *testing.T) {
 	beforeWrap := queue()
 	h.Unselect(AddressRemoved)
 	echo(h.state, beforeWrap, true)
-	wantDirectReady(t, s)
+	wantDirectReady(t, s, 0)
 	h.MarkLinkUp()
 	at += time.Microsecond
 	first := queue()
@@ -1568,14 +1582,14 @@ func TestDirectEchoNeedsQueuedHelloAfterLinkUp(t *testing.T) {
 		queue()
 	}
 	echo(h.state, first, true)
-	if len(directEvents(s, "handoff.ready", "evidence")) != 0 {
+	if len(directEvents(s, "handoff.ready", "")) != 0 {
 		t.Fatal("accepted a stale, missing or foreign echo")
 	}
 	h.state.lastHelloHold -= time.Hour
 	s.sweepExpiredLocked(*now)
 	echo(h.state, first+1, true)
 	echo(h.state, first+1, true)
-	if s.Stats().Handoff.Holddowns != 1 || !slices.Equal(directEvents(s, "handoff.ready", "evidence"), []string{"babel_echo"}) {
+	if s.Stats().Handoff.Holddowns != 1 || len(directEvents(s, "handoff.ready", "")) != 1 {
 		t.Fatal("timeout restarted the outage or lost the sixteenth stamp")
 	}
 	wantDirectSignals(t, s, "link_down", "address_removed")
@@ -1586,17 +1600,17 @@ func TestDirectEchoNeedsQueuedHelloAfterLinkUp(t *testing.T) {
 	echo(h.state, stale, true)
 	at += 3*time.Minute + time.Microsecond
 	echo(h.state, exact, true)
-	if len(directEvents(s, "handoff.ready", "evidence")) != 1 {
+	if len(directEvents(s, "handoff.ready", "")) != 1 {
 		t.Fatal("accepted a previous wrap or a late echo")
 	}
 	at += directWrap - 3*time.Minute - time.Microsecond
 	echo(h.state, exact, true)
-	wantDirectReady(t, s, "babel_echo")
+	wantDirectReady(t, s, 1)
 	if fresh := queue(); fresh != exact {
 		t.Fatal("expected the new Hello to repeat the old wire timestamp")
 	}
 	echo(h.state, exact, true)
-	wantDirectReady(t, s, "babel_echo", "babel_echo")
+	wantDirectReady(t, s, 2)
 	wantDirectHolds(t, s, "10s", "20s")
 }
 
@@ -1621,7 +1635,7 @@ func TestDirectEchoRestoresForwardingAtTheLaterDeadline(t *testing.T) {
 			s.sweepExpiredLocked(*now)
 			wantHop(t, s, key, transit)
 			echoDirect(s, h.state, stamp)
-			wantDirectReady(t, s, "babel_echo")
+			wantDirectReady(t, s, 1)
 			if echo < 10*time.Second {
 				wantHop(t, s, key, transit)
 				s.sweepExpiredLocked(start.Add(10 * time.Second))
@@ -1653,7 +1667,7 @@ func TestDirectRefusedHelloCannotProveReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.handlePacketLocked(h.state, s.linkLocal, EncodePacket([]RawTLV{EncodeIHU(IHU{Interval: 100, RxCost: 96, HasTS: true, OriginTS: hello.TxTS})}), now, nowMicros())
-	if len(directEvents(s, "handoff.ready", "evidence")) != 0 {
+	if len(directEvents(s, "handoff.ready", "")) != 0 {
 		t.Fatal("echo of refused Hello counted")
 	}
 	refusing.Store(false)
@@ -1670,9 +1684,9 @@ func TestDirectRefusedHelloCannotProveReadiness(t *testing.T) {
 		t.Fatal("expected reservation refusal with a full history")
 	}
 	echoDirect(s, h.state, uint32(at/time.Microsecond))
-	wantDirectReady(t, s)
+	wantDirectReady(t, s, 0)
 	echoDirect(s, h.state, oldest)
-	wantDirectReady(t, s, "babel_echo")
+	wantDirectReady(t, s, 1)
 }
 
 func TestDirectFirstPacketAfterTimeoutWithdrawsEveryRoute(t *testing.T) {
@@ -2344,7 +2358,7 @@ func TestDirectForbiddenSessionEndsWithoutAHold(t *testing.T) {
 		wantHop(t, s, key, transit)
 
 		h.MarkLinkUp()
-		h.Ready()
+		echoed(h)
 		renewDirect(s, h.state, 1)
 		directUpdate(s, h.state, key, 0, *now)
 		*now = now.Add(directHold)
@@ -2358,7 +2372,7 @@ func TestDirectForbiddenSessionEndsWithoutAHold(t *testing.T) {
 		directUpdate(s, r.state, key, 0, *now)
 		wantHop(t, s, key, r.state)
 		wantDirectHolds(t, s)
-		wantDirectReady(t, s)
+		wantDirectReady(t, s, 0)
 		wantDirectSignals(t, s, "session_forbidden")
 		if got := s.Stats().Handoff.Signaled; len(got) != 1 || got["session_forbidden"] != 1 {
 			t.Fatalf("counted losses %v", got)
@@ -2377,10 +2391,10 @@ func TestDirectHoldGoesOnThroughAForbiddenSession(t *testing.T) {
 			directUpdate(s, h.state, key, 0, *now)
 			h.Unselect(LinkDown)
 			h.MarkLinkUp()
-			var ready []string
+			var ready int
 			if answered {
-				h.Ready()
-				ready = []string{"ike_answer"}
+				echoed(h)
+				ready = 1
 			}
 			*now = start.Add(2 * time.Second)
 			h.Unselect(SessionForbidden)
@@ -2397,11 +2411,11 @@ func TestDirectHoldGoesOnThroughAForbiddenSession(t *testing.T) {
 			if !answered {
 				wantHop(t, s, key, transit)
 				r.MarkLinkUp()
-				r.Ready()
-				ready = []string{"ike_answer"}
+				echoed(r)
+				ready = 1
 			}
 			wantHop(t, s, key, r.state)
-			wantDirectReady(t, s, ready...)
+			wantDirectReady(t, s, ready)
 			wantDirectHolds(t, s, "10s")
 			r.Unselect(LinkDown)
 			wantDirectHolds(t, s, "10s", "20s")
@@ -2426,7 +2440,7 @@ func TestDirectLossAfterAForbiddenSessionStartsItsHold(t *testing.T) {
 		s.sweepExpiredLocked(*now)
 		wantHop(t, s, key, transit)
 		r.MarkLinkUp()
-		r.Ready()
+		echoed(r)
 		wantHop(t, s, key, r.state)
 	}
 }
@@ -2446,7 +2460,7 @@ func TestDirectHandleHoldsOwnedRoute(t *testing.T) {
 		{"held after answer", func(_ *Speaker, h *PeerHandle, _ *time.Time) {
 			h.Unselect(LinkDown)
 			h.MarkLinkUp()
-			h.Ready()
+			echoed(h)
 		}, true},
 		{"last moment", func(s *Speaker, h *PeerHandle, now *time.Time) {
 			*now = s.routes.route(h.state, key).expiresAt.Add(-1)
@@ -2524,12 +2538,12 @@ func TestDirectStatFollowsLinkAndRoutes(t *testing.T) {
 		{"one retracted", 0, func() { directUpdate(s, h.state, second, MetricInfinity, *now) }, DirectStat{Hosts: 1, InUse: 1}},
 		{"link down", 0, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 10 * time.Second, Waiting: true}},
 		{"link up", 4 * time.Second, h.MarkLinkUp, DirectStat{Hosts: 1, Hold: 10 * time.Second, Left: 6 * time.Second, Waiting: true}},
-		{"proved", 11 * time.Second, h.Ready, DirectStat{Hosts: 1, InUse: 1, Hold: 10 * time.Second}},
+		{"proved", 11 * time.Second, func() { echoed(h) }, DirectStat{Hosts: 1, InUse: 1, Hold: 10 * time.Second}},
 		{"second loss", 20 * time.Second, func() { h.Unselect(LinkDown) }, DirectStat{Hosts: 1, Hold: 20 * time.Second, Left: 20 * time.Second, Waiting: true}},
 		{"ten minutes without another", 20*time.Second + directReset, func() {
 			directUpdate(s, h.state, first, 0, *now)
 			h.MarkLinkUp()
-			h.Ready()
+			echoed(h)
 		}, DirectStat{Hosts: 1, InUse: 1}},
 		{"closed", 20*time.Second + directReset, h.Close, DirectStat{}},
 	} {
@@ -2589,7 +2603,7 @@ func TestDirectReadyAfterDeadlineNeedsNoSweep(t *testing.T) {
 	h.MarkLinkUp()
 	*now = now.Add(11 * time.Second)
 	wantHop(t, s, key, transit)
-	h.Ready()
+	echoed(h)
 	wantHop(t, s, key, h.state)
 }
 
@@ -2658,7 +2672,7 @@ func TestDirectDetachedHistoryExpiresOnSweep(t *testing.T) {
 			w.Unselect(LinkDown)
 			*now = loss.Add(time.Second)
 			a.MarkLinkUp()
-			a.Ready()
+			echoed(a)
 			*now = loss.Add(2 * time.Second)
 			a.Close()
 			w.Close()
@@ -2711,9 +2725,9 @@ func TestDirectReadyAtUnsweptDeadline(t *testing.T) {
 				*now = end
 			}
 			wantHop(t, s, key, transit)
-			wantDirectReady(t, s)
-			h.Ready()
-			wantDirectReady(t, s, "ike_answer")
+			wantDirectReady(t, s, 0)
+			echoed(h)
+			wantDirectReady(t, s, 1)
 
 			if when == "before" {
 				wantHop(t, s, key, transit)
@@ -2749,11 +2763,11 @@ func TestDirectEchoRejectsEmptySlotEarlyAfterBoot(t *testing.T) {
 
 	h.MarkLinkUp()
 	echoDirect(s, h.state, 0)
-	wantDirectReady(t, s)
+	wantDirectReady(t, s, 0)
 	wantHop(t, s, key, transit)
 
 	stamp := queueDirectHello(t, s, h.state)
 	echoDirect(s, h.state, stamp)
-	wantDirectReady(t, s, "babel_echo")
+	wantDirectReady(t, s, 1)
 	wantHop(t, s, key, h.state)
 }
