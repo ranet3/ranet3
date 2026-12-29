@@ -142,6 +142,9 @@ func TestAttemptMeetsOverTheSocket(t *testing.T) {
 			if string(first.Raw) != string(request) || first.Endpoint.Local() != at || first.Endpoint.AddrPort() != netip.AddrPortFrom(at, dialing.port) {
 				t.Errorf("the attempt got %x at %s from %s", first.Raw, first.Endpoint.Local(), first.Endpoint)
 			}
+			if on, err := net.InterfaceByIndex(first.Interface); err != nil || on.Flags&net.FlagLoopback == 0 {
+				t.Errorf("the request came in on interface %d, want that of the loopback: %v", first.Interface, err)
+			}
 			answer := []byte("answer")
 			if err := answering.SendIKETo(append(ikeMessage(7, 8), answer...), first.Endpoint); err != nil {
 				t.Fatal(err)
