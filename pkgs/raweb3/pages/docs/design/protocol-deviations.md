@@ -435,10 +435,9 @@ message under the keys of the handshake comes:
 - An attempt has one handshake, and ahead of it at most one request whose key
   exchange group is refused. Each copy of that request draws the refusal again.
 - A repeat of the answered request draws the answer again within the octets of
-  the repeats, that notification aside, and at most 20 times. A repeat from
-  another address or port draws it there, within the octets that came from there
-  and at most 20 times for all of them together, as in
-  [every `IKE_SA_INIT` exchange](limits.md#ike).
+  the repeats, that notification aside, and at most 20 times.
+- A message of the handshake from another address or port, or to another address
+  of this end, draws nothing and moves nothing.
 - A node answers one attempt of another node at a time, and the next one 10
   seconds after it took the last at the earliest.
 
@@ -450,7 +449,10 @@ secret. Its half-open SA takes a place among
 ## Endpoint updates
 
 In `Run`, a session the peer opened follows its peer, and one this node dialed
-does only while its `NAT` is `none`, as given below. A session that follows
+does only while its `NAT` is `none`, as given below. A
+[direct session](../routing.md#direct-sessions) follows its peer at neither end,
+whichever of the two dialed. It answers a request from another address there, as
+RFC 7296 section 2.11 requires, and stays where it is. A session that follows
 learns where its peer is from an IKE message whose integrity protection
 validates and that is new, unless it came on a replaced IKE SA kept past this
 end's Delete or is a request on a replaced IKE SA that kept an answer for the

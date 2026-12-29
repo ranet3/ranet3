@@ -149,7 +149,11 @@ type link struct {
 	refused error
 }
 
-var linkAway = netip.MustParseAddr("192.0.2.4")
+var (
+	linkAway = netip.MustParseAddr("192.0.2.4")
+	// linkElsewhere is an address on the link that no attempt names and neither node holds
+	linkElsewhere = netip.MustParseAddr("192.0.2.9")
+)
 
 func newLink(t *testing.T, listens bool, configure func(*ResponderConfig)) *link {
 	t.Helper()
@@ -317,6 +321,118 @@ func TestAttemptLeadsToASession(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// strayed has the first message of exchange that the node at from asks with arrive from linkElsewhere in its place, and returns what sends it
+// the messages from there on are lost, and so are those to linkElsewhere
+func (l *link) strayed(t *testing.T, hub *transport.OverlayHub, exchange ExchangeType, from, to netip.Addr) (send func()) {
+	t.Helper()
+	var first []byte
+	asks := func(c crossing) bool { return c.from == from && c.exchange == exchange && !c.answer }
+	l.within(func() {
+		l.tap = func(c crossing, message []byte) {
+			if asks(c) && first == nil {
+				first = bytes.Clone(message)
+			}
+		}
+		l.rule = func(c crossing) error {
+			if asks(c) || c.to == linkElsewhere {
+				return errLost
+			}
+			return nil
+		}
+	})
+	return func() {
+		t.Helper()
+		synctest.Wait()
+		var message []byte
+		l.within(func() { message = first })
+		if message == nil {
+			t.Fatalf("the node at %s sent no message of exchange %d", from, exchange)
+		}
+		mux, err := hub.NewMuxFrom(pairOf(linkElsewhere, to))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mux.Close()
+		if err := mux.SendIKE(message); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+	}
+}
+
+// a session on the link stays at the two addresses of its attempt, at either end: a request of its peer's that comes from elsewhere is answered there, and nothing else goes there
+func TestSessionOnTheLinkFollowsItsPeerNowhere(t *testing.T) {
+	for _, dialer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the dialing end stays %v", dialer), bubble.Run(func(t *testing.T) {
+			l := newLink(t, false, asConfigured)
+			ended := l.attempt(t, t.Context())
+			near, err := InitiateContext(t.Context(), l.config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			far := <-ended
+			if far.err != nil {
+				t.Fatal(far.err)
+			}
+			runSession(t, near)
+			runSession(t, far.session)
+			synctest.Wait()
+			stays, peer, hub, from, to := far.session, near, l.near, linkNear, linkFar
+			if dialer {
+				stays, peer, hub, from, to = near, far.session, l.far, linkFar, linkNear
+			}
+			stored := stays.Mux().Endpoint()
+			send := l.strayed(t, hub, INFORMATIONAL, from, to)
+			peer.Probe()
+			send()
+			var there []crossing
+			for _, c := range l.messages() {
+				if c.to == linkElsewhere {
+					there = append(there, c)
+				}
+			}
+			if len(there) != 1 || !there[0].answer {
+				t.Errorf("%v went elsewhere, want one answer", there)
+			}
+			if got := stays.Mux().Endpoint(); !transport.SamePeer(got, stored) {
+				t.Errorf("the session moved to %s, want %s", got, stored)
+			}
+		}))
+	}
+}
+
+// an IKE_AUTH that comes from elsewhere than the tagged request draws nothing and leads to no session, and the one from the pair's address does
+func TestAttemptTakesItsPairThroughTheHandshake(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		l := newLink(t, false, asConfigured)
+		send := l.strayed(t, l.near, IKE_AUTH, linkNear, linkFar)
+		ended := l.attempt(t, t.Context())
+		dialed := make(chan *Session, 1)
+		go func() {
+			near, err := InitiateContext(t.Context(), l.config())
+			if err != nil {
+				t.Errorf("the dial ended with %v", err)
+			}
+			dialed <- near
+		}()
+		send()
+		if sent := l.answered(IKE_AUTH); len(sent) != 0 || len(ended) != 0 {
+			t.Fatalf("an IKE_AUTH from elsewhere drew %v, and the attempt is over %v", sent, len(ended) != 0)
+		}
+		l.setRule(nil)
+		far, near := <-ended, <-dialed
+		if far.err != nil || near == nil {
+			t.Fatalf("the attempt ended with %v, want a session", far.err)
+		}
+		defer near.Mux().Close()
+		defer far.session.Mux().Close()
+		if got, want := far.session.Mux().Endpoint().AddrPort(), pairOf(linkFar, linkNear).Remote; got != want {
+			t.Errorf("the session is with %s, want %s", got, want)
+		}
+	})(t)
 }
 
 // each row is who answers an IKE_SA_INIT request on the link by where it comes from and its tag, while an attempt expects one and once the attempt ended
