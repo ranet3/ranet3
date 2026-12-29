@@ -4,6 +4,9 @@
 package client
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -29,6 +32,19 @@ var (
 )
 
 const directPort = 13000
+
+func seededKey(seed byte) ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
+}
+
+func seededMLDSA(t *testing.T, seed byte) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), bytes.Repeat([]byte{seed}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
 
 // signedRecord is a node of a trust document that enrolls keys and holds addresses, one that ends with an asterisk marked shared
 func signedRecord(t testing.TB, node identity.Identity, keys []trustdoc.DeviceSigner, addresses []string, endpoints ...trustdoc.Endpoint) trustdoc.Node {
@@ -89,12 +105,12 @@ func TestDirectSessionUsesTheLinksOtherHostsShare(t *testing.T) {
 	lan4, lan6 := prefixes("192.0.2.10/24"), prefixes("3fff:1::10/64")
 	network := kernel.NetworkState{
 		IPv4: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "lan"}, Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("203.0.113.1")},
-			Links: []kernel.Link{{Name: "lan", Prefixes: lan4}, {Name: "gone", Prefixes: prefixes("192.0.2.77/24")}, {Name: "loopback", Prefixes: prefixes("192.0.2.78/32")}, {Name: "wire", Prefixes: prefixes("203.0.113.1/30")}}},
+			Links: []kernel.Link{{Name: "lan", Prefixes: lan4}, {Name: "gone", Prefixes: prefixes("192.0.2.77/24")}, {Name: "loopback", Prefixes: prefixes("192.0.2.78/32")}, {Name: "wire", Prefixes: prefixes("203.0.113.1/30")}, {Name: "multipoint", Prefixes: prefixes("192.0.2.79/24")}}},
 		IPv6: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "wifi"}, Addresses: []netip.Addr{netip.MustParseAddr("3fff:1::10")},
 			Links: []kernel.Link{{Name: "wifi", Prefixes: lan6}, {Name: "down", Prefixes: prefixes("3fff:2::1/64")}}},
 	}
 	interfaces := linkFlags(map[string]net.Flags{"lan": sharedLink, "wifi": sharedLink, "loopback": net.FlagUp | net.FlagLoopback | net.FlagBroadcast,
-		"wire": net.FlagUp | net.FlagPointToPoint | net.FlagBroadcast, "down": net.FlagBroadcast})
+		"wire": net.FlagUp | net.FlagPointToPoint | net.FlagBroadcast, "multipoint": net.FlagUp | net.FlagMulticast, "down": net.FlagBroadcast})
 	lans4 := handoff.Family{Default: "lan", Links: []handoff.Link{{Name: "lan", Prefixes: lan4}}}
 	lans6 := handoff.Family{Default: "wifi", Links: []handoff.Link{{Name: "wifi", Prefixes: lan6}}}
 	for _, test := range []struct {
@@ -107,7 +123,7 @@ func TestDirectSessionUsesTheLinksOtherHostsShare(t *testing.T) {
 		{"no endpoint of IPv4", []trustdoc.Endpoint{syntheticEndpoint("1", "ip6", nil, directPort)}, handoff.Family{}, lans6},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			key := testSigner(discoveryKey(1))
+			key := testSigner(seededKey(1))
 			c := &Client{network: &fakeNetwork{current: network}, privateKeys: []trustdoc.DeviceSigner{key}, sessions: newSessionSet()}
 			cfg := &config.Config{Node: directSelf, Link: config.Link{Port: directPort}, Overlay: []schema.Prefix{schema.MustPrefix("3fff:f::/48")}}
 			c.serving.Store(&servingState{cfg: cfg, index: signedIndex(t, signedRecord(t, directSelf, []trustdoc.DeviceSigner{key}, nil, test.endpoints...))})
@@ -129,9 +145,9 @@ func TestDirectSessionUsesTheLinksOtherHostsShare(t *testing.T) {
 
 // a key two records hold proves neither node, so it counts at no end, wherever it stands in the lists
 func TestKeysOfOneRecordAloneCount(t *testing.T) {
-	ed := func(seed byte) trustdoc.DeviceSigner { return testSigner(discoveryKey(seed)) }
+	ed := func(seed byte) trustdoc.DeviceSigner { return testSigner(seededKey(seed)) }
 	ml := func(seed byte) trustdoc.DeviceSigner {
-		return trustdoc.DeviceSigner{Algorithm: trustdoc.MLDSA65, Key: discoveryMLDSA(t, seed)}
+		return trustdoc.DeviceSigner{Algorithm: trustdoc.MLDSA65, Key: seededMLDSA(t, seed)}
 	}
 	list := func(keys ...trustdoc.DeviceSigner) []trustdoc.DeviceSigner { return keys }
 	both := []string{"ed25519", "mldsa65"}
@@ -188,9 +204,9 @@ func TestKeysOfOneRecordAloneCount(t *testing.T) {
 func TestSingleAddressesAndEndpointsOfARecord(t *testing.T) {
 	shared, moved := "198.51.100.9*", "192.0.2.99"
 	x := signedIndex(t,
-		signedRecord(t, directSelf, []trustdoc.DeviceSigner{testSigner(discoveryKey(1))}, []string{"2001:db8::1", shared, "198.51.100.1", "2001:db8:1::/48"},
+		signedRecord(t, directSelf, []trustdoc.DeviceSigner{testSigner(seededKey(1))}, []string{"2001:db8::1", shared, "198.51.100.1", "2001:db8:1::/48"},
 			trustdoc.Endpoint{Family: "ip4", Port: directPort + 2}, syntheticEndpoint("7", "ip6", nil, directPort), syntheticEndpoint("3", "ip4", &moved, directPort+1)),
-		signedRecord(t, directPeer, []trustdoc.DeviceSigner{testSigner(discoveryKey(2))}, []string{shared, "2001:db8:1::5"}))
+		signedRecord(t, directPeer, []trustdoc.DeviceSigner{testSigner(seededKey(2))}, []string{shared, "2001:db8:1::5"}))
 	if got, want := addressesOf(x, directSelf), []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("198.51.100.1")}; !slices.Equal(got, want) {
 		t.Errorf("the record has the single addresses %v, want %v", got, want)
 	}

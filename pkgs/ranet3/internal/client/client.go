@@ -100,8 +100,8 @@ type Client struct {
 	peers   sync.WaitGroup
 	// responder is the running acceptPeers, nil while link.listen is off, guarded by dialersMu so it is started and stopped against stopped as dialers are
 	responder *responderRun
-	// speakerRun, discoveryRun and directRun are the running speaker, LAN discovery and direct sessions, each nil while it is stopped, guarded by dialersMu as responder is
-	speakerRun, discoveryRun, directRun *meshRun
+	// speakerRun and directRun are the running speaker and direct sessions, each nil while it is stopped, guarded by dialersMu as responder is
+	speakerRun, directRun *meshRun
 	// stateDir is where the down flag lives, set before the socket or Run can read it
 	// a client nobody gave one refuses down and up
 	stateDir string
@@ -176,7 +176,6 @@ type Client struct {
 	// reload verb re-reads the same file SIGHUP does. Empty until SetConfigPath,
 	// where the verb says so rather than guessing at a path.
 	configPath atomic.Pointer[string]
-	discovery  *discovery
 	// reloadMu runs one reload at a time, so the reconciler takes each cap.table in the order the node stores the files
 	reloadMu sync.Mutex
 	// reloadMu protects the requested selection, replacement signal and counter
@@ -491,7 +490,6 @@ func (c *Client) setInitialTrust(cfg *config.Config, dir string, result TrustRes
 	c.trustDir = dir
 	c.loader = result.Record
 	c.serving.Store(&servingState{cfg: cfg, held: held, index: result.Index, result: frozenTrust(result, held)})
-	c.discovery.signal()
 }
 
 // steeredMTU is the device MTU for sessions carrying packets of up to largest bytes
@@ -604,7 +602,6 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})
-	c.discovery = newDiscovery(c)
 	c.sessions.direct = newDirect(c, babelSpeaker{speaker}, mesh.Demands(c.elsewhere))
 	mesh.SetAnswerSources(answerSources(cfg))
 	startDecision(mesh, cfg)
@@ -717,7 +714,7 @@ func (c *Client) leave() []string {
 	return closed
 }
 
-// syncMesh brings the dialers, the responder, the direct sessions, the speaker and LAN discovery to what the node's place on the mesh asks for
+// syncMesh brings the dialers, the responder, the direct sessions and the speaker to what the node's place on the mesh asks for
 // that is everything the file names while the node is on it and nothing once it is off
 // it waits for each loop it stops to end
 func (c *Client) syncMesh() {
@@ -727,10 +724,9 @@ func (c *Client) syncMesh() {
 	c.syncResponder()
 	c.syncDirect()
 	c.syncSpeaker()
-	c.syncRun(&c.discoveryRun, c.discovery.run)
 }
 
-// onMeshLocked reports whether this node dials, answers, speaks Babel and discovers its links
+// onMeshLocked reports whether this node dials, answers, speaks Babel and makes direct sessions
 // it does until the shutdown starts or somebody takes it down, and c.dialersMu is held
 func (c *Client) onMeshLocked() bool {
 	return !c.stopped && c.downSince.Load() == nil && c.ctx.Err() == nil
@@ -797,7 +793,6 @@ func (c *Client) Close() error {
 	}
 	c.closeOnce.Do(func() {
 		c.cancel()
-		c.discovery.close()
 		hubErr := errors.Join(c.closeHubOnce(), c.sessions.direct.close())
 		var watchErr error
 		if c.network != nil {

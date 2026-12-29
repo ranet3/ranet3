@@ -11,12 +11,6 @@ import "time"
 // line and the record only have to point at them.
 const espDropReportInterval = 10 * time.Second
 
-// discoveryEventInterval bounds events caused by refused datagrams on a link.
-const discoveryEventInterval = 10 * time.Second
-
-// discoveryBindRetryInterval schedules the next attempt after a failed bind.
-const discoveryBindRetryInterval = 10 * time.Second
-
 // drainPatience is how long a drain of the tun lasts before the log and the
 // status tell of it, and how often they look for another reason after that. It
 // ends in far less unless the link's qdisc never runs empty or the sealing
@@ -25,12 +19,6 @@ const drainPatience = time.Second
 
 // seenWait allows for an ordinary retry if selection and handoff leave enough time.
 const seenWait = 3 * time.Second
-
-// the closed reasons of discovery that somebody asked for, which no log line warns of
-const (
-	discoveryOff     = "off"
-	discoveryOffMesh = "this node is off the mesh"
-)
 
 const (
 	// defaultReconnectDelay is how long a dialer waits between attempts unless a test shortens it

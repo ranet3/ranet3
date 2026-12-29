@@ -83,10 +83,6 @@ type trustSource struct{ fakeSource }
 
 func (trustSource) DebugTrust() TrustDebug { return TrustDebug{Path: "synthetic.cose"} }
 
-type discoverySource struct{ fakeSource }
-
-func (discoverySource) DebugDiscovery() DiscoveryInfo { return DiscoveryInfo{} }
-
 type handoffSource struct{ fakeSource }
 
 func (handoffSource) DebugHandoff() []HandoffNode { return nil }
@@ -105,6 +101,7 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugEgress:   {src: egressSource{}},
 		PathDebugEvents:   {src: &eventSource{}},
 		PathDebugExit:     {src: exitSource{}},
+		PathDebugHandoff:  {src: handoffSource{}},
 		PathDebugNetmon:   {src: &netmonSource{}},
 		PathDebugPMTU:     {src: pmtuSource{asked: make(chan string, 1)}, query: "peer=example%2Fbravo"},
 		PathDebugProbe:    {src: &netmonSource{}, method: http.MethodPost, body: `{"all":true}`},
@@ -118,8 +115,6 @@ func TestEveryDebugPathAnswersACallerOtherThanRoot(t *testing.T) {
 		PathDebugTrust:    {src: trustSource{}},
 		PathDebugUpDown:   {src: upDownSource{}},
 	}
-	daemon[PathDebugDiscovery] = debugCall{src: discoverySource{}}
-	daemon[PathDebugHandoff] = debugCall{src: handoffSource{}}
 	paths := maps.Clone(daemon)
 	for path := range DebugPaths() {
 		switch _, listed := paths[path]; {
