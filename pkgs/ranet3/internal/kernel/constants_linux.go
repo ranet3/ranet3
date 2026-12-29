@@ -36,6 +36,9 @@ const (
 	// sourcedDirectSet is the first of the 16 IDs the sourced filter's
 	// transaction gives the direct line's sets
 	sourcedDirectSet = 1
+	// sourcedNextHop is the first of the four register words the direct line
+	// holds the next hop in
+	sourcedNextHop = 4
 	// prioritySourcedTun sends unmarked packets arriving on the tun past the
 	// sourced block once the 5410 target and tun are both live.
 	prioritySourcedTun = 5399

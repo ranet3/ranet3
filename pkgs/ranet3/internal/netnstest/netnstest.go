@@ -79,6 +79,9 @@ const (
 	nfgenmsgSize = 4
 	// nftablesWait bounds each wait for the kernel's answer to a dump of the nftables tables
 	nftablesWait = 5 * time.Second
+	// dumpPage is NLMSG_GOODSIZE, the smallest buffer the kernel dumps by: a 4096 byte page less its skb_shared_info,
+	// under 45 fragments, the most CONFIG_MAX_SKB_FRAGS takes
+	dumpPage = 3328
 	// dadWait bounds waiting for the kernel's IPv6 address routes before a snapshot
 	dadWait = 10 * time.Second
 	dadPoll = 100 * time.Millisecond
@@ -638,6 +641,97 @@ func nftablesTables() ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// dumpAdds is the most bytes the kernel's dump of an expression has past the expression as written, by its name: a
+// bitwise's operation, a counter's counts and their padding, a ct's direction, a dynset's timeout and flags, the number
+// a lookup's anonymous set is made under, whose flags take the place of its ID, and a nat's last address and flags
+var dumpAdds = map[string]int{
+	"bitwise": 8, "cmp": 0, "counter": 32, "ct": 8, "dynset": 24, "fib": 0, "immediate": 0, "lookup": 8, "masq": 0,
+	"meta": 0, "nat": 16, "objref": 0, "payload": 0, "reject": 0, "rt": 0,
+}
+
+// dumpedRule is the most bytes of a dump that the rule written by body, a NEWRULE's, takes
+func dumpedRule(t testing.TB, body []byte) int {
+	t.Helper()
+	// the message's header, and the handles of the rule and of the one ahead of it with their padding
+	size := unix.NLMSG_HDRLEN + len(body) + 2*16
+	for kind, expressions := range netlink.Attributes(body[nfgenmsgSize:]) {
+		if kind != unix.NFTA_RULE_EXPRESSIONS {
+			continue
+		}
+		for _, expression := range netlink.Attributes(expressions) {
+			for kind, value := range netlink.Attributes(expression) {
+				if kind != unix.NFTA_EXPR_NAME {
+					continue
+				}
+				name := unix.ByteSliceToString(value)
+				adds, known := dumpAdds[name]
+				if !known {
+					t.Fatalf("no count of what a dump adds to a %q expression", name)
+				}
+				size += adds
+			}
+		}
+	}
+	return size
+}
+
+// RulesFitAPage fails the test for each rule that bodies, each a NEWRULE's, write that the kernel may dump in more bytes
+// than its smallest buffer holds, since a dump ends at such a rule with no error
+func RulesFitAPage(t testing.TB, bodies [][]byte) {
+	t.Helper()
+	longest := 0
+	for i, body := range bodies {
+		size := dumpedRule(t, body)
+		if size > dumpPage {
+			t.Errorf("rule %d of %d takes up to %d bytes of a dump, more than the %d of its smallest buffer", i+1, len(bodies), size, dumpPage)
+		}
+		longest = max(longest, size)
+	}
+	if longest == 0 {
+		t.Fatal("no rule to measure")
+	}
+	t.Logf("the longest of %d rules takes up to %d bytes of a dump", len(bodies), longest)
+}
+
+// RulesDumpAsCounted fails the test where the kernel dumps a rule in the network namespace of the calling thread in more
+// bytes than dumpedRule counts for it, or a rule that none of bodies writes, or not as many as they do
+func RulesDumpAsCounted(t testing.TB, bodies [][]byte) {
+	t.Helper()
+	named := func(body []byte) (name string) {
+		for kind, value := range netlink.Attributes(body[nfgenmsgSize:]) {
+			if kind == unix.NFTA_RULE_TABLE || kind == unix.NFTA_RULE_CHAIN || kind == unix.NFTA_RULE_USERDATA {
+				name += string(value)
+			}
+		}
+		return name
+	}
+	counted := map[string]int{}
+	for _, body := range bodies {
+		counted[named(body)] = dumpedRule(t, body)
+	}
+	conn, err := netlink.Dial(unix.NETLINK_NETFILTER, netlink.Options{Timeout: nftablesWait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	replies, err := conn.Execute(uint16(unix.NFNL_SUBSYS_NFTABLES)<<8|unix.NFT_MSG_GETRULE, unix.NLM_F_DUMP, []byte{unix.AF_UNSPEC, unix.NFNETLINK_V0, 0, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replies) != len(bodies) {
+		t.Errorf("the kernel dumps %d rules, where %d were written", len(replies), len(bodies))
+	}
+	longest := 0
+	for i, reply := range replies {
+		size, most := unix.NLMSG_HDRLEN+len(reply.Data), counted[named(reply.Data)]
+		if size > most {
+			t.Errorf("rule %d of %d is dumped in %d bytes, counted as %d at most", i+1, len(replies), size, most)
+		}
+		longest = max(longest, size)
+	}
+	t.Logf("the longest of %d rules is dumped in %d bytes", len(replies), longest)
 }
 
 // unfenced refuses a network namespace under root in a process Main did not start outside the namespace its run

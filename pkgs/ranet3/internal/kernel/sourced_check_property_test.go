@@ -364,7 +364,7 @@ func TestSourcedCheckMatchesIndependentModel(t *testing.T) {
 
 // Every line the filter writes for any prefixes and tun the key and a link
 // can hold fits nft's comment, and the direct line reads each address byte in
-// 67 expressions against 16 sets of 256 keys, one for each byte value
+// 43 expressions against 16 sets of 256 keys, one for each byte value
 func TestSourcedLinesFitTheirComments(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		var prefixes []netip.Prefix
@@ -389,8 +389,8 @@ func TestSourcedLinesFitTheirComments(t *testing.T) {
 		}
 	})
 	direct := sourcedDirect(nftables.Table)
-	if len(direct.Expressions) != 67 {
-		t.Errorf("the direct line holds %d expressions, want 67", len(direct.Expressions))
+	if len(direct.Expressions) != 43 {
+		t.Errorf("the direct line holds %d expressions, want 43", len(direct.Expressions))
 	}
 	if len(direct.sets) != 16 {
 		t.Errorf("the direct line reads %d sets, want 16", len(direct.sets))

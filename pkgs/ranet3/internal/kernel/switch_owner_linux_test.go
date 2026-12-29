@@ -259,8 +259,8 @@ func TestNetlinkSwitchLockWithoutAnOwnerIsRefused(t *testing.T) {
 	}
 }
 
-// Where the kernel dumps by the page, a line longer than one in another chain, as the sourced filter holds, hides neither mark, and in
-// a chain of the switch's own it fails the read. Either way an older version's switch outlives the delete.
+// Where the kernel dumps by the page, a line longer than one in another chain, as an older version's sourced filter holds, hides neither
+// mark, and in a chain of the switch's own it fails the read. Either way an older version's switch outlives the delete.
 func TestNetlinkSwitchMarkReadsBesideALineLongerThanAPage(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real nftables path needs root on linux")

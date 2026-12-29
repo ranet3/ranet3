@@ -333,8 +333,13 @@ func sourcedDirectLine(nft *nftables.Conn) nftables.Line {
 	expressions := [][]byte{nftables.RouteNextHop6(nftables.Word(nexthop))}
 	for at := 15; at >= 0; at-- {
 		word, in := uint32(at/4), at%4
-		mask := make([]byte, 4)
-		mask[in] = 0xff
+		if in == 3 {
+			expressions = append(expressions,
+				nftables.NetworkLoadInto(nftables.Word(0), destinationOffset+4*word, 4),
+				nftables.BitwiseInto(nftables.Word(nexthop+word), nftables.Word(1), []byte{0xff, 0xff, 0xff, 0xff}))
+		}
+		mask := make([]byte, 8)
+		mask[in], mask[4+in] = 0xff, 0xff
 		set := nftables.Anonymous(nftables.Table, uint32(16-at), nftables.TypeInteger, 8, 0)
 		var written []nftables.Interval
 		for b := range 256 {
@@ -344,10 +349,8 @@ func sourcedDirectLine(nft *nftables.Conn) nftables.Line {
 		}
 		sets, keys = append(sets, set), append(keys, written)
 		expressions = append(expressions,
-			nftables.NetworkLoadInto(nftables.Word(0), destinationOffset+4*word, 4),
-			nftables.BitwiseInto(nftables.Word(0), nftables.Word(0), mask),
-			nftables.BitwiseInto(nftables.Word(nexthop+word), nftables.Word(1), mask),
-			nftables.LookupFrom(set, nftables.Word(0), false))
+			nftables.BitwiseInto(nftables.Word(0), nftables.Word(2), mask),
+			nftables.LookupFrom(set, nftables.Word(2), false))
 	}
 	expressions = append(expressions, nftables.Expression("counter", nil), nftables.Verdict(nftables.Accept))
 	return nftables.Line{Spec: "ip6 daddr == rt ip6 nexthop counter accept", Expressions: expressions, Then: func(held nftables.Installed) (string, error) {

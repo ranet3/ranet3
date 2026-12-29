@@ -119,14 +119,20 @@ const sourcedDirectSpec = "ip6 daddr == rt ip6 nexthop counter accept"
 // byte's set, which holds a key for each value of the byte in both halves.
 // Each set is bound to the line, which the kernel refuses to change while it
 // is (nf_tables_newsetelem and nf_tables_delsetelem), and an anonymous set
-// takes one lookup (nf_tables_bind_set), so each byte has its own.
+// takes one lookup (nf_tables_bind_set), so each byte has its own. The words
+// of the two stand side by side under one mask, since the line has to fit the
+// smallest buffer the kernel dumps by, NLMSG_GOODSIZE (nftables.TableRules).
 func sourcedDirect(table string) sourcedLine {
-	nexthop := uint32(4)
-	line := sourcedLine{Line: nftables.Line{Spec: sourcedDirectSpec, Expressions: [][]byte{nftables.RouteNextHop6(nftables.Word(nexthop))}}}
+	line := sourcedLine{Line: nftables.Line{Spec: sourcedDirectSpec, Expressions: [][]byte{nftables.RouteNextHop6(nftables.Word(sourcedNextHop))}}}
 	for at := 15; at >= 0; at-- {
 		word, in := uint32(at/4), at%4
-		mask := make([]byte, 4)
-		mask[in] = 0xff
+		if in == 3 {
+			line.Expressions = append(line.Expressions,
+				nftables.NetworkLoadInto(nftables.Word(0), ipv6DestinationOffset+4*word, 4),
+				nftables.BitwiseInto(nftables.Word(sourcedNextHop+word), nftables.Word(1), []byte{0xff, 0xff, 0xff, 0xff}))
+		}
+		mask := make([]byte, 8)
+		mask[in], mask[4+in] = 0xff, 0xff
 		set := sourcedSet{Set: nftables.Anonymous(table, sourcedDirectSet+uint32(15-at), nftables.TypeInteger, 8, 0)}
 		for b := range 256 {
 			key := make([]byte, 8)
@@ -135,10 +141,8 @@ func sourcedDirect(table string) sourcedLine {
 		}
 		line.sets = append(line.sets, set)
 		line.Expressions = append(line.Expressions,
-			nftables.NetworkLoadInto(nftables.Word(0), ipv6DestinationOffset+4*word, 4),
-			nftables.BitwiseInto(nftables.Word(0), nftables.Word(0), mask),
-			nftables.BitwiseInto(nftables.Word(nexthop+word), nftables.Word(1), mask),
-			nftables.LookupFrom(set.Set, nftables.Word(0), false))
+			nftables.BitwiseInto(nftables.Word(0), nftables.Word(2), mask),
+			nftables.LookupFrom(set.Set, nftables.Word(2), false))
 	}
 	line.Expressions = append(line.Expressions, nftables.Expression("counter", nil), nftables.Verdict(nftables.Accept))
 	return line
