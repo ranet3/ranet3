@@ -76,8 +76,9 @@ func directFinal(t *testing.T, answer chan error, atOffer error, active bool) *d
 		old:       view.cfg,
 		next:      &next,
 		offered:   make(chan struct{}),
-		following: followClientReload(t, c),
+		following: followClientReload(t, c, stand),
 	}
+	answerAfterFailure(t, answer)
 	result := frozenTrust(view.result, view.held)
 	result.Index, result.Applies = view.index, true
 	// Simulate first acceptance so only restoration reaches the stand.

@@ -1188,7 +1188,10 @@ func TestPublishExitRunsWithTheClient(t *testing.T) {
 	go func() { ended <- p.c.Run(ctx) }()
 	p.reload(t, publishFar)
 	p.settle(p.stamp(), nil)
-	awaited(t, "the publication", following.C())
+	// following passes no other kind, so only a closed stream gives one
+	if published := awaited(t, "the publication", following.C()); published.Event.Kind != "exit.published" {
+		t.Fatal("the event stream closed ahead of the publication")
+	}
 	p.want(t, "after the pass", publishWant{sids: 2, mtu: 1320})
 	p.reload(t, publishNear)
 	p.want(t, "before the next pass", publishWant{sids: publishRefuses, mtu: 1320, waiting: 1336, owed: true})

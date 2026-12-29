@@ -39,14 +39,6 @@ func TestExitContJoinAfterBothWithdrawalsLose(t *testing.T) {
 				}
 				return false
 			})
-			defer func() {
-				// A failed observation must not strand shutdown waiting for a reply.
-				if t.Failed() {
-					close(c.answer)
-					close(final)
-					close(back)
-				}
-			}()
 
 			node := c.c
 			node.reloadMu.Lock()
