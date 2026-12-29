@@ -674,7 +674,12 @@ type switchManager interface {
 func (r *Reconciler) enterSwitch(asked bool) error {
 	r.sourcesLeft = false
 	manager, ok := r.sw.(switchManager)
-	if !ok || !asked && r.fallbackClear && !manager.managesSwitch() {
+	if !ok {
+		return nil
+	}
+	if !asked && r.fallbackClear && !manager.managesSwitch() {
+		// whatever stands since the pass that let the switch go is not this process's
+		r.switchElsewhere = true
 		return nil
 	}
 	managed, err := manager.claimSwitch(asked)

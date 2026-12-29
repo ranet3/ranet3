@@ -1054,6 +1054,109 @@ func TestStopNamesTheRulesOfASwitchLeftSinceItLetItsOwnGo(t *testing.T) {
 	}
 }
 
+// A stop right behind the pass that deleted the switch and let it go leaves every rule and route beside a switch another process left since,
+// as a stop past a later pass does, and names that switch's rules
+func TestStopBehindThePassThatLetTheSwitchGoLeavesOneLeftSince(t *testing.T) {
+	for _, cause := range []error{nil, errStopped, ErrMeshFailed, ErrStartRefused} {
+		r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
+		if err := r.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if r.letSwitchGo(); k.managed || k.fallback != nil || k.stands() != 0 {
+			t.Fatalf("setup: the pass left the switch %v with %d of its rules and the lock held %v, want none", k.fallback != nil, k.stands(), k.managed)
+		}
+		k.fallback = &fallbackSets{}
+		for _, rule := range standingSwitch {
+			k.rules[rule] = true
+		}
+		rules, routes := maps.Clone(k.rules), maps.Clone(k.routes)
+		if !uplinkSources(k.fakeKernel) || len(routes) == 0 {
+			t.Fatalf("setup: the pass left %d routes and the rules\n%v\nwant a route and 5405 and 5435", len(routes), rules)
+		}
+		if err := r.withdraw(cause); err == nil || !strings.Contains(err.Error(), "priority 5450") || !strings.Contains(err.Error(), ruleCommands) {
+			t.Errorf("the stop for %v was answered %v, want the switch's rules in it and the commands that delete them", cause, err)
+		}
+		if k.fallback == nil || !maps.Equal(k.rules, rules) || !maps.Equal(k.routes, routes) {
+			t.Errorf("the stop for %v left the chains %v, %d routes and the rules\n%v\nwant the chains, %d routes and\n%v", cause, k.fallback != nil, len(k.routes), k.rules, len(routes), rules)
+		}
+	}
+}
+
+// A stopped pass that leaves everything counts the pairs of the down set its listing shows, and where the rules do not list it says the
+// count is not known rather than 0. The next one that lists them counts them.
+func TestStopThatLeavesEverythingCountsByItsListingAlone(t *testing.T) {
+	unread, unlisted := errors.New("the claim fails for the test"), errors.New("the listing of the rules fails for the test")
+	stray := Rule{Family: FamilyIPv4, Priority: priorityOverlay, To: schema.MustPrefix("198.18.1.0/24"), Table: DefaultTable}
+	for _, c := range []struct {
+		name string
+		// never has the node find no switch, and asks has the file go on asking for one
+		never, asks bool
+		// unread has the claim fail, blind has the rules not list, and left has another process's switch stand beside a rule of the mesh
+		unread, blind, left bool
+	}{
+		{name: "a node that let its switch go, with rules that do not list", blind: true},
+		{name: "a node that never had one, with rules that do not list", never: true, blind: true},
+		{name: "a claim that fails, with rules that do not list", asks: true, unread: true, blind: true},
+		{name: "a claim that fails beside another process's switch", asks: true, unread: true, left: true},
+		{name: "a node that let its switch go, beside another process's", left: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			uplink := &ExitMode{Fallback: FallbackUplink}
+			mode := &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}
+			if c.never {
+				mode = uplink
+			}
+			r, k := managedHarness(t, mode, false)
+			if c.never {
+				k.fallback = nil
+				maps.DeleteFunc(k.rules, func(rule Rule, _ bool) bool { return isSwitchRule(rule) })
+			}
+			if err := errors.Join(r.reconcile(), r.withdraw(errStopped)); err != nil {
+				t.Fatal(err)
+			}
+			if !c.asks {
+				r.table = r.table.WithMode(uplink).Normalized()
+				r.letSwitchGo()
+			}
+			pairs := r.routePass.Held
+			if pairs == 0 || r.routePass.HeldUnknown || k.managed != c.asks {
+				t.Fatalf("setup: the down counted %d held, unknown %v, with the lock held %v, want the down set counted and the lock held %v", pairs, r.routePass.HeldUnknown, k.managed, c.asks)
+			}
+			if c.left {
+				k.fallback, k.rules[stray] = &fallbackSets{}, true
+				for _, rule := range standingSwitch {
+					k.rules[rule] = true
+				}
+			}
+			if c.unread {
+				k.failClaim = unread
+			}
+			if c.blind {
+				k.failRules = unlisted
+			}
+			want, rules := pairs, maps.Clone(k.rules)
+			if c.blind {
+				want = 0
+			}
+			// as the loop begins each stopped pass
+			r.routePass = Stats{Stopped: true}
+			if err := r.withdraw(errStopped); err == nil || !maps.Equal(k.rules, rules) {
+				t.Errorf("the stopped pass was answered %v and left the rules\n%v\nwant an error and\n%v", err, k.rules, rules)
+			}
+			if r.routePass.Held != want || r.routePass.HeldUnknown != c.blind {
+				t.Errorf("the stopped pass counted %d held, unknown %v, want %d and %v", r.routePass.Held, r.routePass.HeldUnknown, want, c.blind)
+			}
+			if c.left {
+				return
+			}
+			k.failClaim, k.failRules, r.routePass = nil, nil, Stats{Stopped: true}
+			if err := r.withdraw(errStopped); err != nil || r.routePass.Held != pairs || r.routePass.HeldUnknown {
+				t.Errorf("the next stopped pass was answered %v and counted %d held, unknown %v, want %d", err, r.routePass.Held, r.routePass.HeldUnknown, pairs)
+			}
+		})
+	}
+}
+
 // A stop asks more than once who manages the switch, so one that is answered at its last try takes everything
 func TestStopAsksAgainWhoManagesTheSwitch(t *testing.T) {
 	r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)

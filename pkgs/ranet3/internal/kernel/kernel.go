@@ -938,8 +938,9 @@ type Reconciler struct {
 	// rulesNamed says the same of the switch's rules a stop left (nameSwitchRules)
 	rulesNamed bool
 	// switchElsewhere says the last claim left the switch to another process or
-	// found none, so no line of this one calls it its own and no pass changes
-	// its rules, the pass's goroutine's
+	// found none, or ahead of a pass's rules could not tell (changeable), or that
+	// this one let its own go and claims none, so no line of this one calls it
+	// its own and no pass changes its rules, the pass's goroutine's
 	switchElsewhere bool
 	// sourcesLeft says a pass without cap.exit has found 5405 or 5435 beside
 	// rules of a switch it leaves alone, and leaves them too to its end
@@ -3418,6 +3419,7 @@ func (r *Reconciler) withdraw(cause error) error {
 		return err == nil && takesRules(held)
 	})
 	if whole {
+		r.countHeld(r.rules.Rules())
 		return switchErr
 	}
 	safe, sourcedErr := r.withdrawSourced()
@@ -3449,6 +3451,7 @@ func (r *Reconciler) withdraw(cause error) error {
 		listed, listErr = r.rules.Rules()
 	}
 	if whole, switchErr = r.leaveUnread(unread, func() bool { return listErr != nil || takesRules(listed) }); whole {
+		r.countHeld(listed, listErr)
 		return errors.Join(switchErr, sourcedErr)
 	}
 	r.report(nil)
@@ -3564,6 +3567,13 @@ func (r *Reconciler) withdraw(cause error) error {
 		slog.Info("kernel reconciler withdrawn", "routes", withdrawn, "addresses", len(removed), "rules", rules, "held", r.routePass.Held)
 	}
 	return errors.Join(errs...)
+}
+
+// countHeld records the count of the pairs that stand by the listing held, for
+// a withdrawal that leaves everything (leaveUnread), or that the count is not
+// known where that listing failed for err
+func (r *Reconciler) countHeld(held []Rule, err error) {
+	r.routePass.Held, r.routePass.HeldUnknown = heldPairs(held), err != nil
 }
 
 // deleteSwitch deletes the switch behind a withdrawal's rules, and where the
