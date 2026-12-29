@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-28
+updated: 2026-12-30
 order: 35
 ---
 
@@ -306,6 +306,26 @@ handshake reads an ID.
   longer. A value that leaves the device under 1280 bytes with any list or any
   path of `cap.exit.paths`, a path not chosen among them, or a value over 65470,
   is refused at load. [Path MTU](path-mtu.md) describes how sessions use it.
+
+### `link.direct`
+
+| Key       | Value         | Default | Meaning                                                                     |
+| --------- | ------------- | ------- | --------------------------------------------------------------------------- |
+| `exclude` | list of names | none    | Interfaces that [direct sessions](routing.md#interfaces-left-out) leave out |
+
+- Each entry is the name of an interface or, before 1 trailing `*`, what its
+  name starts with, such as `exclude = ["ens4", "ix*"]`.
+- The name that counts is that of the interface that holds the address. A VLAN
+  and a bridge have a name of their own, and an alternative name on Linux does
+  not count.
+- An entry of `*` alone is refused, since it names every interface. An entry
+  written twice is refused, and so is a name that `cap.antispoof.interface`
+  refuses for its form or its length.
+- An empty list and none are the same.
+- No interface has to exist at load, and one that comes later is matched as it
+  comes. A start and each reload log the entries that match no interface then,
+  in 1 line:
+  `config: link.direct.exclude lists "esn4", which no interface of this host matches now`.
 
 ## `dial`
 

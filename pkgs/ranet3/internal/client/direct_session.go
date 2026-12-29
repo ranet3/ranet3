@@ -30,7 +30,7 @@ type directSession struct {
 	neighbor directHandle
 	// state is that of its link at the last look, under the set's mu
 	state linkState
-	// carries is whether payload its peer sends reaches the mesh, from its registration until a trust document forbids it
+	// carries is whether payload its peer sends reaches the mesh, from its registration until a trust document, the lists in force or link.direct.exclude forbids it
 	carries atomic.Bool
 	// received is whether the session brought such a packet since the last look, and used whether one passed at all, in either direction
 	received, used atomic.Bool
@@ -213,7 +213,7 @@ func (d *direct) drop(path string, live *liveSession, how handoff.Ending) {
 var (
 	errConfiguredHeld = errors.New("a configured session with its node is held")
 	errAttemptOver    = errors.New("its attempt is over")
-	// errUnregistered is why payload is dropped of a direct session that a trust document or the lists in force forbid
+	// errUnregistered is why payload is dropped of a direct session that a trust document, the lists in force or link.direct.exclude forbids
 	errUnregistered = errors.New("a direct session that may not carry payload")
 )
 
@@ -260,7 +260,7 @@ func (d *direct) silences(x *trustdoc.Index) {
 	}
 }
 
-// revokes has live, which a trust document or the lists in force forbid, carry nothing more in either direction, and tells the speaker once
+// revokes has live, which a trust document, the lists in force or link.direct.exclude forbids, carry nothing more in either direction, and tells the speaker once
 // the set's mu is held
 func (d *direct) revokes(live *liveSession) {
 	if live.direct != nil && live.direct.carries.Swap(false) {

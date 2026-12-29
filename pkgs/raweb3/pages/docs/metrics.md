@@ -297,8 +297,8 @@ its `result`. One that never found a route to the other node counts at neither.
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `session`            | attempts that led to a session                                                                                           |
 | `failed`             | attempts that nothing stopped and that led to no session, such as one with a node that does not answer or shares no link |
-| `forbidden`          | attempts that a new trust document or a reload of the `cap.crypto` lists forbids                                         |
-| `network`            | attempts whose address or link on this host went                                                                         |
+| `forbidden`          | attempts that a new trust document or a reload of the `cap.crypto` lists forbids, or whose interface a reload excludes   |
+| `network`            | attempts whose address or link on this host went, or whose last usable interface a reload excluded ahead of the question |
 | `configured_session` | attempts that a configured session with the node ended                                                                   |
 | `crossed`            | attempts that gave way to one the other end began at the same time                                                       |
 | `leaving`            | attempts under way as this node went down or stopped                                                                     |
@@ -334,6 +334,7 @@ from startup, at 0 on a node that refused nothing for it, and their sum is the
 | `endpoint`       | IKE datagrams whose source, or the address they reached, would not read into an address to answer them at                                                                                                 |
 | `oversize`       | IKE packets of the exchange before a [direct session](routing.md#direct-sessions) past 1280 octets, the most this node sends into the mesh                                                                |
 | `tag`            | IKE datagrams on a link from the address an attempt at a direct session expects, whose tag does not hold                                                                                                  |
+| `interface`      | first requests of a dial an attempt at a direct session expects, each copy too, that came in on an interface [`link.direct.exclude`](routing.md#interfaces-left-out) matches                              |
 
 ## Dropped on receive
 

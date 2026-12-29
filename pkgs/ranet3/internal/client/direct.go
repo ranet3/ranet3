@@ -20,6 +20,7 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -42,8 +43,9 @@ type direct struct {
 	ipv4, ipv6 *transport.OverlayHub
 	// transmit is send, which a test replaces
 	transmit func(to netip.Addr, raw []byte) error
-	// interfaceOf is net.InterfaceByName and addressesAt (*net.Interface).Addrs, which a test replaces
+	// interfaceOf is net.InterfaceByName, interfaceAt net.InterfaceByIndex and addressesAt (*net.Interface).Addrs, which a test replaces
 	interfaceOf func(string) (*net.Interface, error)
+	interfaceAt func(int) (*net.Interface, error)
 	addressesAt func(*net.Interface) ([]net.Addr, error)
 	// oneHolder is whether a session loses an IPv4 address that a second interface of this host takes too, as on darwin, which then sends from either
 	oneHolder bool
@@ -72,9 +74,9 @@ type stopReason int
 
 const (
 	notStopped stopReason = iota
-	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves
+	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves, or link.direct.exclude match its interface
 	byForbidden
-	// byLostAddress has this host lose the address of its end, or the link under it go down
+	// byLostAddress has this host lose the address of its end or have none left to name, or the link under it go down
 	byLostAddress
 	// byConfigured has a configured session with the node
 	byConfigured
@@ -135,7 +137,7 @@ const (
 )
 
 func newDirect(c *Client, speaker directSpeaker, demands <-chan netip.Addr) *direct {
-	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, addressesAt: (*net.Interface).Addrs, takePayload: (*netstack.Peer).TakePayload, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession), counted: directCounts{results: make(map[string]uint64)}}
+	d := &direct{client: c, speaker: speaker, demands: demands, wake: make(chan struct{}, 1), interfaceOf: net.InterfaceByName, interfaceAt: net.InterfaceByIndex, addressesAt: (*net.Interface).Addrs, takePayload: (*netstack.Peer).TakePayload, oneHolder: runtime.GOOS == "darwin", budget: ike.NewBudget(), began: time.Now(), attempts: make(map[*handoff.Attempt]*directAttempt), peers: make(map[*netstack.Peer]*directSession), counted: directCounts{results: make(map[string]uint64)}}
 	d.table, d.transmit = handoff.NewTable(d.self()), d.send
 	overlay := transport.Overlay{Own: d.owns, Send: d.pass}
 	d.ipv4, d.ipv6 = transport.NewOverlayHub(overlay), transport.NewOverlayHub(overlay)
@@ -419,14 +421,44 @@ func (d *direct) look() {
 	}
 }
 
-// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves
+// excludes reports whether link.direct.exclude matches the interface called name, and none is called ""
+func (d *direct) excludes(name string) bool {
+	return d.client.config().Link.Direct.Excludes(name)
+}
+
+// excludesAt is excludes for the interface at index, and true for one without a name now while the list names any
+func (d *direct) excludesAt(index int) bool {
+	list := d.client.config().Link.Direct
+	if len(list.Exclude) == 0 {
+		return false
+	}
+	iface, err := d.interfaceAt(index)
+	return err != nil || list.Excludes(iface.Name)
+}
+
+// excludesHolder reports whether link.direct.exclude matches each interface of this host that has address, and is false for one that none has, which is lost
+func (d *direct) excludesHolder(address netip.Addr) bool {
+	network, held := d.client.networkState(), false
+	for _, link := range slices.Concat(network.IPv4.Links, network.IPv6.Links) {
+		if !slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == address }) {
+			continue
+		}
+		if !d.excludes(link.Name) {
+			return false
+		}
+		held = true
+	}
+	return held
+}
+
+// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves, or link.direct.exclude matches the interface it has
 // a key that goes ends no exchange proved under another one, but a handshake under way, which may use it
 // the set's mu is held
 func (d *direct) forbids(a *directAttempt) bool {
 	x := d.client.index()
 	local, remote := d.keys(x, a.Node)
 	switch {
-	case !d.proves(x, a.Node):
+	case !d.proves(x, a.Node), d.excludes(a.link.name):
 		return true
 	case a.exchange == nil && a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil:
 		return true
@@ -441,13 +473,17 @@ func (d *direct) forbids(a *directAttempt) bool {
 }
 
 // pair is chosen as the hub keeps to it, with the port the other end has there, and gives a its link
-// a stops where the interface went since it was chosen
+// a stops where the interface went or was excluded since it was chosen
 // the set's mu is held
 func (d *direct) pair(a *directAttempt, chosen handoff.Pair, port uint16) (transport.Pair, error) {
 	iface, ok := linkInterface(d.interfaceOf, chosen.Link)
 	if !ok {
 		d.stop(a, byLostAddress)
 		return transport.Pair{}, fmt.Errorf("the link %s went", chosen.Link)
+	}
+	if d.excludes(chosen.Link) {
+		d.stop(a, byForbidden)
+		return transport.Pair{}, fmt.Errorf("%s matches the link %s", config.DirectExcludeKey, chosen.Link)
 	}
 	a.link = directLink{chosen.Link, iface.Index, chosen.Local}
 	return transport.Pair{Local: chosen.Local, Interface: iface.Index, Remote: netip.AddrPortFrom(chosen.Remote, port)}, nil
@@ -592,7 +628,7 @@ func (d *direct) shut() {
 
 func (d *direct) self() identity.Identity { return d.client.config().Node }
 
-// host is the network of this host as an attempt reads it
+// host is the network of this host as an attempt reads it, without the interfaces link.direct.exclude matches, whose addresses stay among those held
 func (d *direct) host() handoff.Host {
 	view, network := d.client.serving.Load(), d.client.networkState()
 	host := handoff.Host{
@@ -608,7 +644,7 @@ func (d *direct) host() handoff.Host {
 		}
 		out := handoff.Family{Default: family.Default.Interface}
 		for _, link := range family.Links {
-			if _, ok := linkInterface(d.interfaceOf, link.Name); ok {
+			if _, ok := linkInterface(d.interfaceOf, link.Name); ok && !view.cfg.Link.Direct.Excludes(link.Name) {
 				out.Links = append(out.Links, handoff.Link{Name: link.Name, Prefixes: link.Prefixes})
 			}
 		}

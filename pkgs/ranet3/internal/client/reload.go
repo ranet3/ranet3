@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -336,6 +337,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	}
 	warnForwardedUnderExit(mode, hostForwarding, c.events)
 	warnCountedAdvertisements(cfg)
+	warnUnmatchedExclusions(cfg, net.Interfaces)
 	chosen := c.record.holds()
 	if _, err := c.record.afterFile(old, cfg, exitchoice.End); err != nil {
 		return fmt.Errorf("config: %w: %w", ErrChoiceEnd, err)
@@ -488,6 +490,9 @@ func changedCapabilities(old, next *config.Config) []string {
 	}
 	if !sameExitFile(old, next) {
 		out = append(out, "cap.exit")
+	}
+	if !sameExclusions(old, next) {
+		out = append(out, config.DirectExcludeKey)
 	}
 	if old.Link.Listen != next.Link.Listen {
 		out = append(out, "link.listen")
@@ -899,6 +904,12 @@ func sameAntispoof(old, next *config.Config) bool {
 		return nil
 	}
 	return slices.Equal(exemptions(old), exemptions(next))
+}
+
+// sameExclusions compares the entries of link.direct.exclude, in any order
+func sameExclusions(old, next *config.Config) bool {
+	sorted := func(cfg *config.Config) []string { return slices.Sorted(slices.Values(cfg.Link.Direct.Exclude)) }
+	return slices.Equal(sorted(old), sorted(next))
 }
 
 // sameOverlay compares the overlay as the filter runs it, in any order

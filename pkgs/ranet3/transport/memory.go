@@ -36,6 +36,8 @@ type memoryPort struct {
 	local netip.Addr
 	// held is the addresses of a hub's host beside those of its loopback, under the network's mu
 	held []netip.Addr
+	// arrives is the interface what comes to a hub comes in on, zero for none, under the network's mu
+	arrives int
 	// queues are a hub's receive queues of IPv4 and IPv6, and a socket's one queue twice
 	queues [2]*memoryQueue
 	// closed is closed once the port is let go
@@ -54,6 +56,8 @@ type memoryDatagram struct {
 	source netip.AddrPort
 	// The sender's destination becomes the local address on receipt.
 	to netip.Addr
+	// on is the interface it comes in on
+	on int
 }
 
 func memoryFamily(addr netip.Addr) int {
@@ -99,6 +103,13 @@ func (n *MemoryNetwork) Hold(hub *Hub, addresses ...netip.Addr) {
 	hub.bind.(*memoryBind).port.held = slices.Clone(addresses)
 }
 
+// Arrive has what is sent to hub from now on come in on the interface at index, and until the first call no interface is named
+func (n *MemoryNetwork) Arrive(hub *Hub, index int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	hub.bind.(*memoryBind).port.arrives = index
+}
+
 // send refuses a send from a port let go with net.ErrClosed, then one to port zero with EINVAL, and drops data where nothing holds to's port
 // source is the address a pair keeps the send to, and invalid for any other
 func (n *MemoryNetwork) send(p *memoryPort, source netip.Addr, data []byte, to netip.AddrPort) error {
@@ -130,6 +141,7 @@ func (n *MemoryNetwork) send(p *memoryPort, source netip.Addr, data []byte, to n
 	if receiver == nil {
 		return nil
 	}
+	datagram.on = receiver.arrives
 	q := receiver.queues[memoryFamily(to.Addr())]
 	q.datagrams = append(q.datagrams, datagram)
 	select {
@@ -157,6 +169,8 @@ func (n *MemoryNetwork) take(p *memoryPort, q *memoryQueue, limit int) ([]memory
 type memoryEndpoint struct {
 	addr  netip.AddrPort
 	local netip.Addr
+	// reached is the interface the datagram that brought the endpoint came in on
+	reached int
 	// kept has every send leave from local
 	kept bool
 }
@@ -167,7 +181,10 @@ func (e *memoryEndpoint) AddrPort() netip.AddrPort { return e.addr }
 func (e *memoryEndpoint) Local() netip.Addr        { return e.local }
 func (e *memoryEndpoint) zone() string             { return e.addr.Addr().Zone() }
 func (e *memoryEndpoint) withoutSource() Endpoint  { return &memoryEndpoint{addr: e.addr} }
-func (e *memoryEndpoint) keeps() (Pair, bool)      { return Pair{Local: e.local}, e.kept }
+
+func (e *memoryEndpoint) keeps() (Pair, bool) {
+	return Pair{Local: e.local, Interface: e.reached}, e.kept
+}
 
 func (e *memoryEndpoint) sameDestination(other Endpoint) bool {
 	o, ok := other.(*memoryEndpoint)
@@ -254,7 +271,7 @@ func (b *memoryBind) receiver(q *memoryQueue) receiveFunc {
 					continue
 				}
 				endpoint := newMemoryEndpoint(d.source)
-				endpoint.local = d.to
+				endpoint.local, endpoint.reached = d.to, d.on
 				bufs[n], sizes[n], endpoints[n], records[n] = raw, len(raw), endpoint, receiveRecord{source: d.source, block: block}
 				n++
 			}
