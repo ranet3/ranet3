@@ -227,6 +227,10 @@ func (c *Client) commitReloadExit(run *reloadRun) {
 	} else {
 		c.endLate()
 		c.requested = selected
+		// The path that went on does not fit a lower link.mtu (waitingTUN). An exit by the mesh's own default has no path and goes on.
+		if run.tun.steering.RefusesDefault() {
+			c.carries = ""
+		}
 	}
 }
 

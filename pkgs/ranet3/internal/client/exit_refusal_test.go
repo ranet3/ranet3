@@ -15,6 +15,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/ranet3/srv6"
 )
 
 // refusalStates is each state of an exit as a start resolves it, and the
@@ -103,6 +104,51 @@ func TestWhatTheTunDoesUntilEachMoveIsSettled(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A path the file no longer names can go on under its request for direct egress. A
+// lower link.mtu that the path does not fit ends it: the tun refuses a default,
+// and nothing goes on any more. An exit by the mesh's own default has no path that
+// has to fit and goes on.
+func TestLowerMTUEndsTheExitThatGoesOn(t *testing.T) {
+	states := refusalStates(t)
+	file := &exitchoice.File{}
+	old := prepareExitMatrixConfig(file)
+	requested, err := prepareExit(old, nil, nil, 1)
+	if err != nil || !requested.direct() {
+		t.Fatalf("the file asks for %q, %v, want direct egress", requested.resolution.State, err)
+	}
+	for name, c := range map[string]struct {
+		exit string
+		mtu  int
+		ends bool
+	}{
+		"the path fits":          {"path", srv6.MinimumIPv6MTU + srv6.Overhead(1), false},
+		"the path does not fit":  {"path", srv6.MinimumIPv6MTU, true},
+		"the mesh's own default": {"auto", srv6.MinimumIPv6MTU, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := prepareExitMatrixConfig(file)
+			next.Link.MTU = uint16(c.mtu)
+			before := states[c.exit]
+			from := old.Link.SessionMTU() - before.steering.Overhead()
+			device, _ := restoreClient(t, before.steering, from)
+			device.requested, device.carries, device.carriedAs, device.steeringPending, device.tunBudget = requested, c.exit, before.resolution.Name, true, from
+			device.reloadMu.Lock()
+			defer device.reloadMu.Unlock()
+			selected, tun, err := device.previewReload(old, next, from, true, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refuses := tun.steering.RefusesDefault(); refuses != c.ends || tun.refuse {
+				t.Fatalf("at mtu %d the tun refuses a default %v, want %v", c.mtu, refuses, c.ends)
+			}
+			device.commitReloadExit(&reloadRun{oldView: &servingState{cfg: old}, cfg: next, tun: tun, table: reloadTable{selected: selected}})
+			if ended := device.carries == ""; ended != c.ends {
+				t.Errorf("behind the reload the exit that went on is %q, want it ended %v", device.carries, c.ends)
+			}
+		})
 	}
 }
 
