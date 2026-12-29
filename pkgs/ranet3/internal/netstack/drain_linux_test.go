@@ -73,7 +73,8 @@ func TestDrainOfAKernelsTun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer unix.Close(fd)
+		// behind the senders, which the deferred calls end
+		t.Cleanup(func() { _ = unix.Close(fd) })
 		count := 1
 		if i == 0 {
 			count = 16
@@ -98,12 +99,20 @@ func TestDrainOfAKernelsTun(t *testing.T) {
 		defer sending.Unlock()
 		phase++
 	}
-	for range 30 {
+	for i := range 30 {
 		// an even phase is sent under the refusal
 		time.Sleep(2 * time.Millisecond)
 		next()
 		awaitDone(t, "a drain under a flood", drainOf(m))
 		m.SetSteering(nil)
+		if i == 0 {
+			// a busy machine can send nothing in the short times without a refusal, and the drains then prove nothing
+			waitUntil(t, "a datagram to leave by the mesh's choice", func() bool {
+				chosen.mu.Lock()
+				defer chosen.mu.Unlock()
+				return len(chosen.sent) != 0
+			})
+		}
 		time.Sleep(time.Millisecond)
 		m.SetSteering(refusing)
 		next()
@@ -112,9 +121,6 @@ func TestDrainOfAKernelsTun(t *testing.T) {
 	stop.Store(true)
 	senders.Wait()
 	sent := chosen.packets(t)
-	if len(sent) == 0 {
-		t.Fatal("nothing left by the mesh's choice behind the drains, so they prove nothing")
-	}
 	for _, packet := range sent {
 		at := bytes.Index(packet, []byte("phase "))
 		if at < 0 {
@@ -304,7 +310,7 @@ func drainsThePacketOnACore(t *testing.T, by func(*linkGauge) tunGauge) {
 					t.Fatal(err)
 				}
 				// what came too late is not counted for the next send
-				time.Sleep(delay)
+				awaitDone(t, "the drain behind the send", drainOf(m))
 				return got
 			}
 			for n := range tc.sends {

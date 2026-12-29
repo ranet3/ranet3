@@ -35,8 +35,8 @@ func TestStatusAndDebugRulesCarryTheExitPath(t *testing.T) {
 		return control.KernelStatus{Enabled: true, Table: 200, ExitPath: path(7, 5)}
 	}})
 	status := c.kernel()
-	counts := c.Mesh.PathCounters()
-	wantPath := path(counts.Steered, counts.Unrouted)
+	// the tun steers to no path, so neither count of the reconciler's stays
+	wantPath := path(0, 0)
 	if !reflect.DeepEqual(status.ExitPath, wantPath) {
 		t.Errorf("status carries the path %+v, want %+v", status.ExitPath, wantPath)
 	}

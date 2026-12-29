@@ -982,7 +982,8 @@ func publishWithoutAnExit(t *testing.T, owed bool) (p *publishCase, ends publish
 	return p, ends
 }
 
-// A tun whose device refused the larger mtu still follows its request, so a later pass on a table that was in tells of it as on any other node.
+// A later pass that is not done with a table that was in is told of as it ends where the tun still waits for a larger mtu. Where the node
+// waits for nothing the loop reads no such pass, and the next reload tells of it.
 func TestPublishExitLogsWhatATableThatWasInWaitsForWithoutAnExit(t *testing.T) {
 	const line, unlisted = "the reconciler is not done with the cap.table asked for", "tun addresses were not listed"
 	for _, owed := range []bool{false, true} {
@@ -990,8 +991,20 @@ func TestPublishExitLogsWhatATableThatWasInWaitsForWithoutAnExit(t *testing.T) {
 			p, ends := publishWithoutAnExit(t, owed)
 			p.want(t, "with the table in", ends)
 			written := capturedLog(t)
+			read := p.settle(p.stamp(), aheadOff)
+			p.follow(t)
+			p.decided(t, read)
 			for range 2 {
-				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RoutePending = false, unlisted })
+				read = p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RoutePending = false, unlisted })
+				if owed {
+					p.decided(t, read)
+					continue
+				}
+				select {
+				case <-read:
+					t.Fatal("the loop read a pass that the node does not wait for")
+				case <-time.After(publishQuiet):
+				}
 				p.publish()
 			}
 			if lines := written.lines(line); len(lines) != 1 || !strings.Contains(lines[0], unlisted) {

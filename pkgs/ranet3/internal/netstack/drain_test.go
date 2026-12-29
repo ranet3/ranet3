@@ -468,7 +468,12 @@ func (q *countedQueue) Read(slab []byte, packets []tun.ReadPacket) (int, error) 
 	case <-q.over:
 		return 0, os.ErrClosed
 	}
-	return layOut(slab, packets, [][]byte{<-q.frames}), nil
+	select {
+	case frame := <-q.frames:
+		return layOut(slab, packets, [][]byte{frame}), nil
+	case <-q.over:
+		return 0, os.ErrClosed
+	}
 }
 
 // A queue that cannot be asked holds a drain open until a queue length has passed.
