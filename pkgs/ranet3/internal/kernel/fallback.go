@@ -73,6 +73,9 @@ type FallbackStatus struct {
 	// chained says the chains read back as written, or on darwin the rejects,
 	// whatever rule of the switch is missing beside them
 	chained bool
+	// open says that a rule at 5450 is missing or the rules are not known, so
+	// with the chains not holding main's default can take what 5450 would refuse
+	open bool
 }
 
 // LinkResolver is a DNS server systemd-resolved queries through one link
@@ -266,6 +269,7 @@ func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.
 		return
 	}
 	said, holds := "", false
+	status.open = r.switchElsewhere || v.broken
 	if r.switchElsewhere {
 		// chains that do not read back give the reason themselves
 		if !status.chained {
@@ -291,6 +295,7 @@ func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.
 	}
 	switch {
 	case !status.chained:
+		status.open = !holds
 		status.Fault += ", and " + said
 	case !holds:
 		status.State, status.Fault = FallbackNotHolding, said
@@ -679,17 +684,19 @@ func (r *Reconciler) FallbackResolvers() []LinkResolver {
 var errNoNFTables = errors.New("the kernel has no nf_tables")
 
 // reportFallbackState records the switch's state, nil where no pass asks for
-// it, with a line each time it or the switch's fault changes and an event each
-// time the state does. A note that changes under the same state is recorded
-// alone.
+// it, with a line each time it, the switch's fault or whether main's default
+// can take what 5450 would refuse changes, and an event each time the state
+// does. A note that changes under the same state is recorded alone.
 func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
-	state, fault := FallbackState(""), ""
+	state, fault, open := FallbackState(""), "", false
 	r.fallbackChained = false
 	if status != nil {
 		state, fault, r.fallbackChained = status.State, status.Fault, status.chained
+		// while the chains hold only what they pass can leave, whatever the rules
+		open = status.open && !status.chained
 	}
-	if state == r.fallbackState && (fault == r.fallbackFault || state != FallbackNotHolding) {
-		r.fallbackFault = fault
+	if state == r.fallbackState && (fault == r.fallbackFault && open == r.fallbackOpen || state != FallbackNotHolding) {
+		r.fallbackFault, r.fallbackOpen = fault, open
 		return
 	}
 	form := r.switchForm()
@@ -703,6 +710,8 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 		case slices.ContainsFunc(r.standing, isSourceRule):
 			// mendRules leaves them on a trial whose table before asks for no switch
 			detail = "the host's own lookups from the uplink's addresses reach main with its default, since a rule at 5405 or 5435 stands"
+		case open:
+			detail = "main's default can take what a rule at 5450 would refuse, since one is missing or the rules are not known"
 		}
 		slog.Warn(message, "where", form.where, "fault", fault, "detail", detail)
 	case FallbackHolding:
@@ -715,7 +724,7 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	if state != r.fallbackState {
 		r.rt.Events.Emit("kernel.fallback", "", slog.String("state", cmp.Or(string(state), "off")), slog.String("was", cmp.Or(string(r.fallbackState), "off")))
 	}
-	r.fallbackState, r.fallbackFault = state, fault
+	r.fallbackState, r.fallbackFault, r.fallbackOpen = state, fault, open
 }
 
 // startUnverified is why the first pass of a start leaves the kill switch
@@ -902,6 +911,11 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 	}
 	slog.Warn("kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone", "rules", rules, "fix", r.waysOut(manager, fix, false))
 }
+
+// tableUnheld names the lookups linux's main table answers while the chains do
+// not hold and each 5450 stands: 5410 looks main up without its default, 5445
+// with it
+const tableUnheld = "the host's own lookups from the uplink's addresses reach main only for its routes longer than /0, and by its default only for the destinations of a rule at 5445"
 
 // openByHand stands ahead of the commands that open the host
 const openByHand = "to open the host by hand, once no other instance runs, "

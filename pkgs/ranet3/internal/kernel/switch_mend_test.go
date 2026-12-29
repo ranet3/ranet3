@@ -224,6 +224,71 @@ func TestEndedPassLeavesOutARefusalNothingStandsAheadOf(t *testing.T) {
 	}
 }
 
+// mainOpens is in the log where main's default can take the host's own lookups while the chains do not hold
+const mainOpens = "main's default can take what a rule at 5450 would refuse"
+
+// While the chains do not hold, main takes the host's own lookups only by its routes longer than /0, and by its default what a 5445 names,
+// as long as each 5450 stands. Where one is missing and the pass may not write it, or is not known to stand, main's default can take them,
+// and the log says that instead.
+func TestEndedPassTellsWhatLeavesWithoutARefusal(t *testing.T) {
+	const carved = "by its default only for the destinations of a rule at 5445"
+	for _, end := range sourcedEnds {
+		for name, c := range map[string]struct {
+			lose  func(*managedKernel)
+			opens bool
+		}{
+			"each stands, a 5445 among them": {func(*managedKernel) {}, false},
+			"a 5445 alone is missing": {func(k *managedKernel) {
+				delete(k.rules, Rule{Family: FamilyIPv4, Priority: priorityOwnPastMesh, To: schema.MustPrefix("203.0.113.0/24"), Table: schema.TableMain})
+			}, false},
+			"one is missing and may be written": {func(k *managedKernel) {
+				delete(k.rules, refusalOf(FamilyIPv4, linuxLoopback))
+			}, false},
+			"one is missing and 5410 too": {func(k *managedKernel) {
+				maps.DeleteFunc(k.rules, func(rule Rule, _ bool) bool {
+					return rule == refusalOf(FamilyIPv4, linuxLoopback) || rule.Family == FamilyIPv4 && rule.Priority == priorityMain
+				})
+			}, true},
+			"the rules do not list":        {func(k *managedKernel) { k.failRules = errors.New("the listing of the rules fails for the test") }, true},
+			"another process manages them": {func(k *managedKernel) { k.elsewhere = true }, true},
+		} {
+			t.Run(end+"/"+name, func(t *testing.T) {
+				r, k := endedHarness(t, end)
+				k.spoiled = "its set lan4 holds { }"
+				c.lose(k)
+				said := logged(t)
+				if status := endPass(t, r); status.State != FallbackNotHolding {
+					t.Errorf("with the chains not holding the switch reads %s, want %s", status.State, FallbackNotHolding)
+				}
+				if long, all := strings.Contains(said.String(), fakeTableForm.unheld) && strings.Contains(said.String(), carved), strings.Contains(said.String(), mainOpens); long == c.opens || all != c.opens {
+					t.Errorf("the log says that main takes its longer routes alone %v and that its default can take more %v, want %v and %v:\n%s", long, all, !c.opens, c.opens, said)
+				}
+			})
+		}
+	}
+}
+
+// Where the chains go on not holding with the same fault, the log tells once that main's default can take the host's own lookups since a
+// pass that no longer knows the rules
+func TestNextEndedPassTellsThatMainsDefaultCanLeave(t *testing.T) {
+	r, k := endedHarness(t, endsAtProtection)
+	k.spoiled = "its set lan4 holds { }"
+	said := logged(t)
+	first := endPass(t, r)
+	if strings.Contains(said.String(), mainOpens) {
+		t.Fatalf("setup: the pass that knows each 5450 to stand said\n%s", said)
+	}
+	k.elsewhere = true
+	for range 2 {
+		if next := endPass(t, r); next.State != first.State || next.Fault != first.Fault {
+			t.Fatalf("setup: the switch reads %s with %q, want %s with %q as before", next.State, next.Fault, first.State, first.Fault)
+		}
+	}
+	if n := strings.Count(said.String(), mainOpens); n != 1 {
+		t.Errorf("the log tells %d times that main's default can take more, want once:\n%s", n, said)
+	}
+}
+
 // 5445 looks main up with its default, and a pass that ends at the protection of the key in force, or at the removal of one a refused reload
 // left, shows no refusal of its destinations, so the pass puts none back whose prefix meets one of them, and names and owes it. While a
 // reload that names others is on trial, that holds for those of the table it may go back to.

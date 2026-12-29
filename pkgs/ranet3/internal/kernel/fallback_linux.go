@@ -33,7 +33,7 @@ var (
 var tableForm = fallbackForm{
 	where:  "nftables table inet " + nftables.Table + " chains " + fallbackChain.Name + ", " + fallbackOutput.Name + " and " + fallbackRouted.Name,
 	fix:    "nft delete chain inet " + nftables.Table + " " + fallbackRouted.Name + ", nft delete chain inet " + nftables.Table + " " + fallbackChain.Name + " and nft delete chain inet " + nftables.Table + " " + fallbackOutput.Name,
-	unheld: "the host's own lookups from the uplink's addresses reach main only for its routes longer than /0",
+	unheld: tableUnheld,
 }
 
 func (p *netlinkPlatform) form() fallbackForm { return tableForm }

@@ -2196,26 +2196,31 @@ write and a read whose fresh dump fails or still holds the table among them: the
 pass logs `kernel reconcile failed, retrying`, `status --long` names the switch
 `not holding` with the error, and the pass is [retried](#when-a-pass-runs).
 While the chains do not read back as written, or cannot be written, a pass that
-can list the rules leaves 5405 and 5435 out and keeps 5445 and 5450, so an
-unmarked lookup from the uplink's address meets 5440, 5445 or 5450 rather than
-main, but for a route of main longer than /0, which still wins at 5410 as in
-mode 2, the cost
-[limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) names. Only a
-reload's pass that fails at [sourced routing](#sourced-routing-on-linux) or
-cannot list the tun's addresses leaves 5405 and 5435 as they stand, where the
-exit in force asks for no switch. While the chains hold, their drop takes that
-route's traffic beyond the LAN unless another line passes it. `status --long`
-names the switch `not holding` with the reason, which for a flag another writer
-set on the table reads as [sharing a host](coexistence.md#the-nftables-table)
-gives, and the services on the uplink's address answer only where 5410 or 5445
-routes the reply, or the mark 0x72 sends it past them to main, until the chains
-read back. The reconciler's monitor watches the notifications of the table and
-of the switch's chains and sets, so a line another writer adds to or deletes
-from one of its chains, a flush of one of its chains or sets and an element
-another writer adds to or deletes from one of its sets each start a pass 250
-milliseconds later, as [when a pass runs](#when-a-pass-runs) gives. What else
-wakes the switch is as [sharing a host](coexistence.md#the-nftables-table)
-gives.
+can list the rules leaves 5405 and 5435 out and keeps 5445 and 5450. As long as
+the 5450 for `lo` of its family stands, an unmarked lookup of the host's from
+the uplink's address then meets 5440, 5445 or 5450 rather than main. A route of
+main longer than /0 still wins at 5410 as in mode 2, the cost
+[limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) names, and
+5445 looks its destinations up in main with the default. Where a 5450 is
+missing, as behind a pass that may not write it as given above, where the rules
+did not list, or where this daemon does not manage them, main's default can take
+[what that rule would refuse](#the-switchs-rules-after-a-killed-run), and the
+`detail` of the [log line](#watching-it) says so. Only a reload's pass that
+fails at [sourced routing](#sourced-routing-on-linux) or cannot list the tun's
+addresses leaves 5405 and 5435 as they stand, where the exit in force asks for
+no switch. While the chains hold, their drop takes that route's traffic beyond
+the LAN unless another line passes it. `status --long` names the switch
+`not holding` with the reason, which for a flag another writer set on the table
+reads as [sharing a host](coexistence.md#the-nftables-table) gives. Until the
+chains read back, as long as 5405 and 5435 are out and each 5450 stands, the
+services on the uplink's address answer only where 5410 or 5445 routes the
+reply, or the mark 0x72 sends it past them to main. The reconciler's monitor
+watches the notifications of the table and of the switch's chains and sets, so a
+line another writer adds to or deletes from one of its chains, a flush of one of
+its chains or sets and an element another writer adds to or deletes from one of
+its sets each start a pass 250 milliseconds later, as
+[when a pass runs](#when-a-pass-runs) gives. What else wakes the switch is as
+[sharing a host](coexistence.md#the-nftables-table) gives.
 
 A pass started by any trigger but a change in the mesh or a kernel notification
 reads the chains. A pass started only by one of those two keeps what the last
@@ -3933,7 +3938,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel found no kill switch to leave after the start was refused, and could not withdraw every rule, so one that stands can still refuse the host's traffic` | warn  | the same stop found no switch and left rules, with `where` and `state`                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `kernel is leaving any kill switch there after the start was refused, which it could not list`                                                                | warn  | the same stop could not list the switch and deleted none, with `where`, `state`, `err`, `detail` and `fix`                                                                                                                                                                                                                                                                                                                                                                                       |
 | `kernel's kill switch does not hold, though its chains read back as written`                                                                                  | warn  | on Linux a rule at 5450 is missing or not known to stand, with `where`, `fault` and `detail`, what can leave meanwhile, once for each fault until the switch holds                                                                                                                                                                                                                                                                                                                               |
-| `kernel's kill switch does not read back as written`                                                                                                          | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does                                                                                                                                                                                                                                                                                                                                                  |
+| `kernel's kill switch does not read back as written`                                                                                                          | warn  | the switch stopped reading back, with `where`, `fault` and `detail`, where the host's traffic goes meanwhile, once for each fault until it does, and again where main's default begins or ends to take what 5450 would refuse                                                                                                                                                                                                                                                                    |
 | `kernel's kill switch table was deleted during its read, and the pass writes the switch again`                                                                | warn  | on Linux a pass's read found the switch's table gone, as [the kill switch on Linux](#the-kill-switch-on-linux) gives, with `where` and `err`, once for each pass that finds it                                                                                                                                                                                                                                                                                                                   |
 | `kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted`    | warn  | a start, a reload or a [change of exit](#how-a-change-goes-in) asking for no switch, a start with no `cap.table` or one that comes up [down](control-socket.md#taking-a-node-off-the-mesh) could not delete the switch, on macOS or the holds at its configuration's prefixes, or on Linux one of these or a stop left a rule at 5450 in place that refuses the host's traffic, or the switch of another daemon that has ended since, or could not read the rules, with `where`, `err` and `fix` |
 | `kernel no longer holds a kill switch an earlier instance may have left`                                                                                      | info  | with no `cap.table`, a later try deleted the switch, on macOS and the holds, or found none, and on Linux found no such rule at 5450 and no switch it leaves alone, with `where`. A try that fails warns as above that it could not delete the switch only where its `err` is new                                                                                                                                                                                                                 |
