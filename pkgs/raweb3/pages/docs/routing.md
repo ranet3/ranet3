@@ -299,6 +299,8 @@ are. A direct session ends when:
   the two prove themselves as they did, or that reload leaves out the PRF of its
   IKE SA, which no rekey changes. This starts no [hold](#direct-neighbors), so
   the next session's routes are used at once
+- a reload [leaves out its interface](#interfaces-left-out), which starts no
+  hold either
 - the node goes [down](control-socket.md#taking-a-node-off-the-mesh) or stops
 
 After an attempt that failed, or a session that ended by itself within 10
@@ -319,6 +321,42 @@ still hold its place there.
 The command `ranet3 debug handoff` lists the sessions, the attempts and the
 delays, [the metrics](metrics.md#series) count them, and
 [the limits](design/limits.md#direct-sessions) bound them.
+
+### Interfaces left out
+
+The other hosts of a link can be strangers, as at an internet exchange.
+[`link.direct.exclude`](configuration-reference.md#linkdirect) lists the
+interfaces that direct sessions leave out:
+
+```toml
+[link.direct]
+exclude = ["ens4"]
+```
+
+In both address families the node then names no address of such an interface to
+another node, answers with none and dials from none. The first request of a dial
+that an attempt expects draws no answer where it comes in on such an interface,
+and it counts there as [`interface`](metrics.md#refused-datagrams). The attempt
+goes on, so a copy of the request that comes in on another interface still meets
+it. Once a session on a permitted interface stands, its packets are taken from
+any. On Linux a handshake that began on a permitted interface also goes on if
+its path moves to one that is left out, and an IPv6 session can send over one
+that has a route of a lower metric to the same network, as
+[the limits](design/limits.md#direct-sessions) say of each direct session.
+
+The list is about direct sessions alone. Configured sessions, the mesh traffic
+they carry over that interface and the exits stay as they are. Where one
+interface has both the exchange and an address in use for the mesh, the
+configured sessions on that address stay, and every direct session over the
+interface falls away, one with a host of this node's own network there included.
+
+The list holds for this node alone, and the other node needs no such key.
+Nothing tells the other one of it. Its attempts over that link fail, and it
+waits between them as after any failure, up to 20 minutes.
+
+A reload applies a new list at once. An attempt or a session on an interface
+that the list now matches ends, which is no failure at this node, and the
+traffic goes back to the sessions with the third node.
 
 ## Direct neighbors
 

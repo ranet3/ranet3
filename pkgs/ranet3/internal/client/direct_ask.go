@@ -15,6 +15,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -242,6 +243,10 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 	}
 	if !signsAddress(d.client.index(), a.Node, answer.Answerer) {
 		return fail(fmt.Errorf("the trust document gives %s no endpoint with the port of %s", a.Node, answer.Answerer))
+	}
+	if own := answer.Asker.Addr(); d.excludesHolder(own) {
+		d.stop(a, byForbidden)
+		return fail(fmt.Errorf("%s matches the interface that has %s", config.DirectExcludeKey, own))
 	}
 	chosen, lost, ok := d.table.Accept(a.Attempt, host, answer.Asker.Addr(), answer.Answerer.Addr(), d.now())
 	if lost {

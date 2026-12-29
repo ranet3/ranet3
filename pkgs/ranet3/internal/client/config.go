@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -553,6 +555,29 @@ func forwardedFamilies(v4, v6 *bool) []string {
 		on = append(on, "IPv6")
 	}
 	return on
+}
+
+// warnUnmatchedExclusions names, in one line for each start and each reload, the entries of link.direct.exclude that match no interface now
+// a mistyped one leaves direct sessions on the interface it means, and one that comes later is matched as it comes
+func warnUnmatchedExclusions(cfg *config.Config, interfaces func() ([]net.Interface, error)) {
+	exclude := cfg.Link.Direct.Exclude
+	if len(exclude) == 0 {
+		return
+	}
+	links, err := interfaces()
+	if err != nil {
+		slog.Warn(fmt.Sprintf("config: cannot tell which interfaces %s matches", config.DirectExcludeKey), "err", err)
+		return
+	}
+	var unmatched []string
+	for _, name := range exclude {
+		if !slices.ContainsFunc(links, func(link net.Interface) bool { return egress.NamesInterface(name, link.Name) }) {
+			unmatched = append(unmatched, strconv.Quote(name))
+		}
+	}
+	if len(unmatched) != 0 {
+		slog.Warn(fmt.Sprintf("config: %s lists %s, which no interface of this host matches now", config.DirectExcludeKey, strings.Join(unmatched, " and ")))
+	}
 }
 
 // warnCountedAdvertisements names each advertisement in cap.route or

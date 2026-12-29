@@ -162,7 +162,7 @@ func (d *direct) answer(ctx, attempt context.Context, a *directAttempt, question
 		return refused
 	}
 	cfg := d.answering(d.client.hub, linkFamily(chosen))
-	cfg.Authority, cfg.SourceHeld = d.authority(a), func() bool { return d.sourceHeld(a) }
+	cfg.Authority, cfg.SourceHeld, cfg.Excluded = d.authority(a), func() bool { return d.sourceHeld(a) }, d.excludesAt
 	responder, err := ike.NewResponder(cfg)
 	if err != nil {
 		return refused

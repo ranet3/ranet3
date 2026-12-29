@@ -1262,15 +1262,15 @@ commas without spaces. The names are `auth.aliases.local`,
 `auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
 `cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
 `cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
-`cap.route`, `cap.segment`, `cap.table`, `link.discover`, `link.listen`,
-`link.mtu` and `overlay`. A reload that changes only the trust document or the
-peers dialed omits `applied`.
+`cap.route`, `cap.segment`, `cap.table`, `link.direct.exclude`, `link.discover`,
+`link.listen`, `link.mtu` and `overlay`. A reload that changes only the trust
+document or the peers dialed omits `applied`.
 
 The reload compares the effective Babel settings and extra costs, the resolved
-crypto lists, the overlay prefixes in any order and the antispoof exemptions.
-For `cap.route` it compares the route block, including `announce`. For
-`cap.segment` and `cap.exit` it compares the normalized blocks, and for
-`link.mtu` the session MTU, which it leaves out while
+crypto lists, the antispoof exemptions, and in any order the overlay prefixes
+and the entries of `link.direct.exclude`. For `cap.route` it compares the route
+block, including `announce`. For `cap.segment` and `cap.exit` it compares the
+normalized blocks, and for `link.mtu` the session MTU, which it leaves out while
 [the tun waits](../reloading.md#capsegment-and-linkmtu) for its larger MTU. It
 lists `cap.table` only for a change to the normalized block or the addresses it
 assigns, with `applied=cap.table` if that is the only change. Handing the

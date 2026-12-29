@@ -20,6 +20,7 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/handoff"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -468,8 +469,8 @@ func (s *sessionSet) configured(node identity.Identity) bool {
 	return false
 }
 
-// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer or that no rekey brings it back to the lists in force
-// such a one would end itself a moment later, which would count against its node
+// unfit is refuses for live, and says of a direct session also why its ends prove themselves no longer, that no rekey brings it back to the lists in force or that link.direct.exclude matches its interface
+// one whose PRF the lists leave out would end itself a moment later, which would count against its node
 func (s *sessionSet) unfit(live *liveSession) error {
 	if err := s.refuses(live.session, live.peer, live.key); err != nil || live.direct == nil {
 		return err
@@ -478,6 +479,9 @@ func (s *sessionSet) unfit(live *liveSession) error {
 		return err
 	}
 	a := live.direct.attempt
+	if s.direct.excludes(a.link.name) {
+		return fmt.Errorf("%s matches its interface %s", config.DirectExcludeKey, a.link.name)
+	}
 	return s.direct.stands(s.direct.client.index(), live.session, live.peer.Node(), a.own, a.other)
 }
 

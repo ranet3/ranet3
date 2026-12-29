@@ -583,7 +583,7 @@ func TestDocumentEndsAnExchangeItForbids(t *testing.T) {
 	})(t)
 }
 
-// a document or lists that forbid an attempt end it for good at each step, though the ones before are back at once, and no failure is counted however long the end takes
+// a document or lists that forbid an attempt, or an exclusion of its interface, end it for good at each step, though the ones before are back at once, and no failure is counted however long the end takes
 // both ends have settled as a message arrives, so no lists change here in the very moment an exchange or a session begins
 func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 	signs := func(change func(m *directMesh, records []trustdoc.Node) []trustdoc.Node) func(m *directMesh) {
@@ -616,6 +616,13 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 		"the lists leave out the algorithm of the keys": {forbids: lists(ike.IKESuites{Sig: []string{"mldsa65"}})},
 		// the handshake reads the lists itself, with the ones before back by then, so no attempt ends ahead of the answer to the proof, and at that one the end that answers has an exchange to end
 		"the lists leave out the key exchange": {forbids: lists(strongerKex), from: stepQuestion},
+		// ahead of the dial one end has no interface yet
+		"its interface is excluded": {from: stepQuestion + 2, forbids: func(m *directMesh) {
+			for _, n := range m.nodes {
+				n.excludes("lan")
+				n.excludes()
+			}
+		}},
 	} {
 		// ahead of the first request's arrival the end that answers has nothing to end
 		for i, step := range directSteps[:stepDelete] {

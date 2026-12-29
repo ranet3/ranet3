@@ -130,6 +130,38 @@ type Link struct {
 	// the device MTU accounts for the longest list among cap.segment steer entries and the selected exit path
 	// zero takes netstack.DefaultMTU, see SessionMTU
 	MTU uint16 `yaml:"mtu,omitempty" json:"mtu,omitempty" toml:"mtu,omitempty"`
+
+	Direct Direct `yaml:"direct,omitempty" json:"direct,omitzero" toml:"direct,omitempty"`
+}
+
+// DirectExcludeKey is the path of Direct.Exclude in the file
+const DirectExcludeKey = "link.direct.exclude"
+
+// Direct configures the sessions that traffic of this host opens with a node on a link the two share
+type Direct struct {
+	// Exclude names the interfaces no such session uses, by the rules of a name of cap.antispoof.interface
+	// an empty list is an omitted one, as with dial.to
+	Exclude []string `yaml:"exclude,omitempty" json:"exclude,omitempty" toml:"exclude,omitempty"`
+}
+
+// Excludes reports whether an entry of Exclude matches the interface called link
+func (d Direct) Excludes(link string) bool {
+	return slices.ContainsFunc(d.Exclude, func(name string) bool { return egress.NamesInterface(name, link) })
+}
+
+func (d Direct) validate() error {
+	for i, name := range d.Exclude {
+		fault := egress.InterfaceNameFault(name)
+		switch {
+		case name == "*":
+			return fmt.Errorf("config: %s %q names every interface, and a direct session needs one: name the interfaces to leave out", DirectExcludeKey, name)
+		case fault != "":
+			return fmt.Errorf("config: %s %q %s", DirectExcludeKey, name, fault)
+		case slices.Contains(d.Exclude[:i], name):
+			return fmt.Errorf("config: duplicate %s entry %q", DirectExcludeKey, name)
+		}
+	}
+	return nil
 }
 
 // SessionMTU is link.mtu in force, netstack.DefaultMTU where the file leaves it out
@@ -910,6 +942,9 @@ func (c *Config) validateNode() error {
 	largest := esp.Inner(math.MaxUint16, 20)
 	if mtu := c.Link.SessionMTU(); mtu < srv6.MinimumIPv6MTU || mtu > largest {
 		return fmt.Errorf("config: link.mtu %d is outside %d to %d, the least IPv6 requires of every link to the most one ESP-in-UDP datagram carries over IPv4", mtu, srv6.MinimumIPv6MTU, largest)
+	}
+	if err := c.Link.Direct.validate(); err != nil {
+		return err
 	}
 	serials := make(map[string]struct{}, len(c.Link.Endpoints))
 	for _, endpoint := range c.Link.Endpoints {
