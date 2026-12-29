@@ -290,9 +290,10 @@ are. A direct session ends when:
   minute
 - it has no route to an address of the other node 20 seconds after it began
 - this host loses the address or the interface, which starts a
-  [hold](#direct-neighbors) for the next session. A link that only went down
-  takes the session's routes out of use at once, and the session ends once its
-  liveness checks fail
+  [hold](#direct-neighbors) for the next session. An interface that is set down
+  and keeps the address takes the session's routes out of use at once, and the
+  session ends once its liveness checks fail. A lost carrier alone, such as a
+  pulled cable, shows once the other node's Hellos stay away for 7 seconds
 - a configured session with the other node begins
 - a new trust document, or a reload of the `cap.crypto` lists, no longer lets
   the two prove themselves as they did, or that reload leaves out the PRF of its
@@ -300,17 +301,20 @@ are. A direct session ends when:
   the next session's routes are used at once
 - the node goes [down](control-socket.md#taking-a-node-off-the-mesh) or stops
 
-After an attempt that led to no session, or a session that ended by itself
-within 10 minutes or without payload, a node asks the same node again no sooner
-than 62 seconds later. Each further failure doubles the delay, up to 20 minutes,
-and an hour without one or a session of 10 minutes with payload clears it. The
-node that dialed on the link in the failed attempt waits 30 seconds more and
-asks 10 seconds after the next packet, so the other one gets its turn. A node
-that is refused, because the other one holds a configured session with it or is
-busy, waits 62 seconds. A change of this host's network asks each node its
-traffic went to in the last minute without regard to the delay after a failure,
-at most every 10 seconds and no sooner than 22 seconds after the last exchange
-with that node, which can still hold its place there.
+After an attempt that failed, or a session that ended by itself within 10
+minutes or without payload, a node asks the same node again no sooner than 62
+seconds later. An attempt that something else ended, such as a change of this
+host's network or a new trust document, starts no such delay. The node that was
+asked starts none either where the other one's list of addresses never arrived.
+Each further failure doubles the delay, up to 20 minutes, and an hour without
+one or a session of 10 minutes with payload clears it. The node that dialed on
+the link in the failed attempt waits 30 seconds more and asks 10 seconds after
+the next packet, so the other one gets its turn. A node that is refused, because
+the other one holds a configured session with it or is busy, waits 62 seconds. A
+change of this host's network asks each node its traffic went to in the last
+minute without regard to the delay after a failure, at most every 10 seconds and
+no sooner than 22 seconds after the last exchange with that node, which can
+still hold its place there.
 
 The command `ranet3 debug handoff` lists the sessions, the attempts and the
 delays, [the metrics](metrics.md#series) count them, and
@@ -375,18 +379,18 @@ minutes without a new outage the next hold starts at 10 seconds. Hellos continue
 and the speaker keeps measuring the link. Ordinary route expiry, feasibility and
 hysteresis still apply.
 
-A local link loss or address removal starts the same hold immediately at the end
-that saw it. A session that a trust document or the configuration forbids starts
-none, and leaves one that runs as it is. Selection also waits for evidence after
-link-up, however long that takes. The evidence is an IHU that echoes the
-timestamp of one of the last 16 Hellos queued since link-up and arrives within 3
-minutes of that Hello. The echo shows that the neighbor read that Hello, and
-says nothing of a Hello whose packet the session refused. A stale echo counts
-only where a Hello queued since link-up carries the same 32-bit timestamp, which
-repeats every 72 minutes. Another local loss notice clears the echo history.
-Until evidence arrives, repeated notices and timeouts share the first hold. The
-far end uses its own timers. Traffic may return to transit with per-hop
-protection at any time.
+An interface that is set down or an address that is removed starts the same hold
+immediately at the end that saw it. A session that a trust document or the
+configuration forbids starts none, and leaves one that runs as it is. Selection
+also waits for evidence after link-up, however long that takes. The evidence is
+an IHU that echoes the timestamp of one of the last 16 Hellos queued since
+link-up and arrives within 3 minutes of that Hello. The echo shows that the
+neighbor read that Hello, and says nothing of a Hello whose packet the session
+refused. A stale echo counts only where a Hello queued since link-up carries the
+same 32-bit timestamp, which repeats every 72 minutes. Another local loss notice
+clears the echo history. Until evidence arrives, repeated notices and timeouts
+share the first hold. The far end uses its own timers. Traffic may return to
+transit with per-hop protection at any time.
 
 A new session to the same peer on the same path takes over the hold, the wait
 for evidence and the length of the next hold. The speaker keeps them for a path
