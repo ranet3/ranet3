@@ -349,13 +349,13 @@ func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
 									}
 									leftOut = "The exit does not carry " + family + where + ": " + fmt.Sprintf(missing[lead], family+" ") + "."
 								}
-								// without cap.exit the tun follows the mesh once a pass has taken out all that led to an exit, so what
-								// a later pass leaves undone concerns none
+								// without cap.exit no route leads to an exit. Here no report has shown all of one gone, so a rule that
+								// failed can be one of an earlier run that still refuses the traffic
 								free := request.file == nil && tun.name == "mesh" && !leads.Any(led)
 								switch {
 								case leads == ledBoth:
 									ends = refused
-								case free && (ends == uplink || state.word == ""):
+								case free && ends == uplink && left != "a rule":
 									direct = request.direct
 								case ends == uplink && (left != "nothing" || one):
 									ends = nowhere

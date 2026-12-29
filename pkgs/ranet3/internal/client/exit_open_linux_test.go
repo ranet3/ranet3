@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/control"
@@ -38,13 +39,24 @@ func (p *publishCase) opensToMesh(t *testing.T, when string) {
 }
 
 // Without cap.exit and with nothing left of an exit, no start and no stop costs the traffic the mesh's own default carries, whatever its passes
-// come to.
+// come to. A kill switch of an earlier run can still refuse what the host sends beside it, so the answer tells of the uplink once a pass has
+// the switch gone and failed at no rule, and from one that failed at nothing on whatever a later one fails at.
 func TestStartWithoutAnExitCarriesWhilePassesFail(t *testing.T) {
 	for _, tc := range offFails {
 		t.Run(tc.name, func(t *testing.T) {
 			p := publishStarted(t, nil)
+			p.c.noteExit()
 			drains := slowDrains(p)
+			tells := func(when string, uplink bool) {
+				t.Helper()
+				exit := p.c.requestedExit(nil)
+				text := strings.Join(control.ExitText(exit), " ")
+				if (exit.Traffic == control.ExitTrafficUplink) != uplink || strings.Contains(text, "uplink") != uplink {
+					t.Errorf("%s the traffic reads %q and the answer is %q, want the uplink told of %t", when, exit.Traffic, text, uplink)
+				}
+			}
 			p.opensToMesh(t, "ahead of the first pass")
+			tells("ahead of the first pass", false)
 			fails := func(when string) {
 				t.Helper()
 				p.settle(p.stamp(), tc.pass)
@@ -52,6 +64,7 @@ func TestStartWithoutAnExitCarriesWhilePassesFail(t *testing.T) {
 				p.opensToMesh(t, "behind "+tc.name+" "+when)
 			}
 			fails("at the start")
+			tells("behind "+tc.name, p.report.RuleError == "")
 			ctx := context.Background()
 			switches := func(on bool) func() error {
 				return func() error { _, err := p.c.SetSubsystem(ctx, control.SubsystemReconciler, on); return err }
@@ -71,6 +84,11 @@ func TestStartWithoutAnExitCarriesWhilePassesFail(t *testing.T) {
 				p.opensToMesh(t, "ahead of a pass on "+step.name)
 				fails("on " + step.name)
 			}
+			p.settle(p.stamp(), aheadOff)
+			p.publish()
+			tells("behind a pass that failed at nothing", true)
+			fails("later on")
+			tells("behind "+tc.name+" later on", true)
 			if len(drains) != 0 {
 				t.Errorf("the tun was drained %d times", len(drains))
 			}

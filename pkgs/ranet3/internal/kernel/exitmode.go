@@ -31,16 +31,16 @@ type ExitMode struct {
 	// routes it had before ranet3. darwin refuses it, and a packet forwarded
 	// there in a family the mode covers follows the mode as the host's own
 	// does.
-	Forward []string `yaml:"forward,omitempty" json:"forward,omitempty" toml:"forward,omitempty"`
+	Forward []string
 	// Fallback defaults to FallbackNone with or without a selected path.
-	Fallback Fallback `yaml:"fallback,omitempty" json:"fallback,omitempty" toml:"fallback,omitempty"`
+	Fallback Fallback
 	// Inbound is the services on the uplink's addresses whose replies the
 	// switch's reply lines pass while fallback is "none", on flows conntrack saw
 	// the far side open, as routing.md's "The kill switch on Linux" lists, each
 	// written "<port>/<protocol>" or "<first>-<last>/<protocol>" with the
 	// protocol tcp or udp. darwin refuses it, whose switch has no reply lines
 	// (RefuseExitMode).
-	Inbound []string `yaml:"inbound,omitempty" json:"inbound,omitempty" toml:"inbound,omitempty"`
+	Inbound []string
 	// LAN is the prefixes beyond the private and link-local ranges whose part
 	// of a connected network counts as the LAN while fallback is "none". It
 	// adds no destination a link outside the mesh is not connected to. On

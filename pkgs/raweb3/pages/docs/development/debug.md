@@ -923,10 +923,11 @@ Each kind carries these attributes:
 `kernel.fallback`, `exit.published`, `egress.pass` and `antispoof.pass` only
 when the step failed, and on a `control.verb` under a session the verb missed it
 is the reason the answer gives. The `trigger` of a `kernel.pass` is `start`,
-`sweep`, `retry`, `grace`, `disable`, `enable`, `reload`, `reload restore`,
-`network` on a change from the watch, `underlay` on macOS when the selection
-found the host's routes changed or the addresses the underlay sends to changed,
-as [when a pass runs](../routing.md#when-a-pass-runs) lists, `mesh` or `kernel`.
+`sweep`, `retry`, `grace`, `disable`, `enable`, `reload`, behind
+`ranet3 exit use` and `ranet3 exit clear` too, `reload restore`, `network` on a
+change from the watch, `underlay` on macOS when the selection found the host's
+routes changed or the addresses the underlay sends to changed, as
+[when a pass runs](../routing.md#when-a-pass-runs) lists, `mesh` or `kernel`.
 The `trigger` of an `egress.pass` is `start`, `sweep`, `retry`, `disable`,
 `enable`, `changed` when another writer deleted the table, set a flag on it, or
 added, changed or deleted part of its chains and sets, or `missed` when the

@@ -784,8 +784,8 @@ func RenderWhois(w io.Writer, address netip.Addr, covering []Route) {
 	RenderRoutes(w, covering)
 }
 
-// RenderExitNodes writes the defaults the mesh offers and which of them this
-// node would use, which is `tailscale exit-node list` over the route table.
+// RenderExitNodes writes the defaults the mesh offers and which of them the exit
+// auto takes, which is `tailscale exit-node list` over the route table.
 //
 // One row per prefix and source, because that pair is the route table's key
 // and an exit announces its default from its own transit prefix. The state
@@ -825,8 +825,8 @@ func exitVia(route Route) string {
 	return route.Via
 }
 
-// exitState says which default this node would actually take. An originated
-// one is this node's own advertisement rather than a choice it made, so it is
+// exitState says which default the exit auto takes. An originated one is this
+// node's own advertisement rather than a choice the mesh made, so it is
 // named as that instead of as a selection.
 func exitState(route Route) string {
 	switch {

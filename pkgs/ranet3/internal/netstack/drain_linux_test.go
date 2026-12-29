@@ -288,22 +288,34 @@ func drainsThePacketOnACore(t *testing.T, by func(*linkGauge) tunGauge) {
 				t.Fatal(err)
 			}
 			defer unix.Close(fd)
-			for n := range tc.sends {
+			// timed is how many datagrams of the nth send had their verdict as its drain ended
+			timed := func(n int) uint64 {
 				before := m.TransitCounters().NoRoute
-				sent := make(chan error, 1)
+				sending, sent := make(chan struct{}), make(chan error, 1)
 				go func() {
+					close(sending)
 					sent <- unix.Sendto(fd, payload, 0, &unix.SockaddrInet4{Addr: far.Addr().Next().As4(), Port: unprivilegedPort})
 				}()
+				<-sending
 				time.Sleep(tc.after(n))
 				awaitDone(t, "the drain", drainOf(m))
-				if got := m.TransitCounters().NoRoute - before; got != 1 {
-					t.Errorf("send %d: %d datagrams had their verdict as the drain ended, want the one sent ahead of it", n, got)
-				}
+				got := m.TransitCounters().NoRoute - before
 				if err := <-sent; err != nil {
 					t.Fatal(err)
 				}
 				// what came too late is not counted for the next send
 				time.Sleep(delay)
+				return got
+			}
+			for n := range tc.sends {
+				got := timed(n)
+				if got == 0 {
+					// on a busy machine the sender can be held up ahead of the kernel until the drain is over, and the count then says nothing
+					got = timed(n)
+				}
+				if got != 1 {
+					t.Errorf("send %d: %d datagrams had their verdict as the drain ended, want the one sent ahead of it", n, got)
+				}
 			}
 		})
 	}

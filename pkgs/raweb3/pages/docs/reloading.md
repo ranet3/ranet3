@@ -1022,15 +1022,16 @@ starts again from the file on disk.
 A reload that [changes the exit](routing.md#how-a-change-goes-in) has the tun
 refuse a default before the reconciler gets the new table. If that reload is
 refused, the tun goes back to what it did before. It does so at once where the
-reconciler did not take the table or has put the previous one back, but for 2
-cases: the previous exit asks for the kill switch, or the previous file has no
-`cap.exit` and the refused one asked for an exit. There, and where the
-reconciler did neither, it does so after a pass that applies the previous table
-again and reads its switch back, and without `cap.exit` once the tun has let go
-of what the host sent for the refused exit. Where the refused table
-`could not be restored`, that takes a pass that finds nothing of it left. If the
-reconciler did not take the previous table back, the tun refuses until a later
-reload or a command that changes the exit has applied its own. A node that
+reconciler did not take the table or has put the previous one back, but for 3
+cases: the previous exit asks for the kill switch, the previous file has no
+`cap.exit` and the refused one asked for an exit, or an older exit still
+[carried on](routing.md#how-a-change-goes-in) as the reload came. There, and
+where the reconciler did neither, it does so after a pass that applies the
+previous table again and reads its switch back, and without `cap.exit` once the
+tun has let go of what the host sent for the refused exit. Where the refused
+table `could not be restored`, that takes a pass that finds nothing of it left.
+If the reconciler did not take the previous table back, the tun refuses until a
+later reload or a command that changes the exit has applied its own. A node that
 [has no exit in the tun](routing.md#a-node-without-capexit) and was refused
 direct egress goes back at once in all of these.
 

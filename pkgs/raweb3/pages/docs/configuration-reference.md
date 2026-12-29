@@ -1203,7 +1203,8 @@ programs' rules do beside them.
   [the list](routing.md#the-kill-switch-on-linux) passes the reply. Entries that
   overlap or touch are joined, and the order does not matter.
 - A `fallback` other than `"uplink"` or `"none"` is refused:
-  `kernel: cap.exit fallback "<value>" is neither "uplink" nor "none"`.
+  `kernel: cap.exit fallback "<value>" is neither "uplink" nor "none"`. An empty
+  one is refused with `cap.exit: fallback is empty`.
 - `fallback = "none"` without `default` is refused, whether or not a choice is
   saved:
   `config: cap.exit fallback = "none" is written and default is absent, so the file chooses no exit for the kill switch: write default = "auto" or a path's name to have both, or remove fallback for direct egress`.

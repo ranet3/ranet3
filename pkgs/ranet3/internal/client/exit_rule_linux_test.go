@@ -702,10 +702,13 @@ func (w *ruleWalk) ends(good bool, refusal error) {
 	restoring := held.refusal != nil
 	w.refuseDevice(w.device)
 	w.finish(refusal == nil, refusal)
-	for {
+	for answered := time.Now(); ; {
 		next := pendingOf(w.c)
 		if next == nil {
 			break
+		}
+		if time.Since(answered) > convergeBudget {
+			w.fail("%s: the reload is still pending %v behind its answer", w.told(), convergeBudget)
 		}
 		if next.answer != held.answer {
 			// The last table or the way back is owed an answer now.

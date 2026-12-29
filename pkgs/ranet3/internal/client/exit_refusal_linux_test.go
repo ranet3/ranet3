@@ -928,12 +928,8 @@ func TestStopKeepsTheRefusalOfAnUnjudgedReload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := aheadFrom(t, tc.exit)
 			p.settle(1, aheadOff)
-			answer := publishPending(t, p.publishCase, tc.change)
+			publishPending(t, p.publishCase, tc.change)
 			within(t, "the stop", p.c.BeginStop)
-			record := pendingOf(p.c)
-			if record != nil {
-				answerReload(t, p.c, answer, kernel.ErrStopping)
-			}
 			p.settle(1, aheadOff)
 			p.publish()
 			p.want(t, "after the stop", publishWant{sids: publishRefuses, mtu: tc.mtu, owed: true})

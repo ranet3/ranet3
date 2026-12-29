@@ -70,7 +70,7 @@ add rule inet ranet3 other ip daddr @lan4 accept
 			script := held(stands)
 			for chain, hook := range map[string]string{"output": "output", "fallback": "postrouting"} {
 				script += fmt.Sprintf("add chain inet ranet3 %s { type filter hook %s priority 2147483646; policy accept; }\n", chain, hook)
-				// with this version's mark, since no reload that asks for the switch is accepted beside chains without it
+				// with this version's mark, since a reload that begins to ask for the switch is refused beside chains without it
 				script += fmt.Sprintf("add rule inet ranet3 %s oifname != { \"lo\", \"mesh*\" } meta mark != %#x meta nfproto ipv4 counter drop comment \"counter drop, managed by the owner of table ranet3switch\"\n", chain, schema.UnderlayMark)
 			}
 			return script

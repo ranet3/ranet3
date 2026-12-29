@@ -1351,7 +1351,7 @@ func killSwept(rm *route.RouteMessage, loopback int) (netip.Prefix, bool, bool) 
 // loopbackRejects is each reject on lo0 killSweep would delete, or at one of
 // keys, as its key and scope. Read before a test writes one, such a reject is
 // another instance's. A reconciler's first pass deletes one at the switch's
-// keys whoever wrote it (standFallback), and a reconciler takes one at a key of
+// keys whoever wrote it (clearFallback), and a reconciler takes one at a key of
 // its overlay for its own hold and withdraws it (heldApart), so a rig passes
 // its overlay's keys.
 func loopbackRejects(t *testing.T, keys ...netip.Prefix) []string {

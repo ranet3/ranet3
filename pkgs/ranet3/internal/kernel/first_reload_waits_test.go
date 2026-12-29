@@ -16,7 +16,7 @@ import (
 
 // While the first table of a reload waits for its switch, the report is of the
 // table in force, which that wait keeps from being in place, and names no
-// change as blocked. Only the status tells of the wait.
+// change as blocked. The log and the status tell of the wait.
 func TestFirstReloadWaitsUnderNoIdentity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const inForce, askedChange, lastChange uint64 = 1, 2, 3

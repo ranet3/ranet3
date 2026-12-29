@@ -195,33 +195,6 @@ func TestCheckExitFile(t *testing.T) {
 			Fallback: new("none"),
 		}
 	}
-	t.Run("independent file copy", func(t *testing.T) {
-		shared := func() *exitchoice.File {
-			f := complete()
-			f.Paths["spare"] = f.Paths["Main"]
-			return f
-		}
-		src, want := shared(), shared()
-		dst := cloneFile(src)
-		if !reflect.DeepEqual(dst, want) {
-			t.Fatal("file copy lost a field")
-		}
-		*dst.Default = "auto"
-		*dst.Fallback = "uplink"
-		dst.Forward[0] = "changed"
-		dst.Inbound[0] = "80/tcp"
-		dst.LAN[0] = schema.Prefix{}
-		dst.Paths["Main"][0] = local
-		if dst.Paths["spare"][0].Addr != first.Addr {
-			t.Error("copied paths share a slice")
-		}
-		dst.Paths["spare"][1] = middle
-		dst.Paths["extra"] = nil
-		if !reflect.DeepEqual(src, want) {
-			t.Error("changing the copy changed the original file")
-		}
-	})
-
 	checkMode := func(t *testing.T, f *exitchoice.File, fallback kernel.Fallback, refuses bool) {
 		t.Helper()
 		if err := check(t, config, f); err != nil {

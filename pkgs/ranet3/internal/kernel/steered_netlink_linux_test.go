@@ -19,7 +19,7 @@ import (
 )
 
 // Mode 3 against a real kernel: a pass installs 0.0.0.0/0 and ::/0 out of the
-// tun once every SID of via resolves, withdraws both when the exit's SID is
+// tun once every SID of the path resolves, withdraws both when the exit's SID is
 // retracted or the waypoint's goes, installs them again when it comes back,
 // and never installs another exit's routes that count
 func TestNetlinkSteeredDefaultsComeAndGoWithTheSegments(t *testing.T) {

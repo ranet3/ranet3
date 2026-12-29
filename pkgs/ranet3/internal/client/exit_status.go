@@ -234,7 +234,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	out.Verified = seen.inPlace()
 	out.Uncarried = c.uncarried(out.Applied, steering.Default(), report.Leads, routes, view.cfg.Overlay)
 	unsettled := unread && out.Uncarried == "" && !steering.RefusesDefault() && out.Applied.Kind != control.ExitKindOff
-	ipv4, ipv6 := trafficOf(out, report, report.Leads.IPv4), trafficOf(out, report, report.Leads.IPv6)
+	ipv4, ipv6 := trafficOf(out, report, report.Leads.IPv4, view.exitLeft), trafficOf(out, report, report.Leads.IPv6, view.exitLeft)
 	switch {
 	case unsettled:
 	case ipv4 == ipv6:
@@ -271,10 +271,12 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 // trafficOf is where the host's internet traffic of the family of lead goes by
 // report and by what the tun does with it, empty where report does not settle
 // that. A route of another program at the exit's key can take the traffic too,
-// and so can a rule that did not go or that the last pass did not come to. Not
-// so without cap.exit, where the tun follows the mesh only once a pass has taken
-// out all that led to an exit.
-func trafficOf(exit control.ExitStatus, report kernel.ExitReport, lead kernel.ExitLead) string {
+// and so can a rule that did not go or that the last pass did not come to.
+// Without cap.exit no route leads to an exit. left says that no report has shown
+// all of one gone there. Until then a kill switch or a rule of an earlier run can
+// still refuse the traffic, so only a report with the switch deleted and no rule
+// that failed settles it.
+func trafficOf(exit control.ExitStatus, report kernel.ExitReport, lead kernel.ExitLead, left bool) string {
 	off := exit.Applied.Kind == control.ExitKindOff
 	carries := !off && exit.Applied.Kind != control.ExitKindNone && exit.Uncarried == ""
 	switch {
@@ -282,9 +284,9 @@ func trafficOf(exit control.ExitStatus, report kernel.ExitReport, lead kernel.Ex
 		return control.ExitTrafficExit
 	case lead == kernel.ExitLeadTUN, report.Switch == kernel.ExitSwitchHolding, report.Switch == kernel.ExitSwitchPassing:
 		return control.ExitTrafficRefused
-	case !off && (report.RoutePending != "" || report.RuleError != "" || !report.RulesJudged):
+	case !off && (report.RoutePending != "" || !report.RulesJudged), (!off || left) && report.RuleError != "":
 		return ""
-	case report.Switch == kernel.ExitSwitchDeleted, off && report.Switch == "":
+	case report.Switch == kernel.ExitSwitchDeleted, off && !left && report.Switch == "":
 		return control.ExitTrafficUplink
 	}
 	return ""

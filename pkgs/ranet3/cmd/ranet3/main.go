@@ -115,10 +115,11 @@ YAML or JSON, told apart by its extension: .toml, .yaml, .yml or .json.
 Most other commands reach the node through its control socket.
 
 The --state-dir flag names the directory for what outlives the process:
-the flag ranet3 down leaves until ranet3 up, and the Babel router id and
-seqno limit a restart starts from. A node that starts with the flag
-there stays off the mesh. The daemon makes the directory with mode 0700
-when it is missing.
+the flag ranet3 down leaves until ranet3 up, the exit ranet3 exit use or
+ranet3 exit clear saved, the last signed trust document, and the Babel
+router id and seqno limit a restart starts from. A node that starts with
+the down flag there stays off the mesh. The daemon makes the directory
+with mode 0700 when it is missing.
 
 Whoever can open the control socket runs every command, the debug
 commands included.
