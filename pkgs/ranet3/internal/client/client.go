@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -443,6 +444,7 @@ func warnStart(cfg *config.Config, requested exitSelection, record exitRecord, b
 	warnUnbordered(cfg.Border(), hostForwarding)
 	warnForwardedUnderExit(mode, hostForwarding, bus)
 	warnCountedAdvertisements(cfg)
+	warnUnmatchedExclusions(cfg, net.Interfaces)
 }
 
 // warnExit says at each start and each reload where the host's traffic does not

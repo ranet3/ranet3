@@ -272,6 +272,18 @@ func (n *directNode) interfaceOf(name string) (*net.Interface, error) {
 	return &net.Interface{Index: link.index, Name: name, Flags: link.flags}, nil
 }
 
+// interfaceAt is net.InterfaceByIndex for them
+func (n *directNode) interfaceAt(index int) (*net.Interface, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for name, link := range n.links {
+		if link.index == index {
+			return &net.Interface{Index: index, Name: name, Flags: link.flags}, nil
+		}
+	}
+	return nil, net.UnknownNetworkError("no interface has the index")
+}
+
 func (n *directNode) addressesAt(iface *net.Interface) (addresses []net.Addr, _ error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -324,7 +336,7 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 	m.sign(m.records()...)
 	for _, n := range m.nodes {
 		n.direct = newDirect(n.Client, n.speaker, n.demands)
-		n.direct.interfaceOf, n.direct.addressesAt = n.interfaceOf, n.addressesAt
+		n.direct.interfaceOf, n.direct.interfaceAt, n.direct.addressesAt = n.interfaceOf, n.interfaceAt, n.addressesAt
 		n.direct.takePayload = func(*netstack.Peer) bool { return n.sent.Swap(false) }
 		n.sessions.direct = n.direct
 		t.Cleanup(func() { _ = n.direct.close() })

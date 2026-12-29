@@ -1359,6 +1359,7 @@ func fullConfig() Config {
 			Discover:  true,
 			TUN:       "ranet0",
 			MTU:       8918,
+			Direct:    Direct{Exclude: []string{"ens4", "ix*"}},
 		},
 		Dial: Dial{All: true, To: []identity.Identity{identity.MustParse("example/gateway:1")}},
 		// covering the egress segment's allow list, which the loader asks of it
@@ -1702,6 +1703,7 @@ func TestOneWrittenFieldKeepsItsBlock(t *testing.T) {
 		"cap.crypto esp":         ike.Crypto{ESP: ike.ESPSuites{Cipher: []string{"aes128gcm"}}},
 		"cap.babel cost":         babel.Config{Cost: babel.CostOptions{Rx: &rx}},
 		"cap.babel cost rtt":     babel.CostOptions{RTT: babel.RTTOptions{Min: &rttMin}},
+		"link direct":            Link{Endpoints: oneEndpoint().Endpoints, Direct: Direct{Exclude: []string{"ens4"}}},
 		"dial":                   Config{Node: laptop, Link: oneEndpoint(), Dial: Dial{All: true}},
 		"cap":                    Config{Node: laptop, Link: oneEndpoint(), Cap: Caps{Crypto: &ike.Crypto{Replay: &replay}}},
 		"cap.route announce from": babel.Routes{Announce: []schema.Announce{
@@ -1762,7 +1764,7 @@ func TestUnwrittenBlockLeavesNoKey(t *testing.T) {
 		// because cap.crypto and cap.babel drop those two whole
 		"cap.crypto rekey": {ike.Rekey{}, []string{"retry"}},
 		"cap.babel cost":   {babel.CostOptions{}, []string{"rtt"}},
-		"link":             {oneEndpoint(), []string{"underlay"}},
+		"link":             {oneEndpoint(), []string{"underlay", "direct"}},
 		"config":           {Config{Node: laptop, Link: oneEndpoint()}, []string{"dial", "cap", "underlay", "aliases"}},
 		// the tables inside auth.aliases are asked on their own as well, since auth drops the block whole
 		"auth":                {Auth{Keys: []string{"key.pem"}, Trust: "trust.json"}, []string{"aliases", "floor"}},
