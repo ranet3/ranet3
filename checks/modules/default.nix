@@ -278,15 +278,6 @@ let
       ) config.systemd.network.config.networkConfig
     );
   withNetworkd = host true { };
-  discoveryPort = builtins.head (
-    builtins.head (
-      lib.filter (match: match != null) (
-        map (line: builtins.match ".*DiscoveryPort[[:space:]]*=[[:space:]]*([0-9]+)" line) (
-          lib.splitString "\n" (builtins.readFile ../../pkgs/ranet3/internal/lan/constants.go)
-        )
-      )
-    )
-  );
   # the lines of a Go file of the daemon that pattern matches whole, each the list of its groups
   goLines =
     file: pattern:
@@ -313,12 +304,11 @@ let
     + goSeconds clientConstants "deleteWaitCap = ([0-9]*)[ *]*time\\.Second \\+ deleteAnswerMargin"
     + goSeconds clientConstants "deleteAnswerMargin = ([0-9]*)[ *]*time\\.Second"
     + goSeconds "internal/egress/userspace/constants.go" "pendingHandshakeWait = ([0-9]*)[ *]*time\\.Second";
+  # the UDP ports the firewall of a host opens, by openFirewall
   firewall =
-    discover:
-    (host false {
-      networking.ranet3.openFirewall = true;
-      networking.ranet3.settings.link.discover = discover;
-    }).networking.firewall.allowedUDPPorts;
+    open:
+    builtins.toJSON
+      (host false { networking.ranet3.openFirewall = open; }).networking.firewall.allowedUDPPorts;
 in
 runCommand "ranet3-modules"
   {
@@ -366,9 +356,8 @@ runCommand "ranet3-modules"
     );
     darwinStop = darwinDefault.launchd.daemons.ranet3.serviceConfig.ExitTimeOut;
     inherit stopWorst;
-    firewallOff = builtins.toJSON (firewall false);
-    firewallOn = builtins.toJSON (firewall true);
-    inherit discoveryPort;
+    firewallClosed = firewall false;
+    firewallOpened = firewall true;
     meta.platforms = lib.platforms.linux;
   }
   ''
@@ -547,8 +536,8 @@ runCommand "ranet3-modules"
     networkd "a host with networkd" "$networkdOn" '{"ManageForeignRoutingPolicyRules":false}'
     networkd "a host that sets the rules true" "$networkdOverridden" '{"ManageForeignRoutingPolicyRules":true}'
     networkd "a host without networkd" "$networkdOff" '{}'
-    same "discovery firewall off" "$firewallOff" '[13000]'
-    same "discovery firewall port" "$firewallOn" "[13000,$discoveryPort]"
+    same "the UDP ports of a host with openFirewall off" "$firewallClosed" '[]'
+    same "the UDP ports of a host with openFirewall on" "$firewallOpened" '[13000]'
     if ! grep -q -x 'ManageForeignRoutingPolicyRules=false' <<< "$networkdConf"; then
       echo "networkd.conf of a host with networkd reads:" >&2
       echo "$networkdConf" >&2
