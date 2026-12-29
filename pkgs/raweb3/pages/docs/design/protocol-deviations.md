@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-27
+updated: 2026-12-30
 order: 20
 ---
 
@@ -397,8 +397,10 @@ address shares a link with the answering end, 2 for a configured session between
 the two, 3 for an end with no place for the attempt and 4 for any other refusal.
 Behind a 0 follow the entry the answering end chose from the list, the entry of
 its own address and a secret of 48 random octets. A second question ends the IKE
-SA with `INVALID_SYNTAX`, and so does any request but a liveness check and a
-Delete.
+SA with `INVALID_SYNTAX`, and so does any request but a liveness check, a Delete
+and an `IKE_FOLLOWUP_KE`. That one draws the `STATE_NOT_FOUND` of
+[RFC 9370 section 2.2.4](https://www.rfc-editor.org/rfc/rfc9370.html#section-2.2.4),
+and the IKE SA goes on.
 
 The handshake on the link is an ordinary one at `link.port`, but each of its
 `IKE_SA_INIT` messages ends with a `LINK_TAG` status notification of type 49155.
@@ -451,12 +453,13 @@ secret. Its half-open SA takes a place among
 In `Run`, a session the peer opened follows its peer, and one this node dialed
 does only while its `NAT` is `none`, as given below. A
 [direct session](../routing.md#direct-sessions) follows its peer at neither end,
-whichever of the two dialed. It answers a request from another address there, as
-RFC 7296 section 2.11 requires, and stays where it is. A session that follows
-learns where its peer is from an IKE message whose integrity protection
-validates and that is new, unless it came on a replaced IKE SA kept past this
-end's Delete or is a request on a replaced IKE SA that kept an answer for the
-peer's resends and arrived 2 minutes or more after this end replaced that SA, as
+whichever of the two dialed. It answers a new request from another address
+there, as RFC 7296 section 2.11 requires, and stays where it is. A repeat of a
+request from another address draws nothing. A session that follows learns where
+its peer is from an IKE message whose integrity protection validates and that is
+new, unless it came on a replaced IKE SA kept past this end's Delete or is a
+request on a replaced IKE SA that kept an answer for the peer's resends and
+arrived 2 minutes or more after this end replaced that SA, as
 [Rekeying](#rekeying) gives. A new message is a request at the Message ID the
 session expects next, or the answer to the one request this node has
 outstanding, which the answer then settles. A fragmented message counts once
