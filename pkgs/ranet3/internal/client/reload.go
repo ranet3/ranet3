@@ -487,9 +487,6 @@ func changedCapabilities(old, next *config.Config) []string {
 	if old.Link.SessionMTU() != next.Link.SessionMTU() {
 		out = append(out, "link.mtu")
 	}
-	if old.Link.Discover != next.Link.Discover {
-		out = append(out, "link.discover")
-	}
 	return out
 }
 
