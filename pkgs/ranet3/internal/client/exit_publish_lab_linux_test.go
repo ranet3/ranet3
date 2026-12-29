@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"os/exec"
 	"slices"
 	"strings"
@@ -121,12 +123,21 @@ func TestTUNExitChangeBesideAnotherProgramsRoute(t *testing.T) {
 // exitMark opens the payload of each of the sender's datagrams, which goes on with its socket and when it was sent
 var exitMark = []byte("exit")
 
-// exitSeen is one of the sender's datagrams on the far end of an uplink, sent that long after the sender's start
+// exitSeen is one of the sender's datagrams on the far end of an uplink, sent and read there that long after the sender's start
 type exitSeen struct {
 	exitKind
-	sent  time.Duration
-	place string
+	sent, read time.Duration
+	place      string
 }
+
+// exitDefault is the exit the leaf's mesh had its own default of family lead to from since on, empty where it had none
+type exitDefault struct {
+	family int
+	since  time.Duration
+	by     string
+}
+
+func (d exitDefault) String() string { return fmt.Sprintf("%q since %v", d.by, d.since) }
 
 // exitKind is a kind of socket the sender sends from
 type exitKind struct {
@@ -178,16 +189,17 @@ func exitSentAt(raw []byte) (seen exitSeen, ok bool) {
 type exitTraffic struct {
 	start          time.Time
 	taken, refused atomic.Int64
-	// bursts counts the rounds of the sender
-	bursts atomic.Int64
+	// bursts counts the rounds of the sender, and began is when sendKinds began the one it is at, since start
+	bursts, began atomic.Int64
 	// finish ends the sender and the captures, once
 	finish func()
 	// leaf is the client whose tun takes what is sent. drains counts the drains of that tun it began, and its reloadMu guards the count
 	leaf   *Client
 	drains int
 
-	mu   sync.Mutex
-	seen []exitSeen
+	mu       sync.Mutex
+	seen     []exitSeen
+	defaults []exitDefault
 }
 
 func (e *exitTraffic) count(err error) {
@@ -204,6 +216,68 @@ func (e *exitTraffic) all() []exitSeen {
 	return slices.Clone(e.seen)
 }
 
+// eventLag bounds how long behind a change of the mesh's default its event is told, since the speaker tells of a route it has written
+const eventLag = 20 * time.Millisecond
+
+// chose lists what the leaf's mesh had its own default of family lead to at any time between from and to
+func (e *exitTraffic) chose(family int, from, to time.Duration) (chosen []exitDefault) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	until := time.Duration(math.MaxInt64)
+	for _, d := range slices.Backward(e.defaults) {
+		if d.family != family {
+			continue
+		}
+		if d.since-eventLag <= to && until >= from {
+			chosen = append(chosen, d)
+		}
+		until = d.since
+	}
+	slices.Reverse(chosen)
+	return chosen
+}
+
+// followDefaults keeps each choice the leaf's mesh makes for its own default until the function it returns is called. It leads to b
+// by b's own session, and to a by the waypoint's, which has no other exit
+func (lab *pathLab) followDefaults(t *testing.T, e *exitTraffic) func() {
+	t.Helper()
+	families := map[string]int{"0.0.0.0/0": 4, "::/0": 6}
+	keep := func(route, peer string, since time.Duration) {
+		d := exitDefault{family: families[route], since: since}
+		for by, place := range map[string]int{"a": pathWaypoint, "b": pathExitB} {
+			if strings.HasPrefix(peer, "example/"+lab.nodes[place].name+":") {
+				d.by = by
+			}
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.defaults = append(e.defaults, d)
+	}
+	_, choices := e.leaf.events.Subscribe(func(kind, _ string, attrs []slog.Attr) bool {
+		return (kind == "babel.route.selected" || kind == "babel.route.retracted") && slices.ContainsFunc(attrs, func(a slog.Attr) bool {
+			return a.Key == "route" && families[a.Value.String()] != 0
+		})
+	}, 0)
+	for _, line := range e.leaf.Mesh.Routes.Debug() {
+		if route, peer, ok := strings.Cut(line, " via "); ok && families[route] != 0 {
+			keep(route, peer, 0)
+		}
+	}
+	var following sync.WaitGroup
+	following.Go(func() {
+		for told := range choices.C() {
+			if told.Dropped != 0 {
+				t.Errorf("%d changes of the mesh's default went untold", told.Dropped)
+			}
+			keep(told.Event.Attrs["route"], told.Event.Peer, told.Event.At.Sub(e.start))
+		}
+	})
+	return func() {
+		choices.Close()
+		following.Wait()
+	}
+}
+
 // traffic runs send in the leaf's namespace until the test ends or finish is called, and reads the capture of each uplink meanwhile
 func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic.Bool) error) *exitTraffic {
 	t.Helper()
@@ -215,6 +289,8 @@ func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic
 		return leaf.Mesh.Drain()
 	}
 	leaf.reloadMu.Unlock()
+	lab.reports.note(func() time.Duration { return time.Duration(e.began.Load()) })
+	stopFollowing := lab.followDefaults(t, e)
 	var stopSending, stopReading atomic.Bool
 	var sending, reading sync.WaitGroup
 	for name, place := range map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf} {
@@ -233,7 +309,7 @@ func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic
 					return
 				default:
 					if seen, ok := exitSentAt(buf[:n]); ok {
-						seen.place = name
+						seen.place, seen.read = name, time.Since(e.start)
 						e.mu.Lock()
 						e.seen = append(e.seen, seen)
 						e.mu.Unlock()
@@ -253,6 +329,7 @@ func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic
 		sending.Wait()
 		stopReading.Store(true)
 		reading.Wait()
+		stopFollowing()
 	})
 	t.Cleanup(e.finish)
 	return e

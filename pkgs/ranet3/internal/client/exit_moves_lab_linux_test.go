@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"os/exec"
 	"slices"
@@ -61,6 +62,9 @@ func (s exitState) carries(kind exitKind) string {
 func (s exitState) asksSwitch() bool {
 	return s.block != nil && (s.block.Fallback == nil || *s.block.Fallback != "uplink")
 }
+
+// mesh says that s is without cap.exit, so what the overlay address sends leaves by the mesh's own default
+func (s exitState) mesh() bool { return s.block == nil && s.bound == "b" }
 
 // leavesFor says that a settled s carries on until to is settled, which the kernel routes to the uplink past the tun
 func (s exitState) leavesFor(to exitState) bool { return s.needs && to.unbound == leafUplink }
@@ -139,6 +143,7 @@ func sendKinds(kinds []exitKind, e *exitTraffic, stop *atomic.Bool) error {
 		return nil
 	}
 	for !stop.Load() {
+		e.began.Store(int64(time.Since(e.start)))
 		for _, kind := range kinds {
 			if err := send(kind); err != nil {
 				return fmt.Errorf("%s: %w", kind, err)
@@ -373,49 +378,124 @@ func (lab *pathLab) throughEachMove(t *testing.T, states []exitState, reaches fu
 }
 
 // lateReports is the leaf's reconciler's report as its client reads it. From hold on the client reads the one before, from show on the last one
-// as show began, and none wakes it. From fail on each says that a route of the mesh did not go in, so that no change counts as applied.
-// release ends either and has the client read again
+// as show began, and none wakes it. From fail on each says that a route of the mesh, or a rule, did not go in, so that no change counts as
+// applied, and a hold behind that lasts until tell. release ends each and has the client read again
 type lateReports struct {
 	read func() (kernel.ExitReport, uint64, <-chan struct{}, <-chan struct{})
 
 	mu sync.Mutex
 	// late is closed by release, nil while the client reads each report as it is
-	late    chan struct{}
-	failing bool
+	late chan struct{}
+	// failing is the step each report says to have failed, nil for none
+	failing func(*kernel.ExitReport)
 	// last is the change that was in force as hold, show or fail began
 	last uint64
-	// held is the report as hold or show began
+	// held is the report as hold or show began, nil while the client reads each as it comes
 	held *kernel.ExitReport
+	// sending is when the sender began the burst it is at. By change, heard is that time as the client first read of a pass on it, and in as it
+	// first read that the rules of the change are in and no other is, or that a stop took all out
+	sending   func() time.Duration
+	heard, in map[uint64]time.Duration
+}
+
+// failsRoute puts a failed route into a report, failsRule a failed rule
+func failsRoute(report *kernel.ExitReport) {
+	report.RouteError = "add a route of the mesh: device or resource busy"
+}
+
+func failsRule(report *kernel.ExitReport) {
+	report.RuleError = "add a rule of the mesh: device or resource busy"
 }
 
 func (l *lateReports) latest() (kernel.ExitReport, uint64, <-chan struct{}, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	report, last, changed, finished := l.read()
-	switch late := l.late; {
-	case late == nil:
+	late := l.late
+	if late == nil {
+		l.hears(report)
 		return report, last, changed, finished
-	case !l.failing:
-		return *l.held, l.last, late, finished
-	default:
-		either := make(chan struct{})
-		go func() {
-			defer close(either)
-			select {
-			case <-changed:
-			case <-late:
-			}
-		}()
-		report.RouteError = "add a route of the mesh: device or resource busy"
-		return report, l.last, either, finished
 	}
+	if l.held != nil {
+		return *l.held, l.last, late, finished
+	}
+	either := make(chan struct{})
+	go func() {
+		defer close(either)
+		select {
+		case <-changed:
+		case <-late:
+		}
+	}()
+	l.failing(&report)
+	l.hears(report)
+	return report, l.last, either, finished
+}
+
+// hears notes what the client reads in report, with l.mu held
+func (l *lateReports) hears(report kernel.ExitReport) {
+	if l.sending == nil || report.Outdated {
+		return
+	}
+	note := func(times map[uint64]time.Duration) {
+		if _, noted := times[report.Change]; !noted {
+			times[report.Change] = l.sending()
+		}
+	}
+	if report.Judged && !report.Stopped {
+		note(l.heard)
+	}
+	if report.Ruled(report.Change) && report.Left == "" || report.Stopped && report.OtherError == "" {
+		note(l.in)
+	}
+}
+
+// note has the times of what the client reads from here on taken by sending
+func (l *lateReports) note(sending func() time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sending, l.heard, l.in = sending, map[uint64]time.Duration{}, map[uint64]time.Duration{}
+}
+
+func (l *lateReports) hasHeard(change uint64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, heard := l.heard[change]
+	return heard
+}
+
+// never is a time no datagram is sent behind
+const never = time.Duration(math.MaxInt64)
+
+// follows is from when the tun may send a default by the mesh's own choice for a request for state as change: once the client has read that its
+// rules are in, whatever became of its routes, and never for one with a cap.exit
+func (l *lateReports) follows(state exitState, change uint64) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if at, in := l.in[change]; in && state.mesh() {
+		return at
+	}
+	return never
 }
 
 func (l *lateReports) hold() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	report, last, _, _ := l.read()
-	l.held, l.last, l.late = &report, last, make(chan struct{})
+	if l.failing != nil {
+		l.failing(&report)
+	} else {
+		l.last, l.late = last, make(chan struct{})
+	}
+	l.held = &report
+}
+
+// tell ends a hold behind a fail and has the client read again
+func (l *lateReports) tell() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	close(l.late)
+	l.late, l.held = make(chan struct{}), nil
 }
 
 func (l *lateReports) show() {
@@ -425,13 +505,13 @@ func (l *lateReports) show() {
 	l.held, l.last = &report, last
 }
 
-func (l *lateReports) fail() {
+func (l *lateReports) fail(step func(*kernel.ExitReport)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.read != nil {
 		_, l.last, _, _ = l.read()
 	}
-	l.late, l.failing = make(chan struct{}), true
+	l.late, l.held, l.failing = make(chan struct{}), nil, step
 }
 
 func (l *lateReports) release() {
@@ -440,7 +520,7 @@ func (l *lateReports) release() {
 	if l.late != nil {
 		close(l.late)
 	}
-	l.late, l.failing = nil, false
+	l.late, l.held, l.failing = nil, nil, nil
 }
 
 // exitChain is a second change of the leaf's exit asked for while the first is not known to be in, its times counted from the sender's start
@@ -456,6 +536,8 @@ type exitChain struct {
 	// shown is when the client could read the first one's report, where it is unread until then
 	// second is when want was asked for, taken when a pass had run on its table, and released when nothing was in its way any more
 	asked, first, shown, second, turned, taken, released, published, over time.Duration
+	// follows is from when the tun may send a default by the mesh's own choice for between and for want (lateReports.follows)
+	follows [2]time.Duration
 }
 
 func (c exitChain) String() string {
@@ -464,11 +546,13 @@ func (c exitChain) String() string {
 
 // check holds that a datagram left by an exit only where the tun could know it as settled: was until the first request, and behind that only
 // while it is left for the uplink, between once its report can be read, and want once nothing was in its way
+// one of the two without cap.exit has the tun send by the mesh's own default from follows on, between until want was asked for
+// that default is b but while the mesh has none of b's, and what left by a then left while the mesh had its own lead there
 // past the tun it left only where the kernel stood on a table that says so, the first request's until a pass had run on the second's
 // what the overlay address sent may do that until the end, as the family can have no default in the mesh's table meanwhile
-func (c exitChain) check(t *testing.T, seen []exitSeen) {
+func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) {
 	t.Helper()
-	wrong := map[string]int{}
+	wrong, own := map[string]int{}, map[string]int{}
 	for _, s := range seen {
 		var kernel, tun []exitState
 		when := ""
@@ -495,10 +579,20 @@ func (c exitChain) check(t *testing.T, seen []exitSeen) {
 		if c.how == "unread" && s.sent >= c.shown && s.sent < c.published && (s.sent < c.turned || c.between.leavesFor(c.want)) {
 			tun = append(tun, c.between)
 		}
-		if s.sent >= c.released {
+		if s.sent >= c.follows[0] && s.sent < c.turned {
+			tun = append(tun, c.between)
+		}
+		if s.sent >= min(c.released, c.follows[1]) {
 			tun = append(tun, c.want)
 		}
 		allowed := leavesBy(s.exitKind, kernel, tun)
+		chosen := traffic.chose(s.family, s.sent, s.read)
+		if s.bound && s.place == "a" && !slices.Contains(allowed, "a") && slices.ContainsFunc(tun, exitState.mesh) {
+			if slices.ContainsFunc(chosen, func(d exitDefault) bool { return d.by == "a" }) {
+				allowed = append(allowed, "a")
+			}
+			own[fmt.Sprintf("%s by a %s, the mesh's own default being %v", s.exitKind, when, chosen)]++
+		}
 		if s.bound && s.sent < c.published {
 			for _, state := range []exitState{c.prior, c.was, c.between, c.want} {
 				if state.bound == leafUplink || state.bare == leafUplink {
@@ -508,8 +602,11 @@ func (c exitChain) check(t *testing.T, seen []exitSeen) {
 		}
 		if !slices.Contains(allowed, s.place) {
 			slices.Sort(allowed)
-			wrong[fmt.Sprintf("%s by %s %s, want %q", s.exitKind, s.place, when, slices.Compact(allowed))]++
+			wrong[fmt.Sprintf("%s by %s %s, want %q, the mesh's own default being %v", s.exitKind, s.place, when, slices.Compact(allowed), chosen)]++
 		}
+	}
+	for _, line := range slices.Sorted(maps.Keys(own)) {
+		t.Logf("%s: %d datagrams left %s", c, own[line], line)
 	}
 	for _, line := range slices.Sorted(maps.Keys(wrong)) {
 		t.Errorf("%s: %d datagrams left %s", c, wrong[line], line)
@@ -528,16 +625,64 @@ func (lab *pathLab) passOn(t *testing.T, state exitState) {
 	lab.passed(t, state)
 }
 
-func (lab *pathLab) passed(t *testing.T, state exitState) {
-	t.Helper()
+// requested is the change of the leaf's last request
+func (lab *pathLab) requested() uint64 {
 	c := lab.nodes[pathLeaf].client
 	c.reloadMu.Lock()
-	change := c.requested.table.ExitChange()
-	c.reloadMu.Unlock()
+	defer c.reloadMu.Unlock()
+	return c.requested.table.ExitChange()
+}
+
+func (lab *pathLab) passed(t *testing.T, state exitState) {
+	t.Helper()
+	change := lab.requested()
 	waitFor(t, convergeBudget, "a pass on the table of "+state.name, func() bool {
 		report, _, _, _ := lab.routes.ExitReports()
 		return report.Change == change && report.Judged && !report.Stopped
 	})
+}
+
+// heard waits until the leaf's client has read of the failing pass on state, which it asked for last, and has done what it does by that
+// opens says that nothing of an exit is left where state is without cap.exit. What the overlay address sends then leaves by the mesh's own
+// default, and otherwise the tun does not follow that
+func (lab *pathLab) heard(t *testing.T, traffic *exitTraffic, m exitChain, state exitState, opens bool) {
+	t.Helper()
+	leaf, change := lab.nodes[pathLeaf].client, lab.requested()
+	waitFor(t, convergeBudget, "the client to read of a pass on the table of "+state.name, func() bool { return lab.reports.hasHeard(change) })
+	follows := func() bool { return leavesToMesh(leaf.Mesh.Steering()) }
+	if state.mesh() && opens {
+		waitFor(t, convergeBudget, "the tun to follow the mesh for "+state.name, follows)
+		lab.awaitDefault(t)
+		traffic.arrive(t, state, time.Since(traffic.start))
+		return
+	}
+	// one that took the pass for enough has drained its tun behind this, and what is sent next finds that open
+	traffic.drained(t)
+	traffic.sent(t)
+	if follows() {
+		t.Errorf("%s: the tun follows the mesh by a failed pass on the table of %s", m, state.name)
+	}
+}
+
+// moveOn asks for m.want while each pass fails, at a route alone or at a rule. The client reads of the pass on it once the sender has gone on
+// behind that, and the tun takes no default until then, whatever it did for the request before
+func (lab *pathLab) moveOn(t *testing.T, traffic *exitTraffic, m *exitChain, alone bool) {
+	t.Helper()
+	m.second = traffic.drained(t)
+	lab.reports.hold()
+	lab.reloadTo(t, m.want)
+	m.turned = time.Since(traffic.start)
+	lab.passed(t, m.want)
+	m.taken = time.Since(traffic.start)
+	lab.awaitDefault(t)
+	traffic.sent(t)
+	if !lab.nodes[pathLeaf].client.Mesh.Steering().RefusesDefault() {
+		t.Errorf("%s: the tun takes a default ahead of the report on the second request", m)
+	}
+	lab.reports.tell()
+	lab.heard(t, traffic, *m, m.want, alone)
+	m.released = traffic.drained(t)
+	m.follows[1] = lab.reports.follows(m.want, lab.requested())
 }
 
 func checkChains(t *testing.T, traffic *exitTraffic, chains []exitChain) {
@@ -546,18 +691,24 @@ func checkChains(t *testing.T, traffic *exitTraffic, chains []exitChain) {
 	seen := traffic.all()
 	t.Logf("%d chains, the kernel took %d sends and refused %d, and %d reached an uplink", len(chains), traffic.taken.Load(), traffic.refused.Load(), len(seen))
 	for _, m := range chains {
-		m.check(t, seen)
+		m.check(t, traffic, seen)
 	}
 }
 
 // a second reload comes while the change of the first is not known to be in, for any 3 states of the exit
 // unread: the pass on the first one's table is done, and nothing but the second one has the leaf's client read that
 // held: another program's route holds the key of the default of IPv6 until a while after the second, for each first one that needs it
-// failing: each pass says that a route of the mesh did not go in, until a while after the second
-// down: the first is asked for right behind a down and the node put up again, where the passes fail, so nothing has been settled since,
+// failing: each pass says that a rule of the mesh did not go in, until a while after the second
+// down: the first is asked for right behind a down and the node put up again, where the passes fail so, so nothing has been settled since,
 // for any 2 states behind one another
+// Both are run again with passes that say it of a route alone. For a request without cap.exit the tun then follows the mesh, and what the
+// overlay address sends leaves by its default, once the client has read of a pass that the rules are in, or of a stop that it took all out,
+// until the next request
+// The 4 tell a tun that opens ahead of what the client read. held cannot, since its second request may be followed ahead of its return
+// The 2 with a rule tell one that opens though that failed, and the 2 by a route alone, where the first request opens it, one that stays open
+// behind the second
 func TestTUNExitMovesBehindOneNotInYet(t *testing.T) {
-	for _, how := range []string{"unread", "held", "failing", "down"} {
+	for _, how := range []string{"unread", "held", "failing", "failing at a route alone", "down", "down and failing at a route alone"} {
 		t.Run(how, func(t *testing.T) { chainMoves(t, how) })
 	}
 }
@@ -579,6 +730,11 @@ func chainMoves(t *testing.T, how string) {
 			t.Fatal(err)
 		}
 	}
+	downs, alone, step := strings.HasPrefix(how, "down"), strings.HasSuffix(how, "at a route alone"), failsRule
+	if alone {
+		step = failsRoute
+	}
+	fails := downs || strings.HasPrefix(how, "failing")
 	down := exitState{name: "a node that is down", unbound: "the leaf", bound: "the leaf"}
 	// the first 2 of exitStates
 	const off, none = 0, 1
@@ -591,7 +747,7 @@ func chainMoves(t *testing.T, how string) {
 			if !reachesByReload(states[between], states[want]) {
 				continue
 			}
-			if how == "down" {
+			if downs {
 				left = append(left, chain{-1, between, want})
 				continue
 			}
@@ -628,26 +784,32 @@ func chainMoves(t *testing.T, how string) {
 		}
 		c := left[next]
 		left = slices.Delete(left, next, next+1)
-		m := exitChain{was: states[at], between: states[c.between], want: states[c.want], how: how, prior: states[at], since: end}
+		m := exitChain{was: states[at], between: states[c.between], want: states[c.want], how: how, prior: states[at], since: end, follows: [2]time.Duration{never, never}}
 		switch how {
 		case "unread":
 			lab.reports.hold()
 		case "held":
 			lab.foreign(t, "replace")
 			lab.wake()
-		case "failing":
-			lab.reports.fail()
-		case "down":
+		}
+		if downs {
 			verb(leaf.client.Down)
 			m.was = down
+		} else if fails {
+			lab.reports.fail(step)
 		}
 		m.asked = traffic.drained(t)
 		steers := leaf.client.Mesh.Steering()
 		lab.reloadTo(t, m.between)
 		m.first = now()
-		if how == "down" {
-			lab.reports.fail()
+		first, opens := lab.requested(), alone
+		if downs {
+			lab.reports.fail(step)
 			verb(leaf.client.Up)
+			// an up can come ahead of the stopped reconciler's turn on the first one's table, which tells that nothing of an exit is left
+			leaf.client.reloadMu.Lock()
+			opens = alone || leaf.client.followsMesh()
+			leaf.client.reloadMu.Unlock()
 		}
 		lab.passed(t, m.between)
 		if how == "unread" {
@@ -657,15 +819,18 @@ func chainMoves(t *testing.T, how string) {
 			}
 			lab.reports.show()
 		}
-		m.second = traffic.drained(t)
-		lab.reloadTo(t, m.want)
-		m.turned = now()
-		lab.passed(t, m.want)
-		m.taken = now()
-		if how == "down" {
-			lab.awaitDefault(t)
+		if fails {
+			lab.heard(t, traffic, m, m.between, opens)
+			m.follows[0] = lab.reports.follows(m.between, first)
+			lab.moveOn(t, traffic, &m, alone)
+		} else {
+			m.second = traffic.drained(t)
+			lab.reloadTo(t, m.want)
+			m.turned = now()
+			lab.passed(t, m.want)
+			m.taken = now()
+			m.released = traffic.drained(t)
 		}
-		m.released = traffic.drained(t)
 		if how == "held" && !m.want.needs {
 			// the other route holds nothing that the second one asks for, so the tun can follow it before the request returns
 			m.released = m.second
@@ -676,7 +841,7 @@ func chainMoves(t *testing.T, how string) {
 		}
 		lab.reports.release()
 		settle(m.want)
-		if how == "held" || how == "down" {
+		if how == "held" || downs {
 			// the family's own default goes in with a pass after the other route is gone
 			traffic.arrive(t, m.want, now())
 		}
@@ -690,7 +855,8 @@ func chainMoves(t *testing.T, how string) {
 }
 
 // the leaf's daemon starts into a state whose passes fail, and a reload asks for another, so the first was never in force
-// from each state to the next one, and to a from those whose tun follows the mesh's own choice
+// from each state to the next one, and to a from those whose tun follows the mesh's own choice. The passes fail at a rule, and each is run again
+// with passes that fail at a route alone
 func TestTUNExitMovesFromAStartNotInYet(t *testing.T) {
 	stopped := exitState{name: "no daemon", unbound: "the leaf", bound: "the leaf"}
 	states := exitStates()
@@ -700,22 +866,23 @@ func TestTUNExitMovesFromAStartNotInYet(t *testing.T) {
 			if !reachesByReload(between, want) || !next && !(want.name == "a" && (between.name == "off" || between.name == "auto")) {
 				continue
 			}
-			m := exitChain{was: stopped, between: between, want: want, how: "failing"}
-			t.Run(between.name+" then "+want.name, func(t *testing.T) {
+			move := func(t *testing.T, how string, step func(*kernel.ExitReport)) {
+				m := exitChain{was: stopped, between: between, want: want, how: how, follows: [2]time.Duration{never, never}}
+				if between.mesh() {
+					// no exit has led into this tun, and it then "refuses none of that traffic behind a start [...] before the first pass and while
+					// passes fail" (routing.md, A node without cap.exit)
+					m.follows[0] = 0
+				}
 				lab := newPathLab(t, startSpecs(between))
 				traffic := lab.traffic(t, sendTagged)
-				lab.reports.fail()
+				lab.reports.fail(step)
 				lab.startRoutes(t)
 				lab.passed(t, between)
 				lab.awaitDefault(t)
+				lab.heard(t, traffic, m, between, true)
 				time.Sleep(100 * time.Millisecond)
-				m.second = time.Since(traffic.start)
-				lab.reloadTo(t, want)
-				m.turned = time.Since(traffic.start)
-				lab.passed(t, want)
-				m.taken = time.Since(traffic.start)
+				lab.moveOn(t, traffic, &m, how != "failing")
 				time.Sleep(100 * time.Millisecond)
-				m.released = traffic.drained(t)
 				lab.reports.release()
 				waitFor(t, convergeBudget, want.name+" to be published", lab.published)
 				m.published = time.Since(traffic.start)
@@ -725,7 +892,10 @@ func TestTUNExitMovesFromAStartNotInYet(t *testing.T) {
 				traffic.arrive(t, want, m.published)
 				m.over = time.Since(traffic.start)
 				checkChains(t, traffic, []exitChain{m})
-			})
+			}
+			name := between.name + " then " + want.name
+			t.Run(name, func(t *testing.T) { move(t, "failing", failsRule) })
+			t.Run(name+" by a route alone", func(t *testing.T) { move(t, "failing at a route alone", failsRoute) })
 		}
 	}
 }
