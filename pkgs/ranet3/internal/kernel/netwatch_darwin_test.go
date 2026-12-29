@@ -102,14 +102,18 @@ func TestDarwinNetworkReadSkipsTheMeshAndDownInterfaces(t *testing.T) {
 		IPv4: NetworkFamily{
 			Default: DefaultRoute{Interface: "uplink0", Gateway: gateway}, Addresses: addrs("192.0.2.10", "203.0.113.7"),
 			Links: []Link{
-				{Name: Loopback},
-				{Name: "uplink0", Prefixes: []netip.Prefix{prefix("192.0.2.10/24")}},
-				{Name: "utun4", Prefixes: []netip.Prefix{prefix("203.0.113.7/32")}, Peers: []netip.Prefix{prefix("203.0.113.8/32")}},
+				{Name: Loopback, Index: 1},
+				{Name: "uplink0", Index: uplinkIndex, Prefixes: []netip.Prefix{prefix("192.0.2.10/24")}},
+				{Name: "utun4", Index: 920, Prefixes: []netip.Prefix{prefix("203.0.113.7/32")}, Peers: []netip.Prefix{prefix("203.0.113.8/32")}},
 			},
 		},
 		IPv6: NetworkFamily{
 			Addresses: addrs("2001:db8::10"),
-			Links:     []Link{{Name: Loopback}, {Name: "uplink0", Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}}, {Name: "utun4"}},
+			Links: []Link{
+				{Name: Loopback, Index: 1},
+				{Name: "uplink0", Index: uplinkIndex, Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}},
+				{Name: "utun4", Index: 920},
+			},
 		},
 	}
 	for _, family := range []struct{ got, want NetworkFamily }{{state.IPv4, want.IPv4}, {state.IPv6, want.IPv6}} {

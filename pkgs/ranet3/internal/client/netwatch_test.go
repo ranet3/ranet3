@@ -241,11 +241,11 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	uplink := kernel.NetworkFamily{
 		Default:   kernel.DefaultRoute{Interface: "eth0"},
 		Addresses: []netip.Addr{netip.MustParseAddr("198.51.100.10")},
-		Links:     []kernel.Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/24")}}, {Name: "veth9"}},
+		Links:     []kernel.Link{{Name: "br0", Index: 4}, {Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/24")}}, {Name: "veth9"}},
 	}
 	// a bridge comes, a container's link goes and the uplink's network narrows, its address kept
 	bridged := uplink
-	bridged.Links = []kernel.Link{{Name: "docker0"}, {Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/25")}}}
+	bridged.Links = []kernel.Link{{Name: "br0", Index: 9}, {Name: "docker0"}, {Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/25")}}}
 	recordedChanges := func(want int) []control.Event {
 		t.Helper()
 		for deadline := time.Now().Add(networkChangeBudget); len(recorded(c.events, "network.changed")) < want; time.Sleep(time.Millisecond) {
@@ -273,7 +273,7 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	if alone != 0 || event.Attrs["probed"] != "0" || event.Attrs["woken"] != "0" {
 		t.Errorf("a link alone probed %d sessions and was recorded as %v", alone, event.Attrs)
 	}
-	for key, want := range map[string]string{"ipv4_links_added": "docker0", "ipv4_links_removed": "veth9", "ipv4_links_changed": "eth0"} {
+	for key, want := range map[string]string{"ipv4_links_added": "docker0", "ipv4_links_removed": "veth9", "ipv4_links_changed": "br0 eth0"} {
 		if event.Attrs[key] != want {
 			t.Errorf("a change of links alone carries %s=%q, want %q (all %v)", key, event.Attrs[key], want, event.Attrs)
 		}
@@ -316,19 +316,14 @@ func TestKernelRuntimeReadsTheNetworkAtEachCall(t *testing.T) {
 	network := &fakeNetwork{current: kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{eth0}}}}
 	c.network = network
 	read := c.KernelRuntime().Network
-	if got := read().IPv4.Links; !slices.EqualFunc(got, []kernel.Link{eth0}, sameLink) {
+	if got := read().IPv4.Links; !slices.EqualFunc(got, []kernel.Link{eth0}, kernel.Link.Equal) {
 		t.Fatalf("the first call read the links %v, want eth0 alone", got)
 	}
 	bridged := []kernel.Link{{Name: "docker0", Prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}}, eth0}
 	network.current = kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: bridged}}
-	if got := read().IPv4.Links; !slices.EqualFunc(got, bridged, sameLink) {
+	if got := read().IPv4.Links; !slices.EqualFunc(got, bridged, kernel.Link.Equal) {
 		t.Errorf("the call after a bridge came read the links %v, want %v", got, bridged)
 	}
-}
-
-// sameLink is whether two links hold one name, its prefixes and its far ends
-func sameLink(a, b kernel.Link) bool {
-	return a.Name == b.Name && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Peers, b.Peers)
 }
 
 // a change of the host's network closes every socket connected to one peer, which may keep a source the host lost

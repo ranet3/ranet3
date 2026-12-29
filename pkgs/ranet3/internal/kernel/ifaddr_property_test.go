@@ -97,7 +97,8 @@ func drawnHost(ht *hegel.T) ([]HostInterface, int) {
 }
 
 // modelLinks is the links of one family a host holds, written from Linux's reader and XNU's rule for a point-to-point link
-// a link is every up interface but the mesh's, and holds each global unicast address of the family that is ready, under its netmask's length,
+// a link is every up interface but the mesh's with its index, and holds each global unicast address of the family that is ready, under its
+// netmask's length,
 // but for an IPv4 address on a point-to-point or loopback link, which XNU routes as a host
 // an address is ready unless its flags say duplicate address detection runs, optimistic or not, or found it duplicated
 // a peer is the far end of an address on a point-to-point link, a host, where it is set and neither unspecified nor the address itself
@@ -123,7 +124,7 @@ func modelLinks(interfaces []HostInterface, mesh int, is4 bool) map[string]drawn
 				peers[netip.PrefixFrom(address.Far, address.Far.BitLen())] = true
 			}
 		}
-		out[device.Name] = drawnLink{prefixes: sortedKeys(held), peers: sortedKeys(peers)}
+		out[device.Name] = drawnLink{index: device.Index, prefixes: sortedKeys(held), peers: sortedKeys(peers)}
 	}
 	return out
 }
@@ -149,8 +150,8 @@ func TestHostLinksAgreeWithAModel(t *testing.T) {
 			var addresses []netip.Addr
 			for i, link := range family.got.Links {
 				model := want[names[i]]
-				if link.Name != names[i] || !slices.Equal(link.Prefixes, model.prefixes) || !slices.Equal(link.Peers, model.peers) {
-					ht.Fatalf("IPv4 %v: link %d reads %+v, want %s with %v and peers %v, from %+v", family.is4, i, link, names[i], model.prefixes, model.peers, interfaces)
+				if link.Name != names[i] || link.Index != model.index || !slices.Equal(link.Prefixes, model.prefixes) || !slices.Equal(link.Peers, model.peers) {
+					ht.Fatalf("IPv4 %v: link %d reads %+v, want %s as %+v, from %+v", family.is4, i, link, names[i], model, interfaces)
 				}
 				for _, prefix := range model.prefixes {
 					if !slices.Contains(addresses, prefix.Addr()) {
