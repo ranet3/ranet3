@@ -60,6 +60,50 @@ func TestSweepWaitsForEveryDialerItStops(t *testing.T) {
 	c.peers.Wait()
 }
 
+// whoever stops a loop of the mesh waits until it has ended, beside another that stops it too, as a down beside a shutdown does
+func TestEveryStopOfALoopWaitsForItsEnd(t *testing.T) {
+	c := testClient(t)
+	var held *meshRun
+	release := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	// the client's cleanup waits for the loop, where this test fails ahead of its end too
+	defer letGo()
+	loop := func(ctx context.Context) {
+		<-ctx.Done()
+		<-release
+	}
+	c.syncRun(&held, loop)
+	if held == nil {
+		t.Fatal("no loop runs on a node that is on the mesh")
+	}
+	down := time.Now()
+	c.downSince.Store(&down)
+	left := make(chan struct{}, 2)
+	for range cap(left) {
+		go func() {
+			c.syncRun(&held, loop)
+			left <- struct{}{}
+		}()
+	}
+	select {
+	case <-left:
+		t.Fatal("a stop returned while the loop it stopped was still running")
+	case <-time.After(sweepHeld):
+	}
+	letGo()
+	for range cap(left) {
+		select {
+		case <-left:
+		case <-time.After(convergeBudget):
+			t.Fatal("a stop did not return once the loop had ended")
+		}
+	}
+	if held != nil {
+		t.Error("a loop that ended is still held as running")
+	}
+	c.peers.Wait()
+}
+
 // a dialer dropped while the node runs tells its peer the session is gone, once
 // a session the sweep already told is not told again, though the sweep stops its dialer while the node runs
 func TestSweptSessionIsNotToldAgain(t *testing.T) {

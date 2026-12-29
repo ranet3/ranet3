@@ -38,7 +38,7 @@ const relayPath = "example/relay:0@0"
 
 var (
 	relayNode = identity.MustParse("example/relay")
-	relayKey  = testSigner(discoveryKey(200))
+	relayKey  = testSigner(seededKey(200))
 )
 
 // fakeSpeaker stands for the speaker of a node, whose ordinary host routes all lead over the session at via
@@ -650,7 +650,7 @@ func nodeSpecs(count int) (specs []directSpec) {
 
 func signersOf(seeds ...byte) (keys []trustdoc.DeviceSigner) {
 	for _, seed := range seeds {
-		keys = append(keys, testSigner(discoveryKey(seed)))
+		keys = append(keys, testSigner(seededKey(seed)))
 	}
 	return keys
 }

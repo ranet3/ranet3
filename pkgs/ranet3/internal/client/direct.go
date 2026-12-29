@@ -472,6 +472,12 @@ func (d *direct) forbids(a *directAttempt) bool {
 	return slices.ContainsFunc(a.remote, func(used trustdoc.DeviceVerifier) bool { return !slices.ContainsFunc(remote, used.Equal) })
 }
 
+// linkInterface is the up interface called name whose link other hosts can share, and false where it is another one
+func linkInterface(interfaceOf func(string) (*net.Interface, error), name string) (*net.Interface, bool) {
+	iface, err := interfaceOf(name)
+	return iface, err == nil && iface != nil && iface.Index > 0 && iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagBroadcast != 0 && iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
+}
+
 // pair is chosen as the hub keeps to it, with the port the other end has there, and gives a its link
 // a stops where the interface went or was excluded since it was chosen
 // the set's mu is held

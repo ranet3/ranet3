@@ -392,7 +392,6 @@ func TestNetworkWatchReachesDirectSessions(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		m, near, far := directPair(t, 0)
 		near.network.changes = make(chan kernel.NetworkChange)
-		near.discovery = newDiscovery(near.Client)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { near.followNetwork(ctx); close(done) }()
@@ -682,7 +681,7 @@ func TestDocumentEndsAHandshakeWhoseKeyWent(t *testing.T) {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			specs := nodeSpecs(2)
 			// each AUTH is under the first one
-			unused := trustdoc.DeviceSigner{Algorithm: trustdoc.MLDSA65, Key: discoveryMLDSA(t, 7)}
+			unused := trustdoc.DeviceSigner{Algorithm: trustdoc.MLDSA65, Key: seededMLDSA(t, 7)}
 			specs[1].keys = append(specs[1].keys, unused)
 			m := newDirectMesh(t, specs...)
 			m.wire(t)
