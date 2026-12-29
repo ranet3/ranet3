@@ -4,8 +4,10 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/config"
@@ -25,6 +27,11 @@ func prepareStartup(cfg *config.Config, dir string) (exitSelection, exitRecord, 
 	record := exitRecord{dir: dir}
 	if dir != "" {
 		record.saved, record.at, record.readErr = exitchoice.Load(dir)
+		if errors.Is(record.readErr, os.ErrNotExist) {
+			// New makes a directory that is missing. A read ahead of it has to come to
+			// the same exit.
+			record.readErr = nil
+		}
 	}
 	selected, err := prepareExit(cfg, record.saved, record.readErr, initialExitChange(cfg))
 	if err != nil {

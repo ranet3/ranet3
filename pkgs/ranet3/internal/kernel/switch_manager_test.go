@@ -1621,6 +1621,48 @@ func TestReservationKeepsTheSwitchOfItsFinalTable(t *testing.T) {
 	}
 }
 
+// A command saves its choice between the check of its table and the handoff, so a switch this process took for that check and still holds
+// refuses the handoff no more, and a pass tells of what came to stand meanwhile. A reload's first table that is owed an answer parks the
+// reservation, under which a pass can let the switch go, so its second table takes the switch again.
+func TestFinalTableIsNotRefusedForASwitchStillHeld(t *testing.T) {
+	for _, parked := range []bool{false, true} {
+		r, k := managedHarness(t, &ExitMode{Fallback: FallbackUplink}, false)
+		release, _, err := r.ReserveTable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		asks := r.Table().WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}).WithExitChange(7)
+		offer, err := r.PrepareFinalTable(asks, exitPassOverlay, nil)
+		if err != nil || !k.managed {
+			t.Fatalf("the final table was answered %v with the switch taken %v, want it taken", err, k.managed)
+		}
+		if parked {
+			close(r.firstPass)
+			r.judging = true
+			if _, err := r.SetTable(r.Table(), exitPassOverlay, nil); err != nil || r.parked == nil {
+				t.Fatalf("the first table was answered %v with the reservation parked %v, want it parked", err, r.parked != nil)
+			}
+			first := r.next.Swap(nil)
+			r.judged()
+			r.answerTable(first, nil)
+		}
+		k.elsewhere = true
+		_, err = offer()
+		next := r.next.Load()
+		if refused := errors.Is(err, errManagedElsewhere); refused != parked || (next == nil) != parked {
+			t.Fatalf("with the reservation parked in between %t the handoff was answered %v", parked, err)
+		}
+		if next != nil {
+			k.elsewhere, k.lost, r.table = false, true, next.table
+			report, _ := r.reconcileTurn()
+			if report.Change = 7; report.Stands() || report.Settles(7, true) || !strings.Contains(report.SwitchError, errLostMark.Error()) {
+				t.Errorf("beside chains that came to stand meanwhile the pass reports %+v, want %v", report, errLostMark)
+			}
+		}
+		release()
+	}
+}
+
 // The switch is let go behind a pass of a capability that asks for none, unless a reload that asks for it waits
 func TestReconcilerLetsTheSwitchGoOnceNothingAsksForIt(t *testing.T) {
 	asks := Table{}.WithMode(&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}).Normalized()

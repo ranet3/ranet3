@@ -900,8 +900,11 @@ type Reconciler struct {
 	// the duty to release to any pending worker, even with a reply outstanding.
 	tableReserved bool
 	parked        *accepted
-	retryClear    bool
-	clearDone     chan struct{}
+	// reservations counts each one that began and each that was parked, so it stays
+	// as it is while one is active.
+	reservations uint64
+	retryClear   bool
+	clearDone    chan struct{}
 
 	// liveness holds back the routes that would carry this machine's own
 	// traffic until the mesh has proved it can carry them. Only the reconcile
@@ -1455,6 +1458,8 @@ type accepted struct {
 	addresses []netip.Prefix
 	done      chan error
 	final     bool
+	// reservation is Reconciler.reservations as PrepareFinalTable took the switch
+	reservation uint64
 	// first is the change this one, owed an answer, superseded in the queue
 	// while that one was owed none. The loop takes it ahead of this one, since
 	// the node already serves it. ending guards it.
@@ -1509,6 +1514,7 @@ func (r *Reconciler) ReserveTable() (release func(), wait <-chan struct{}, err e
 		return nil, nil, fmt.Errorf("kernel: cap.table writer already holds a reservation")
 	}
 	r.tableReserved = true
+	r.reservations++
 	released := false
 	release = func() {
 		r.ending.Lock()
@@ -1555,6 +1561,7 @@ func (r *Reconciler) PrepareFinalTable(t Table, overlay []schema.Prefix, announc
 	handed.final = true
 	r.ending.Lock()
 	defer r.ending.Unlock()
+	handed.reservation = r.reservations
 	if err := r.takeSwitchFor(handed.table); err != nil {
 		return nil, err
 	}
@@ -1616,8 +1623,14 @@ func (r *Reconciler) acceptTable(handed *accepted) (<-chan error, error) {
 	if handed.final && !r.tableReserved {
 		return nil, fmt.Errorf("kernel: final cap.table requires an active writer reservation")
 	}
-	if err := r.takeSwitchFor(handed.table); err != nil {
-		return nil, err
+	// What the writer saved ahead of a final table is not refused for a switch
+	// this process still holds. A pass can have let one go only while the
+	// reservation was parked, and what came to stand beside one is the next pass's
+	// to find.
+	if !handed.final || handed.reservation != r.reservations {
+		if err := r.takeSwitchFor(handed.table); err != nil {
+			return nil, err
+		}
 	}
 	var done chan error
 	if needsReply {
@@ -1625,6 +1638,7 @@ func (r *Reconciler) acceptTable(handed *accepted) (<-chan error, error) {
 		handed.done = done
 		if r.tableReserved {
 			r.tableReserved = false
+			r.reservations++
 			r.parked = handed
 			r.retryClear = false
 		}

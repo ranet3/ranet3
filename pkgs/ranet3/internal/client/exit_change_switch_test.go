@@ -5,6 +5,8 @@ package client
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -57,6 +59,62 @@ func TestExitChangeSwitch(t *testing.T) {
 			}
 			if asks, err := StartAsksForSwitch(prepareExitMatrixConfig(tc.file), dir); err != nil || asks != tc.asked {
 				t.Errorf("a start asks for the switch %t, %v, want %t", asks, err, tc.asked)
+			}
+		})
+	}
+}
+
+// The start that asks ahead of New reads a state directory New has yet to make as one that holds no choice, as New does once it has made it.
+// Any other read that fails holds the choice, and that asks for the switch.
+func TestStartWithoutAStateDirectoryAsksAsItsFileDoes(t *testing.T) {
+	auto := "auto"
+	var file exitchoice.File
+	if err := json.Unmarshal([]byte(`{"east":["`+prepareExitMatrixAddr(2).String()+`"]}`), &file.Paths); err != nil {
+		t.Fatal(err)
+	}
+	chosen := file
+	chosen.Default = &auto
+	writes := func(name, text string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		file  *exitchoice.File
+		makes func(*testing.T, string)
+		state string
+		asked bool
+	}{
+		{"no directory and no exit chosen", &file, nil, "none", false},
+		{"no directory and a default", &chosen, nil, "auto", true},
+		{"no directory and no cap.exit", nil, nil, "off", false},
+		{"a directory with no choice in it", &file, writes("other", ""), "none", false},
+		{"a choice that does not read", &file, writes("exit", "{"), "held", true},
+		{"a file in the directory's place", &file, writes("", ""), "held", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if tc.makes != nil {
+				tc.makes(t, dir)
+			}
+			cfg := prepareExitMatrixConfig(tc.file)
+			if asks, err := StartAsksForSwitch(cfg, dir); err != nil || asks != tc.asked {
+				t.Errorf("the start asks for the switch %t, %v, want %t", asks, err, tc.asked)
+			}
+			if tc.makes == nil {
+				if err := os.Mkdir(dir, stateDirMode); err != nil {
+					t.Fatalf("the read ahead of New left something at the directory's path: %v", err)
+				}
+			}
+			selected, _, err := prepareStartup(cfg, dir)
+			if err != nil || selected.resolution.State != tc.state || selected.switched() != tc.asked {
+				t.Errorf("New comes to %q with the switch %t, %v, want %q with it %t", selected.resolution.State, selected.switched(), err, tc.state, tc.asked)
 			}
 		})
 	}
