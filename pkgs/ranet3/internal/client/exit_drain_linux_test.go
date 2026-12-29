@@ -167,11 +167,11 @@ func TestOnlyModeOffDrainsTheTun(t *testing.T) {
 	}
 }
 
-// In mode off, the first report behind a stop or a start opens the tun, where no exit was in since the tun last followed the mesh.
+// In mode off, a stop and a start leave the tun open, where no exit was in since the tun last followed the mesh.
 func TestNoDrainWithoutAnExitBefore(t *testing.T) {
 	p := aheadOf(t)
 	drains := slowDrains(p.publishCase)
-	opensAtOnce := func(when string) {
+	staysOpen := func(when string) {
 		t.Helper()
 		for _, step := range []struct {
 			name string
@@ -184,9 +184,7 @@ func TestNoDrainWithoutAnExitBefore(t *testing.T) {
 			if err := step.ask(p.c, t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if !p.c.Mesh.Steering().RefusesDefault() {
-				t.Errorf("%s: the tun is open ahead of the report on %s", when, step.name)
-			}
+			p.want(t, when+", ahead of the report on "+step.name, publishWant{mtu: 1400, owed: true})
 			p.settle(p.stamp(), step.pass)
 			p.publish()
 			p.want(t, when+", behind the report on "+step.name, aheadFollows)
@@ -195,7 +193,7 @@ func TestNoDrainWithoutAnExitBefore(t *testing.T) {
 			t.Fatalf("%s: the tun was drained %d times", when, len(drains))
 		}
 	}
-	opensAtOnce("with no exit at all")
+	staysOpen("with no exit at all")
 	p.reload(t, publishNear)
 	p.settle(p.stamp(), nil)
 	p.publish()
@@ -205,7 +203,7 @@ func TestNoDrainWithoutAnExitBefore(t *testing.T) {
 	close(drainAsked(t, drains))
 	p.publish()
 	p.want(t, "once the tun is drained of the exit", aheadFollows)
-	opensAtOnce("with the exit drained")
+	staysOpen("with the exit drained")
 }
 
 // A start drains the tun where routes or rules of an earlier process can have led into it, and where it cannot know.
@@ -280,6 +278,9 @@ func TestStartKnowsWhatLeadsIntoTheTun(t *testing.T) {
 		c.reloadMu.Lock()
 		if want := tc.left || tc.held; c.led != want || c.drains() != (want && !tc.held) {
 			t.Errorf("%s: a start counts it as led into %t and drains it %t, want %t and %t", tc.name, c.led, c.drains(), want, want && !tc.held)
+		}
+		if refuses := c.Mesh.Steering().RefusesDefault(); refuses != (tc.left || tc.held) {
+			t.Errorf("%s: a start has it refuse a default %t, want %t", tc.name, refuses, tc.left || tc.held)
 		}
 		c.reloadMu.Unlock()
 	}

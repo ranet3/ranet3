@@ -75,6 +75,29 @@ func TestExitReportJudgment(t *testing.T) {
 		check(tc.name, tc.report, tc.change, tc.asked, tc.applied, tc.verified)
 	}
 
+	for name, tc := range map[string]struct {
+		edit  func(*ExitReport)
+		ruled bool
+	}{
+		"whole":              {func(*ExitReport) {}, true},
+		"a route failed":     {func(r *ExitReport) { r.RouteError = "write failed" }, true},
+		"no route judged":    {func(r *ExitReport) { r.RoutesJudged = false }, true},
+		"a route pending":    {func(r *ExitReport) { r.RoutePending = "missing tun listing" }, true},
+		"a rule failed":      {func(r *ExitReport) { r.RuleError = "write failed" }, false},
+		"no rule judged":     {func(r *ExitReport) { r.RulesJudged = false }, false},
+		"no exit judged":     {func(r *ExitReport) { r.Judged = false }, false},
+		"stopped":            {func(r *ExitReport) { r.Stopped = true }, false},
+		"another table":      {func(r *ExitReport) { r.Change = 2 }, false},
+		"a table not taken":  {func(r *ExitReport) { r.Blocked = 1 }, false},
+		"a table without id": {func(r *ExitReport) { r.Change = 0 }, false},
+	} {
+		r := deleted
+		tc.edit(&r)
+		if got := r.Ruled(1); got != tc.ruled {
+			t.Errorf("%s, Ruled(1) = %t, want %t for %+v", name, got, tc.ruled, r)
+		}
+	}
+
 	for _, tc := range []struct {
 		result        ExitSwitch
 		with, without bool

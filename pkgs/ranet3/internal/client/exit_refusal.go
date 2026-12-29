@@ -17,7 +17,9 @@ import (
 // switch where it needs one, with nothing left of a table that was refused,
 // until the next request, stop or start and until it reads of a pass that
 // failed. The tun refuses a default from before the request's table is handed
-// over until then, and from a stop or a start on. 2 moves differ:
+// over until then, and from a stop or a start on, but for one that finds the tun
+// with the mesh's own default asked for and no exit led into it (followsMesh).
+// 2 moves differ:
 //
 //   - Where a settled exit is left for direct egress, it carries on
 //     (Client.carries). The next request, stop or start ends that.
@@ -119,7 +121,8 @@ func (c *Client) keepsTun(run *reloadRun) bool {
 // and, where run changed the exit, for one that needs the kill switch, which the
 // refused table's pass can have left broken, and where the tun has to be drained
 // first of what the refused table sent it. There, and without gone, it refuses a
-// default until a report settles the previous request. The caller holds reloadMu.
+// default until a report settles the previous request, unless followsMesh. The
+// caller holds reloadMu.
 func (c *Client) endRefusal(run *reloadRun, gone bool) {
 	if !run.handed {
 		return
@@ -132,6 +135,9 @@ func (c *Client) endRefusal(run *reloadRun, gone bool) {
 	case gone && (same || run.carried == "") && !c.requested.switched() && !c.drains():
 		c.carries = run.carried
 		c.Mesh.SetSteering(run.followed)
+	case c.followsMesh():
+		c.steer(run.followed)
+		c.owe()
 	default:
 		c.steer(c.Mesh.Steering().WithRefusal())
 		c.owe()
@@ -216,6 +222,19 @@ func (c *Client) noteLost(read exitRead) string {
 	return tableLost + by.Path + " took the place of its cap.table, which the next reload hands over again"
 }
 
+// startExit has the request the daemon starts with wait for a report, and the
+// tun refuse a default until then, unless followsMesh.
+func (c *Client) startExit(cfg *config.Config) {
+	c.led, c.exitLeft = c.requested.catches() || c.ledBefore(cfg), true
+	if c.requested.table == nil {
+		return
+	}
+	c.steeringPending, c.refollows = true, true
+	if !c.followsMesh() {
+		c.Mesh.SetSteering(c.Mesh.Steering().WithRefusal())
+	}
+}
+
 // enableReconciler starts or stops the reconciler. The caller holds reloadMu.
 func (c *Client) enableReconciler(wait context.Context, on bool) error {
 	enable := c.reconcilerNow().Enable
@@ -228,16 +247,25 @@ func (c *Client) enableReconciler(wait context.Context, on bool) error {
 	return enable(wait, on)
 }
 
+// followsMesh reports a request without cap.exit on a node where no exit has led
+// into the tun since that last followed the mesh. The mesh's own default is then
+// all that a default in the tun can leave by, before a pass and behind it, so no
+// stop and no start has the tun refuse one. The caller holds reloadMu.
+func (c *Client) followsMesh() bool { return !c.led && c.requested.unasked() }
+
 // unsettle has a stop or a start end what the last request was settled for. The
 // caller holds reloadMu.
 func (c *Client) unsettle() {
 	c.settled = false
-	c.steer(c.Mesh.Steering().WithRefusal())
+	refuses := !c.followsMesh()
+	if refuses {
+		c.steer(c.Mesh.Steering().WithRefusal())
+	}
 	if growth := c.tunWaits.Load(); growth != nil {
 		// The device is asked again only with the exit back in.
 		c.tunWaits.Store(&tunGrowth{mtu: growth.mtu})
 	}
-	if held := c.pending; held != nil {
+	if held := c.pending; held != nil && refuses {
 		// What is left of that reload goes on from here.
 		run := held.run
 		run.carried = ""

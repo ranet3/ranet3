@@ -427,8 +427,9 @@ func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
 // process, with no pass since that found none.
 func TestExitStatusOfAStoppedNodeWithoutTheBlock(t *testing.T) {
 	const (
-		busy   = "delete route 192.0.2.0/24: device or resource busy"
-		none   = "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now."
+		busy = "delete route 192.0.2.0/24: device or resource busy"
+		none = "This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
+			"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself."
 		stands = "This node takes no exit, and a kill switch may still refuse its internet traffic. It writes no cap.exit now. " +
 			"It is down and could not finish withdrawing the exit: " + busy + "."
 	)
@@ -444,8 +445,7 @@ func TestExitStatusOfAStoppedNodeWithoutTheBlock(t *testing.T) {
 	}{
 		{"with no exit since the start", false, aheadOff, false, none},
 		{"whose exit a pass took out", true, aheadOff, false, none},
-		{"whose exit the stop took out", true, nil, true, "This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
-			"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself."},
+		{"whose exit the stop took out", true, nil, true, none},
 		{"whose exit no pass took out", true, nil, false, stands},
 		{"whose kill switch no pass could delete", true, aheadBeside, false, stands},
 		{"that found a kill switch it could not delete", false, aheadBeside, false, stands},
@@ -543,7 +543,8 @@ func TestExitStatusOfAStoppedNodeBesideARuleOfAnotherRun(t *testing.T) {
 // The tun follows a file without cap.exit ahead of the kill switch's end, and the later turn that deletes the switch is read as well, so
 // that a stop behind it tells of no exit.
 func TestExitCountsAsLeftUntilItsSwitchIsGone(t *testing.T) {
-	const none = "This node takes no exit, and its internet traffic leaves by its own uplink. It writes no cap.exit now."
+	const none = "This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
+		"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself."
 	for name, first := range map[string]func(*kernel.ExitReport){
 		"a deletion that failed once": func(r *kernel.ExitReport) {
 			aheadOff(r)

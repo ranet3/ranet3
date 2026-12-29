@@ -560,9 +560,10 @@ table answers through an entry that counts as a default or through none, is
 steered along the chosen path instead. While the tun refuses a default, such a
 read is counted `exit_declined` and answered as prohibited, with ICMPv6 type 1
 code 1 or ICMP type 3 code 13. It refuses one under direct egress, while a
-choice is [held](#a-choice-that-is-held), and on any node with `cap.table`,
-`cap.exit` written or not, while
-[a start, a stop or a change of exit](#how-a-change-goes-in) is not in yet. A
+choice is [held](#a-choice-that-is-held), and on a node with `cap.table` while
+[a start, a stop or a change of exit](#how-a-change-goes-in) is not in yet,
+without `cap.exit` only
+[where an exit can have led traffic into the tun](#a-node-without-capexit). A
 steered packet goes by its first segment, and one whose first segment has no
 route, or, along a chosen path, has no route of its own as
 [mode 3](#mode-3-on-linux) gives, is counted and answered as one whose
@@ -840,14 +841,14 @@ is refused, and the previous table `could not be restored` or the
 reload fails. Neither does asking for the exit in force in another form, as with
 `--sids` and the segments of the chosen path, or with a path that lists those of
 the list in force. The daemon saves the choice in its new form, and
-`ranet3 exit list` and `ranet3 status` show that one.
+`ranet3 exit list` and `ranet3 status` show that one. A node
+[without `cap.exit`](#a-node-without-capexit) that never had an exit is not
+interrupted by such a refused reload either.
 
-With `cap.table`, a start of the daemon, `ranet3 up` and
+With `cap.exit`, a start of the daemon, `ranet3 up` and
 `ranet3 enable reconciler` interrupt the traffic in the same way, until the
-first pass has put in what the node asks for. On a node without `cap.exit` they
-interrupt the traffic the host sends from an overlay address by the mesh's own
-default, for as long as the passes fail there too. A second change before the
-first is in makes the interruption longer.
+first pass has put in what the node asks for. A second change before the first
+is in makes the interruption longer.
 
 An old exit carries on in one case: the daemon has read that it is in, and the
 change is to direct egress. That is `ranet3 exit clear`, a file without
@@ -881,11 +882,12 @@ interrupts that too.
 
 While passes keep failing the tun keeps refusing. That ends once the cause is
 gone and a pass puts the change in. After a reload without `cap.exit` it ends
-once a pass has taken the exit out. Until then `ranet3 status` and the log name
-the cause, and a pass that failed has a line of its own there. The daemon logs
-what any other change waits for, once for each cause. On a file without
-`cap.exit` a start whose rules go in over several passes logs nothing of that
-while they succeed, and a route left out since another program holds its key has
+once a pass has [taken the exit out](#a-node-without-capexit). Until then
+`ranet3 status` and the log name the cause, and a pass that failed has a line of
+its own there. The daemon logs what any other change waits for, once for each
+cause. On a file without `cap.exit` a start whose rules go in over several
+passes logs nothing of that while they succeed, and a route left out since
+another program holds its key has
 [its own line](coexistence.md#routes-on-linux). In mode 3 the `state` of
 `kernel.exit_path` is then `waiting`, with that cause in `verdict` where the
 path is the one asked for. A change waits:
@@ -972,6 +974,36 @@ reconciler runs again.
 
 [The control socket](control-socket.md#changing-the-exit) says how long the
 command waits, what it answers and what it refuses.
+
+#### A node without `cap.exit`
+
+On a node with `cap.table` and without `cap.exit`, the mesh's own default
+carries what the host sends to the internet from an overlay address. A start,
+`ranet3 up`, `ranet3 down`, `ranet3 enable reconciler` and
+`ranet3 disable reconciler` leave that traffic alone, before the first pass and
+while passes fail. A route that fails costs what goes by that route.
+
+It is otherwise where an exit can have led the host's traffic into the tun,
+which the mesh's own default would then send to an exit nobody chose. The daemon
+takes that to be so:
+
+- after a reload that removed `cap.exit`, or one that asked for an exit and was
+  refused
+- at a start that finds, under the `proto` of `cap.table`, the rules of an exit
+  that a crash left, or that cannot read the rules
+- at a start on a tun that was there before it, such as one another program made
+
+There the tun refuses that traffic, or steers it to the old exit where that
+[carries on](#how-a-change-goes-in), until a pass has put in every rule the node
+asks for and taken out every other of its `proto`, or a stop has withdrawn
+everything, and the tun holds nothing any more of what the host sent before. On
+Linux a route that fails does not hold that up. On macOS, where routes and not
+rules lead to an exit, it does. No restart is needed: behind a pass that failed
+the next ones come after 1, 2, 4, 8 and 16 seconds and then every
+`cap.table.reconcile`, 30 seconds where the file does not set it, and sooner
+after a change in the mesh, the network or the kernel's routes. So the refusal
+lasts until the first of them that fails at no rule, and `ranet3 status` names
+what the last one failed at.
 
 #### A choice that is held
 

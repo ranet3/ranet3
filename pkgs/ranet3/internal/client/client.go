@@ -486,7 +486,7 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 }
 
 // newClient leaves mesh the caller's steering, whose default a node with
-// cap.table refuses until a report settles its request.
+// cap.table refuses until a report settles its request, unless followsMesh.
 // A nil host selects the machine running the client.
 func newClient(cfg *config.Config, requested exitSelection, privateKey trustdoc.DeviceSigner, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
 	return newClientWith(cfg, requested, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
@@ -577,13 +577,9 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 		sysctl:        Sysctl,
 		fallbackRead:  kernel.ReadFallback,
 	}
-	c.led, c.exitLeft = requested.catches() || c.ledBefore(cfg), true
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
-	if requested.table != nil {
-		c.steeringPending, c.refollows = true, true
-		mesh.SetSteering(mesh.Steering().WithRefusal())
-	}
+	c.startExit(cfg)
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})

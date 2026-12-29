@@ -52,8 +52,10 @@ func (c *Client) exitReported(cfg *config.Config) bool {
 
 // publishExit installs the steering c.requested still owes, then the tun MTU
 // it allows. Only a report that settles that exact change lets a node with a
-// reconciler publish, or one of a stop that took everything out behind it. The
-// caller holds reloadMu, and a reload still pending is its own.
+// reconciler publish, or one of a stop that took everything out behind it. One
+// that asks for no exit needs no more of a pass than its rules, since a route
+// that failed leads nothing to an exit without them. The caller holds reloadMu,
+// and a reload still pending is its own.
 func (c *Client) publishExit(read exitRead) {
 	if c.awaitsNone() && (read.emptied || !read.report.Outdated && read.report.InPlace(read.change, false)) {
 		c.exitLeft = false
@@ -69,7 +71,7 @@ func (c *Client) publishExit(read exitRead) {
 		return
 	}
 	cfg := c.config()
-	if c.exitReported(cfg) && !read.settles && !read.emptied {
+	if c.exitReported(cfg) && !read.settles && !read.emptied && !read.ruled {
 		c.settled = false
 		c.endDrain()
 		if c.owesGrowth() {
@@ -96,6 +98,7 @@ func (c *Client) publishExit(read exitRead) {
 	}
 	c.settled, c.carries = read.settles, ""
 	c.led = c.led && !c.requested.unasked()
+	c.noteTableWaiting(read.change, unloggedCause(read))
 	if growth := c.tunWaits.Load(); growth != nil {
 		if err := c.growTUN(growth.mtu, steering); err != nil {
 			if refusal := err.Error(); refusal != growth.refusal {

@@ -49,8 +49,8 @@ func (c *Client) drains() bool {
 
 // awaitDrain reports that the tun cannot follow the request yet, since a drain
 // is under way that the first call began. The caller holds reloadMu and calls it
-// behind a report that settles the request, so the kernel sends the tun no more
-// of what it is drained of.
+// behind a report that lets the tun follow the request (publishExit), so the
+// kernel sends the tun no more of what it is drained of.
 func (c *Client) awaitDrain(change uint64) bool {
 	if !c.drains() {
 		c.endDrain()

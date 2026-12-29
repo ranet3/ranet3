@@ -6,6 +6,7 @@ package client
 import (
 	"errors"
 	"math"
+	"runtime"
 
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 )
@@ -52,6 +53,10 @@ func (c *Client) reread() {
 	}
 }
 
+// exitsByRule says that rules of its own lead the host's traffic to an exit. On
+// macOS its routes do.
+const exitsByRule = runtime.GOOS == "linux"
+
 type exitRead struct {
 	change   uint64
 	report   kernel.ExitReport
@@ -61,8 +66,11 @@ type exitRead struct {
 	// refused table and the kill switch in where the request needs it. emptied
 	// says that the reconciler is stopped, and that a turn on change took out all
 	// it had written. No outdated report says either.
-	settles  bool
-	emptied  bool
+	settles bool
+	emptied bool
+	// ruled says that the change asks for no exit and that no rule of one is left,
+	// nor anything of a refused table, whatever became of the routes
+	ruled    bool
 	replaced <-chan struct{}
 	changed  <-chan struct{}
 	finished <-chan struct{}
@@ -97,6 +105,7 @@ func (c *Client) readExit() exitRead {
 	}
 	switched := c.requested.switched()
 	read.settles = read.report.Settles(change, switched)
+	read.ruled = exitsByRule && c.requested.unasked() && read.report.Ruled(change) && read.report.Left == ""
 	read.emptied = read.report.Stopped && read.report.Change == change && read.report.OtherError == ""
 	read.verified = read.applied && read.report.Verified(change, switched)
 	return read

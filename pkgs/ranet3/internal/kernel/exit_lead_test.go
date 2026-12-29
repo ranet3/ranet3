@@ -243,6 +243,37 @@ func TestExitReportNamesWhatLeadsTheHostIntoTheTun(t *testing.T) {
 	})
 }
 
+// A pass whose routes fail still takes out the rule of an exit that a crash left, and its report says that the rules are the ones asked for.
+func TestPassTakesTheRuleOfAnExitOutThoughItsRoutesFail(t *testing.T) {
+	const change = 5
+	l := leadOf(t, Table{Addresses: leadAddresses}.WithExitChange(change), true, ipv4Zero, ipv6Zero).run(t)
+	l.until(t, "a whole pass", func(r ExitReport) bool { return r.Applied(change) && r.Ruled(change) })
+	held, left := countedHeld(l.fake, exitPassOverlay), leadRule(l, FamilyIPv6)
+	if len(held) == 0 {
+		t.Fatal("the pass installed no default, so none can fail")
+	}
+	l.edit(func(k *fakeKernel) {
+		for _, route := range held {
+			delete(k.routes, route)
+			k.failAdd[route] = syscall.EBUSY
+		}
+		k.rules[left] = true
+	})
+	l.r.wakeLoop()
+	l.until(t, "routes that fail", func(r ExitReport) bool { return r.RouteError != "" && r.Ruled(change) && !r.Applied(change) })
+	l.edit(func(k *fakeKernel) {
+		if k.rules[left] {
+			t.Error("the report counts the rules as those asked for with an exit's rule among them")
+		}
+		k.failRules = errors.New("rules cannot be listed")
+	})
+	l.r.wakeLoop()
+	l.until(t, "rules that are not read", func(r ExitReport) bool { return r.RuleError != "" && !r.Ruled(change) })
+	l.edit(func(k *fakeKernel) { k.failRules = nil })
+	l.r.wakeLoop()
+	l.until(t, "rules that are read again", func(r ExitReport) bool { return r.RouteError != "" && r.Ruled(change) })
+}
+
 // A turn beside a reservation attempts no deletion, and the switch is still the one that read back as deleted until a turn
 // asks for another.
 func TestExitReportKeepsADeletedSwitchThroughAReservation(t *testing.T) {

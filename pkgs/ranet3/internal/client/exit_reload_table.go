@@ -83,9 +83,10 @@ func (c *Client) previewReload(old, next *config.Config, from int, running, pend
 	var tun tunPlan
 	switch asked := selected; {
 	case old.Cap.Exit == nil && next.Cap.Exit == nil && installed.Default() == nil && c.carries == "":
-		// The refusal of a start or a stop waits on a node without an exit, and its
-		// MTU for nothing. A growth the device refused behind the exit before goes
-		// on waiting, so that no other reload is refused for it.
+		// On a node without an exit the refusal of a start or a stop waits, where
+		// there is one (followsMesh), and its MTU for nothing. A growth the device
+		// refused behind the exit before goes on waiting, so that no other reload is
+		// refused for it.
 		if wait && installed.RefusesDefault() {
 			asked.steering = asked.steering.WithRefusal()
 		}

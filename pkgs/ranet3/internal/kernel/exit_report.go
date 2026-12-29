@@ -108,11 +108,17 @@ func exitFailure(err error) string {
 	return strings.Clone(text)
 }
 
+// Ruled says that the pass left the rules of change and no other of the
+// reconciler's, whatever became of its routes. It says nothing on a platform
+// without rules.
+func (r ExitReport) Ruled(change uint64) bool {
+	return change != 0 && r.Change == change && r.Blocked != change &&
+		!r.Stopped && r.Judged && r.RulesJudged && r.RuleError == ""
+}
+
 // Applied counts a judged route and rule pass even when it needed no writes.
 func (r ExitReport) Applied(change uint64) bool {
-	return change != 0 && r.Change == change && r.Blocked != change &&
-		!r.Stopped && r.Judged && r.RoutesJudged && r.RulesJudged &&
-		r.RoutePending == "" && r.RouteError == "" && r.RuleError == ""
+	return r.Ruled(change) && r.RoutesJudged && r.RoutePending == "" && r.RouteError == ""
 }
 
 // Settles adds to Applied that a table refused with ErrUnrestored left nothing

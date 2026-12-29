@@ -80,6 +80,8 @@ type ruleTurn struct {
 	table, before ruleTable
 	run           uint64
 	stopped, good bool
+	// ruled says that the turn has every rule in, though it is not good for a route
+	ruled bool
 	// bare says that the table asks for the kill switch and the turn could not write it, its routes and rules apart
 	bare bool
 	// left says that something of a refused table stood in the kernel at its end, and astray that a step failed that no request waits for
@@ -177,6 +179,8 @@ type ruleWalk struct {
 	blocked bool
 	// astray says that every turn from now on fails at such a step
 	astray bool
+	// ruled says that a turn that fails from now on fails at a route alone
+	ruled bool
 
 	how, back   ruleHow
 	device      bool
@@ -210,8 +214,11 @@ func newRuleWalk(t *testing.T, start ruleState, fail func(string, ...any)) *rule
 	}
 	w.rule = ruleTun{asked: start, number: 1, settled: true, open: true, led: start.catches()}
 	w.dev.read = func() {
-		// What is left of a pending reload moves the device behind a stop too.
-		if by := w.by(); w.pending && by != "" && by != w.rule.by() {
+		// What is left of a pending reload moves the device behind a stop too. One the device refuses reads it once more behind its end,
+		// where a tun that staysOpen is back already.
+		by := w.by()
+		back := w.device && w.staysOpen() && by == w.before.by()
+		if w.pending && by != "" && by != w.rule.by() && !back {
 			w.wrong = fmt.Sprintf("%s: as the device's mtu is read back the tun steers to %q, want %q", w.told(), by, w.rule.by())
 		}
 	}
@@ -222,7 +229,7 @@ func newRuleWalk(t *testing.T, start ruleState, fail func(string, ...any)) *rule
 	}
 	adapter.Enable = func(_ context.Context, on bool) error {
 		// A turn can begin from here on, whatever the command still does.
-		if by := w.by(); by != "" {
+		if by := w.by(); by != "" && !w.staysOpen() {
 			w.fail("%s: as the reconciler is told to run %t the tun steers to %q", w.told(), on, by)
 		}
 		w.k.run++
@@ -255,6 +262,9 @@ func (w *ruleWalk) edit(turn ruleTurn) func(*kernel.ExitReport) {
 		}
 		if !turn.good {
 			r.RouteError, r.OtherError = "the write failed", "the write failed"
+			if !turn.ruled {
+				r.RuleError = "the write failed"
+			}
 		}
 		if turn.bare {
 			r.Switch = kernel.ExitSwitchNotHolding
@@ -362,7 +372,7 @@ func (w *ruleWalk) finish(good bool, refusal error) (answers chan error) {
 		return nil
 	}
 	k.turn, k.made = nil, turn
-	turn.good = good
+	turn.good, turn.ruled = good, w.ruled && refusal == nil && !turn.stopped
 	// A turn that goes back to the table before writes its switch in turn.
 	defer func() {
 		turn.bare = w.blocked && !turn.stopped && turn.table.state.kills
@@ -385,6 +395,8 @@ func (w *ruleWalk) finish(good bool, refusal error) (answers chan error) {
 	case turn.stopped:
 	case good:
 		w.stands(state)
+	case turn.ruled && !state.catches():
+		k.leads = map[string]bool{}
 	case state.leads:
 		k.leads[state.name] = true
 	}
@@ -401,12 +413,34 @@ func (w *ruleWalk) stands(state ruleState) {
 	}
 }
 
-func (w *ruleWalk) publishTurn() {
+// publishTurn returns a channel closed when the client has read the report, nil where there is none.
+func (w *ruleWalk) publishTurn() <-chan struct{} {
 	if w.k.made == nil {
-		return
+		return nil
 	}
 	w.k.seen, w.k.made = *w.k.made, nil
-	w.settle(w.k.seen.table.change, w.edit(w.k.seen))
+	return w.settle(w.k.seen.table.change, w.edit(w.k.seen))
+}
+
+// opensAlone has the client's own loop open the tun behind a refused reload, with nothing asked for any more. That reload has to leave the
+// reconciler a turn on the table before it, a turn that fails opens nothing, and the loop has convergeBudget to open the tun behind a good one.
+func (w *ruleWalk) opensAlone() {
+	w.t.Helper()
+	if by, next := w.by(), w.k.queued; by != "" || next == nil || next.table.number != w.rule.number {
+		w.t.Fatalf("%s: the tun steers to %q and the reconciler has %+v to take, want a refusal and the table before the refused one", w.told(), by, next)
+	}
+	w.follow(w.t)
+	for _, good := range []bool{false, true} {
+		w.starts(true)
+		w.ends(good, nil)
+		w.note("the loop reads its report")
+		w.decided(w.t, w.publishTurn())
+		w.reads()
+		w.check()
+		if opened := w.by() == "the mesh"; opened != good {
+			w.t.Fatalf("%s: the tun follows the mesh %t", w.told(), opened)
+		}
+	}
 }
 
 // unasked reports a state that has the tun send a default by the mesh's own choice, though it names no exit.
@@ -414,10 +448,11 @@ func (s ruleState) unasked() bool { return s.direct() && s.by == "the mesh" }
 
 // reads is the client reading the last published report. Without an exit asked for, what the tun still holds for the one before would
 // leave by the mesh's own choice, so a tun that comes to that waits for a drain that began behind the report. One that no exit led into
-// since it last did has none of that.
+// since it last did has none of that. No route can lead to an exit without its rule, so a turn that failed at a route alone opens it too.
 func (r *ruleTun) reads(seen ruleTurn, since int, slow bool) {
-	counts := seen.began > since && seen.table.number == r.number && seen.good && !seen.bare && !seen.left
-	if !counts {
+	counts := seen.began > since && seen.table.number == r.number && !seen.left
+	whole := counts && seen.good && !seen.bare
+	if !whole && !(counts && seen.ruled && r.asked.unasked()) {
 		r.settled, r.draining = false, nil
 		return
 	}
@@ -429,7 +464,7 @@ func (r *ruleTun) reads(seen ruleTurn, since int, slow bool) {
 			return
 		}
 	}
-	r.settled, r.open, r.carries, r.draining = !seen.stopped, true, nil, nil
+	r.settled, r.open, r.carries, r.draining = whole && !seen.stopped, true, nil, nil
 	r.led = r.led && !r.asked.unasked()
 }
 
@@ -475,15 +510,24 @@ func (r *ruleTun) proposes(next ruleState) {
 	}
 }
 
-// closes is the end of a request whose table is not known to be back.
-func (r *ruleTun) closes() { r.settled, r.open, r.carries, r.draining = false, false, nil, nil }
+// closes is the end of a request whose table is not known to be back. It leaves
+// a tun open that staysOpen.
+func (w *ruleWalk) closes(r *ruleTun) {
+	r.settled, r.draining = false, nil
+	if !w.staysOpen() {
+		r.open, r.carries = false, nil
+	}
+}
+
+// staysOpen reports that the mesh's own choice is asked for and that no exit led
+// into the tun since it last followed that.
+func (w *ruleWalk) staysOpen() bool { return w.rule.asked.unasked() && !w.rule.led }
 
 // interrupted is a stop or a start.
 func (w *ruleWalk) interrupted() {
 	w.since = w.clock
-	for _, r := range []*ruleTun{&w.rule, &w.before} {
-		r.closes()
-	}
+	w.closes(&w.rule)
+	w.closes(&w.before)
 }
 
 // want names the exit the tun steers to, and as a table goes out the refusal
@@ -535,7 +579,7 @@ func (w *ruleWalk) refused(gone bool) {
 	same := w.proposed.name == w.before.asked.name
 	switch {
 	case same && (gone || w.handedBack && !w.refusedBack):
-	case gone && w.before.carries == nil && !w.before.asked.kills && !(w.before.asked.unasked() && w.rule.led):
+	case w.staysOpen(), gone && w.before.carries == nil && !w.before.asked.kills && !(w.before.asked.unasked() && w.rule.led):
 		w.rule.open, w.rule.carries = w.before.open, nil
 	default:
 		w.rule.open, w.rule.carries = false, nil
@@ -679,7 +723,7 @@ func (w *ruleWalk) ends(good bool, refusal error) {
 	case restoring:
 		w.pending = false
 		if refusal != nil {
-			w.rule.closes()
+			w.closes(&w.rule)
 			w.cost, w.row = w.asked, w.asked
 		}
 	case status.State == control.ReloadApplied:
@@ -703,6 +747,14 @@ func (w *ruleWalk) strays(on bool) {
 	if w.astray != on {
 		w.note("another program takes a lookup %t", on)
 		w.astray = on
+	}
+}
+
+// halves has each turn that fails do so at a route alone, with its rules in, and at both.
+func (w *ruleWalk) halves(on bool) {
+	if w.ruled != on {
+		w.note("a turn that fails has its rules in %t", on)
+		w.ruled = on
 	}
 }
 
@@ -841,7 +893,7 @@ func (w *ruleWalk) stops() {
 	}
 	if w.pending {
 		w.refused(false)
-		w.rule.closes()
+		w.closes(&w.rule)
 	}
 	for _, turn := range []*ruleTurn{w.k.queued, w.k.turn} {
 		if turn != nil {
@@ -861,11 +913,14 @@ func (w *ruleWalk) check() {
 	if want := w.rule.by(); by != want {
 		w.fail("%s: the tun steers to %q, want %q", w.told(), by, want)
 	}
-	if by != "" && w.k.left {
+	if by != "" && w.k.left && !w.staysOpen() {
 		w.fail("%s: the tun steers to %q beside what a refused table left", w.told(), by)
 	}
 	if by != "" && len(w.k.leads) != 0 && by != w.rule.asked.by && !(w.k.force.leads && by == w.k.force.by) {
 		w.fail("%s: the host's traffic leaves by %s, with %q in force and %s asked for", w.told(), by, w.k.force.name, w.rule.asked.name)
+	}
+	if by == "the mesh" && w.rule.carries == nil && w.rule.asked.unasked() && len(w.k.leads) != 0 {
+		w.fail("%s: with no exit asked for the host's traffic of %v leaves by the mesh's own choice", w.told(), w.k.leads)
 	}
 	w.c.reloadMu.Lock()
 	size, budget, sessions := w.dev.size, w.c.tunBudget, sameExitPath(w.c.sessions.steering, w.c.Mesh.Steering())
@@ -887,10 +942,11 @@ func (w *ruleWalk) check() {
 	}
 }
 
-// step takes one step that draw decides on.
-func (w *ruleWalk) step(draw func(int) int) {
-	states := ruleStates()
-	switch n := draw(35); {
+// step takes one step that draw decides on, and a request in it is for one of states.
+func (w *ruleWalk) step(draw func(int) int, states []ruleState) {
+	switch n := draw(38); {
+	case n >= 35:
+		w.halves(!w.ruled)
 	case n >= 33:
 		w.slows(!w.slow)
 	case n >= 30:
@@ -947,8 +1003,8 @@ func (w *ruleWalk) answer(n int) error {
 	return nil
 }
 
-// comesTo has the walk end in state with nothing in the way.
-func (w *ruleWalk) comesTo(state ruleState) {
+// comesTo has the walk end in state with nothing in the way. reads says that the client reads a good turn ahead of the request for it.
+func (w *ruleWalk) comesTo(state ruleState, reads bool) {
 	w.blocks(false)
 	w.clears()
 	w.slows(false)
@@ -959,6 +1015,11 @@ func (w *ruleWalk) comesTo(state ruleState) {
 		w.turns(true)
 		w.goesUp()
 		w.enables()
+		w.check()
+	}
+	if reads {
+		// Unless its table is lost, nothing is in the way of the last request any more, and what it had the tun refuse ends with nothing more asked for.
+		w.reading()
 		w.check()
 	}
 	w.asks(state, ruleOrdinary, ruleOrdinary, false)
@@ -976,16 +1037,21 @@ func (w *ruleWalk) comesTo(state ruleState) {
 
 func ruleHistory(t *testing.T, draw func(int) int, steps int, fail func(string, ...any)) {
 	t.Helper()
-	states := slices.DeleteFunc(ruleStates(), func(s ruleState) bool { return s.saved != nil })
+	states, asked := slices.DeleteFunc(ruleStates(), func(s ruleState) bool { return s.saved != nil }), ruleStates()
+	if draw(4) == 0 {
+		// The rule for a node that no exit led into the tun is seldom met in a walk through all states.
+		states = slices.DeleteFunc(states, ruleState.catches)
+		asked = states
+	}
 	w := newRuleWalk(t, states[draw(len(states))], fail)
 	w.history = []string{w.rule.asked.name}
 	w.check()
 	w.slows(draw(2) == 0)
 	for range steps {
-		w.step(draw)
+		w.step(draw, asked)
 	}
 	if draw(3) != 0 {
-		w.comesTo(ruleStateOf([]string{"off", "auto", "near", "far"}[draw(4)]))
+		w.comesTo(ruleStateOf([]string{"off", "auto", "near", "far"}[draw(4)]), draw(2) == 0)
 		return
 	}
 	w.stops()
@@ -1324,6 +1390,24 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 				reads(w)
 			}
 		}, "the mesh", "the mesh"},
+		{"an exit is left for no exit at all by a pass that fails at a route", "near", func(w *ruleWalk) {
+			w.halves(true)
+			asks(w, "off")
+			turns(w, false)
+			reads(w)
+		}, "the mesh", "the mesh"},
+		{"an exit is left for no exit at all by a pass that fails at a rule", "near", func(w *ruleWalk) {
+			asks(w, "off")
+			turns(w, false)
+			reads(w)
+		}, "near", "the mesh"},
+		{"no exit at all goes down and comes up while each pass fails", "off", func(w *ruleWalk) {
+			for _, ask := range []func(){w.goesDown, w.goesUp} {
+				ask()
+				turns(w, false)
+				reads(w)
+			}
+		}, "the mesh", "the mesh"},
 		{"an exit is left for no exit at all, which goes down and comes up with the tun full", "near", func(w *ruleWalk) {
 			w.slows(true)
 			asks(w, "off")
@@ -1508,6 +1592,19 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			asks(w, "off")
 			turns(w, false)
 			reads(w)
+		}, "the mesh", "the mesh"},
+		{"no exit at all is asked for, and a reload behind it is refused ahead of any pass", "none", func(w *ruleWalk) {
+			asks(w, "off")
+			w.asks(ruleStateOf("none"), ruleOrdinary, ruleOrdinary, true)
+			w.check()
+			w.opensAlone()
+		}, "the mesh", "the mesh"},
+		{"no exit is asked for, and the device refuses a pending reload whose table went in", "off", func(w *ruleWalk) {
+			w.asks(ruleStateOf("none"), rulePending, ruleOrdinary, true)
+			w.starts(true)
+			w.ends(true, nil)
+			w.check()
+			w.publishes()
 		}, "the mesh", "the mesh"},
 		{"the fallback alone changes", "near", func(w *ruleWalk) { asks(w, "near under uplink") }, "", "near"},
 	} {

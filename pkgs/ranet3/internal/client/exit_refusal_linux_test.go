@@ -691,7 +691,8 @@ func TestUnrestoredTableKeepsTheRefusal(t *testing.T) {
 // A refused reload that keeps the exit interrupts nothing where the state before
 // it is back. Where that could not be restored, nothing says what the kernel
 // still holds of the refused table, and the tun refuses until a report on the
-// table before finds nothing of it left.
+// table before finds nothing of it left. On a node that never had an exit neither
+// table leads to one, so its tun stays open.
 func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 	refused := errors.New("refused")
 	wider := func(next *config.Config) {
@@ -790,11 +791,12 @@ func TestRefusedReloadThatKeepsTheExit(t *testing.T) {
 					answerReload(t, p.c, late, tc.back)
 				}
 				stands := start.follows
-				if !tc.keeps {
-					stands = publishWant{sids: publishRefuses, mtu: start.follows.mtu, owed: true}
+				refuses := !tc.keeps && start.exit != nil
+				if stands.owed = !tc.keeps; refuses {
+					stands.sids = publishRefuses
 				}
 				p.want(t, "after the refusal", stands)
-				if exit := p.c.requestedExit(nil); !tc.keeps && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
+				if exit := p.c.requestedExit(nil); refuses && (exit.Applied.Kind != control.ExitKindNone || exit.Traffic == control.ExitTrafficExit || exit.Verified || exit.Pending == nil) {
 					t.Errorf("the tun refuses and the status is %+v", exit)
 				}
 				if got := p.c.exitView().owed; got != stands.owed {

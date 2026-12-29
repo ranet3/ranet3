@@ -63,6 +63,12 @@ func publishOf(t *testing.T, exit *exitchoice.File) *publishCase {
 // publishStarted is publishOf ahead of the first pass.
 func publishStarted(t *testing.T, exit *exitchoice.File) *publishCase {
 	t.Helper()
+	return publishStartedOver(t, exit, func() ([]kernel.DumpedRule, error) { return nil, nil })
+}
+
+// publishStartedOver is publishStarted on a host whose rules read as rules gives.
+func publishStartedOver(t *testing.T, exit *exitchoice.File, rules func() ([]kernel.DumpedRule, error)) *publishCase {
+	t.Helper()
 	c, path, leaf, _ := exitLeafReload(t, func(old *config.Config) {
 		exitLeafStart(old)
 		old.Cap.Table.Addresses = []schema.Prefix{schema.MustPrefix("192.0.2.2/24"), schema.MustPrefix("3fff::2/20")}
@@ -88,9 +94,8 @@ func publishStarted(t *testing.T, exit *exitchoice.File) *publishCase {
 	adapter.Outdate = p.outdate
 	adapter.DropHold = func() {}
 	c.SetReconciler(adapter)
-	// A start refuses a default until a report settles it.
-	c.steeringPending, c.led, c.exitLeft = true, selected.catches(), true
-	device.Mesh.SetSteering(selected.steering.WithRefusal())
+	c.ruleDump = rules
+	c.startExit(c.config())
 	return p
 }
 
@@ -832,7 +837,7 @@ func TestPublishExitLeavesANodeWithoutAnExitAlone(t *testing.T) {
 	}
 	p.want(t, "after the larger link", publishWant{mtu: 1500})
 
-	// A stop and a start have the tun refuse a default and follow the mesh again, on a table later than that of the daemon's start.
+	// A stop and a start leave the tun on the mesh's own default, on a table later than that of the daemon's start.
 	if _, err := p.c.Down(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +846,7 @@ func TestPublishExitLeavesANodeWithoutAnExitAlone(t *testing.T) {
 	if _, err := p.c.Up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	p.want(t, "after the start", publishWant{sids: publishRefuses, mtu: 1500, owed: true})
+	p.want(t, "after the start", publishWant{mtu: 1500, owed: true})
 	p.settle(p.stamp(), aheadOff)
 	p.publish()
 	p.want(t, "once a pass is through", publishWant{mtu: 1500})
@@ -861,7 +866,7 @@ func TestPublishExitLeavesANodeWithoutAnExitAlone(t *testing.T) {
 }
 
 // A node without cap.exit waits for no exit, also where the first pass of a start fails or the exit it had is not out yet. The pass logs its own
-// error and the status names it.
+// error, and the status names it while the tun does not follow the request.
 func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
 	const failed = "the write failed"
 	for name, tc := range map[string]struct {
@@ -873,8 +878,7 @@ func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
 		"a start of the daemon": {nil, func(_ *testing.T, p *publishCase) {
 			p.c.reloadMu.Lock()
 			defer p.c.reloadMu.Unlock()
-			p.c.steeringPending, p.c.refollows = true, true
-			p.c.Mesh.SetSteering(p.c.requested.steering.WithRefusal())
+			p.c.startExit(p.c.config())
 			p.c.noteExit()
 		}, 0},
 		"up": {nil, func(t *testing.T, p *publishCase) {
@@ -900,16 +904,22 @@ func TestPublishExitHasANodeWithoutAnExitWaitForNone(t *testing.T) {
 			before := len(p.published())
 			written := capturedLog(t)
 			tc.starts(t, p)
-			for range 2 {
-				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RoutesJudged, r.RouteError = false, failed })
+			fails := func(what string, owed bool, pass func(*kernel.ExitReport)) {
+				t.Helper()
+				p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); pass(r) })
 				p.publish()
-				if waits := p.c.exitWaits.Load(); waits != nil || !p.c.exitView().owed {
-					t.Errorf("behind a failed pass the node waits for %+v and owes the tun its request %t, want no exit and true", waits, p.c.exitView().owed)
+				if waits := p.c.exitWaits.Load(); waits != nil || p.c.exitView().owed != owed {
+					t.Errorf("behind %s that failed the node waits for %+v and owes the tun its request %t, want no exit and %t", what, waits, p.c.exitView().owed, owed)
+				}
+				if pending := p.c.requestedExit(nil).Pending; (pending != nil) != owed || owed && pending.Error != failed {
+					t.Errorf("behind %s that failed the status waits for %+v, want the pass's error %t", what, pending, owed)
 				}
 			}
-			if pending := p.c.requestedExit(nil).Pending; pending == nil || pending.Error != failed {
-				t.Errorf("behind a failed pass the status waits for %+v, want the pass's error", pending)
+			for range 2 {
+				fails("a rule", true, func(r *kernel.ExitReport) { r.RulesJudged, r.RuleError = false, failed })
 			}
+			// The tun follows the request with the rules in, and a route then has nothing wait.
+			fails("a route", false, func(r *kernel.ExitReport) { r.RoutesJudged, r.RouteError = false, failed })
 			p.settle(p.stamp(), aheadOff)
 			p.publish()
 			p.want(t, "once a pass is through", publishWant{mtu: 1400})
@@ -1001,7 +1011,8 @@ func TestPublishExitLogsWhatATableWaitsForWithoutAnExit(t *testing.T) {
 	p := publishOf(t, publishExitOf("near", "none", "near", "far"))
 	drains := slowDrains(p)
 	p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
-	pending := func(r *kernel.ExitReport) { r.RoutesJudged, r.RoutePending = false, unlisted }
+	// with its rules judged too such a pass has the tun follow the file
+	pending := func(r *kernel.ExitReport) { r.RoutesJudged, r.RulesJudged, r.RoutePending = false, false, unlisted }
 	for _, step := range []struct {
 		name  string
 		edit  func(*kernel.ExitReport)
