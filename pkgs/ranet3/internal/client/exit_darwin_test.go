@@ -34,14 +34,14 @@ var macVia = []schema.Addr{schema.MustAddr("3fff:b:0:306::3")}
 func TestExitModeRefusesWhatThisBuildLacksAtTheStartAndAtReload(t *testing.T) {
 	const forward = "kernel: cap.exit forward is refused on macOS, where this build has no rule that routes a forwarded packet by the link it arrived on: remove forward, and a packet this host forwards toward an exit in a family the mode covers follows the mode into the tun as the host's own does, which drops a source this node does not own"
 	const inbound = "kernel: cap.exit inbound is refused on macOS, where this build's kill switch is reject routes with no line passing a listed service's replies: while no exit is live and after a crash a service's replies leave by the uplink over IPv6 TCP whether it is bound to the uplink's address or to the wildcard and over UDP where it is bound to the uplink's address, and are refused over IPv4 TCP and over UDP on the wildcard, whatever inbound lists, so remove inbound"
-	auto, east, none := "auto", "east", "none"
+	auto, east := "auto", "east"
 	for _, c := range []struct {
 		name string
 		file exitchoice.File
 		want string
 	}{
 		{"forward", exitchoice.File{Default: &auto, Forward: []string{"bridge*"}}, forward},
-		{"inbound", exitchoice.File{Default: &auto, Fallback: &none, Inbound: []string{"22/tcp"}}, inbound},
+		{"inbound", exitchoice.File{Default: &auto, Inbound: []string{"22/tcp"}}, inbound},
 		{"inboundWithLAN", exitchoice.File{Default: &east, Paths: map[string][]schema.Addr{"east": macVia}, Inbound: []string{"22/tcp"}, LAN: []schema.Prefix{schema.MustPrefix("198.51.100.0/24")}}, inbound},
 		{"forwardBeforeInbound", exitchoice.File{Default: &auto, Forward: []string{"bridge*"}, Inbound: []string{"22/tcp"}}, forward},
 	} {
