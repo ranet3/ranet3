@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -164,7 +165,7 @@ func pathSpecs(via ...netip.Addr) []labSpec {
 }
 
 // startPathLab builds the lab with the leaf's named exit path and runs the leaf's reconciler, and waits for the leaf to resolve each SID
-// and hold the steered defaults
+// and hold the steered defaults, and for its tun to follow the path, which refuses until then what the defaults lead into it
 func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 	t.Helper()
 	lab := newPathLab(t, pathSpecs(via...))
@@ -172,6 +173,7 @@ func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 	lab.startRoutes(t)
 	pathFound(t, leaf, pathSIDA, pathSIDB, pathSIDW, pathRouter[pathExitB][4], pathRouter[pathExitB][6])
 	lab.settle(t, true)
+	waitFor(t, convergeBudget, "the leaf's tun to follow its path at the lab's start", lab.published)
 	return lab
 }
 
@@ -438,13 +440,42 @@ func (lab *pathLab) send(t *testing.T, next *int) map[pathSent]string {
 	return out
 }
 
-// expect fails the test for each probe whose first packet left elsewhere than out of want's uplink
+// expect fails the test for each probe whose first packet left elsewhere than out of want's uplink, and says how many datagrams the leaf's tun
+// declined meanwhile. It then tells what each node counted, what the leaf's tun follows, and which probe came after all
 func (lab *pathLab) expect(t *testing.T, next *int, want string) {
 	t.Helper()
-	for p, got := range lab.send(t, next) {
-		if got != want {
-			t.Errorf("%s from a socket %s to %s left out of %s's uplink, want %s's", p.protocol, p.probe.socket, p.probe.destination, got, want)
+	counted := func() (all []netstack.TransitCounters) {
+		for _, node := range lab.nodes {
+			all = append(all, node.client.Mesh.TransitCounters())
 		}
+		return all
+	}
+	leaf, before := lab.nodes[pathLeaf], counted()
+	probes := lab.send(t, next)
+	after, elsewhere := counted(), false
+	for p, got := range probes {
+		if got != want {
+			elsewhere = true
+			t.Errorf("%s from a socket %s to %s left out of %s's uplink, want %s's: probe %d of %d, while the leaf's tun declined %d",
+				p.protocol, p.probe.socket, p.probe.destination, got, want, p.number, len(probes), after[pathLeaf].ExitDeclined-before[pathLeaf].ExitDeclined)
+		}
+	}
+	if !elsewhere {
+		return
+	}
+	for i, node := range lab.nodes {
+		t.Logf("%s counted %+v ahead of the probes and %+v behind them", node.name, before[i], after[i])
+	}
+	t.Logf("the leaf's tun follows its exit: %t, refuses a default: %t, waits for %+v", lab.published(), leaf.client.Mesh.Steering().RefusesDefault(), leaf.client.exitWaits.Load())
+	if err := leaf.ns.Do(func() error {
+		out, err := exec.Command("ip", "-s", "link", "show", "dev", leaf.client.Mesh.Name).CombinedOutput()
+		t.Logf("the leaf's tun by its kernel: %s", out)
+		return err
+	}); err != nil {
+		t.Logf("read the leaf's tun: %v", err)
+	}
+	for name, place := range map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf} {
+		t.Logf("left out of %s's uplink later: %v", name, slices.Collect(maps.Keys(rulesDrain(lab.captures[place]))))
 	}
 }
 
