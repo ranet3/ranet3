@@ -20,10 +20,10 @@ jobs:
   Handover:
     runs-on: macos-latest
     # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
-    timeout-minutes: 90
+    timeout-minutes: 100
     steps:
       - name: Checkout
-        timeout-minutes: 2
+        timeout-minutes: 5
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -31,7 +31,7 @@ jobs:
         timeout-minutes: 1
         run: python3 checks/handover/handover.py selftest
       - name: Install Nix
-        timeout-minutes: 5
+        timeout-minutes: 10
         uses: nixos/nix-installer-action@v1.1.1
       - name: Build
         timeout-minutes: 50
@@ -44,7 +44,7 @@ jobs:
         timeout-minutes: 25
         run: |
           sudo env "PATH=$PATH" python3 checks/handover/handover.py run \
-            "$RUNNER_TEMP/newer/bin/ranet3" "$RUNNER_TEMP/older/bin/ranet3" "$RUNNER_TEMP/results"
+            "$RUNNER_TEMP/newer/bin/ranet3" "$NEWER" "$RUNNER_TEMP/older/bin/ranet3" "$OLDER" "$RUNNER_TEMP/results"
       - name: Upload
         if: ${{ !cancelled() }}
         timeout-minutes: 2

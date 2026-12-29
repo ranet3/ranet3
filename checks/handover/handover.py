@@ -2,23 +2,27 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
-# handover.py run NEWER OLDER OUT: starts and stops two builds of ranet3 in turn on this Mac, as root, and compares what stands
+# handover.py run NEWER COMMIT OLDER COMMIT OUT: starts and stops two builds of ranet3 in turn on this Mac, as root, and compares
+# what stands. Each build has to be of the commit named behind it.
 # handover.py selftest: holds the readers and the comparison over samples, on any system and without root
 #
 # Each case starts NEWER, stops it, starts OLDER, ends it, and starts and stops NEWER again. The second state of NEWER has to
 # equal its first one, and what it leaves behind its second stop what it left behind its first. Every difference is named by the
-# kind of record it stands in.
+# kind of record it stands in. NEWER stays up past a further pass of its reconciler and of its filter each time, since those are
+# what finds and mends a leftover.
 #   stopped  OLDER ends on SIGTERM
-#   killed   OLDER ends on SIGKILL, which has to leave something, or the case shows nothing
+#   killed   OLDER ends on SIGKILL, which has to leave its rejects, its anchor and its reference on pf, or the case shows nothing
 #   planted  as stopped, with a reject, an address and a pf rule nobody owns put in ahead of NEWER's second start. This case has
 #            to name all three and nothing else
-# A record holds the routes, the rejects on lo0, what pf holds, the addresses, the names in the state directory, and of a
-# running daemon what its status says and its warnings. It leaves out what changes by itself: ages, counters, neighbors, scopes.
+# A record holds the routes, the rejects on lo0, what pf holds, the addresses, the names in the node's directory, the warnings a
+# daemon has logged by then, and of a running one what its status says. It leaves out what changes by itself: ages, counters,
+# neighbors, scopes. OUT keeps each record, each log and the text of every program the records were read from.
 #
 # The node is made up. Its addresses are from the documentation ranges, its keys are made here, and it dials nobody. Its
 # fallback is none, so while it runs this Mac's own traffic beyond its connected networks is refused.
 #
 # Exits 0 where every case ends as it has to, 1 on a difference, and 2 where a case shows nothing or the script itself fails.
+import contextlib
 import ipaddress
 import json
 import os
@@ -39,9 +43,31 @@ ADDRESSES = ("203.0.113.10/32", "3fff:a::10/128")
 OVERLAY = ("203.0.113.0/24", "3fff:a::/36")
 # the zero-free cover's keys, 8 of IPv4 and 10 of IPv6
 REJECTS = 18
-STARTED, STOPPED, SETTLED = 90, 60, 60
+# the seconds a start has, a stop, as many as launchd gives one, the Mac to come to rest, a program to end, and the whole run, which
+# has to end ahead of its step in handover.yaml
+STARTED, STOPPED, SETTLED, CALLED, RUN = 90, 30, 60, 30, 20 * 60
+# how long NEWER stays up once it is ready, past the filter's pass every 5 s and the reconciler's every 30 s
+HELD = 35
 
 PLANTED = {"reject": "198.51.100.0/24", "address": "192.0.2.77", "rule": "com.apple/planted"}
+# what the first start has to put in place, and what a kill has to leave of it, beside the rejects
+STANDS = (
+    f"pf: new: {ANCHOR} rules: ",
+    *(f"pf: new: {ANCHOR} table overlay holds {prefix}" for prefix in OVERLAY),
+    " references of ",
+    "status: new: kernel.enabled = true",
+    f"addresses: new: {TUN} inet 203.0.113.10 ",
+    f"addresses: new: {TUN} inet6 3fff:a::10 ",
+)
+LEFT = ("rejects: new: ", *STANDS[:4], "state: new: pf.json records 1 references")
+
+
+class Run:
+    """what every call and every wait of one run shares"""
+
+    deadline = float("inf")
+    # the open file that keeps what each program printed
+    raw = None
 
 
 class Nothing(Exception):
@@ -49,10 +75,21 @@ class Nothing(Exception):
 
 
 def call(*args, text=None, check=True):
-    done = subprocess.run(args, input=text, capture_output=True, text=True)
+    said = " ".join(map(str, args))
+    try:
+        done = subprocess.run(args, input=text, capture_output=True, text=True, timeout=CALLED)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{said}: no end within {CALLED} s") from None
+    if Run.raw:
+        print(f"== {time.monotonic():.1f} {said}: exit {done.returncode}\n{done.stdout}{done.stderr}", file=Run.raw, flush=True)
     if check and done.returncode:
-        raise RuntimeError(f"{' '.join(args)}: exit {done.returncode}: {done.stderr.strip()}")
+        raise RuntimeError(f"{said}: exit {done.returncode}: {done.stderr.strip()}")
     return done.stdout
+
+
+def in_time():
+    if time.monotonic() > Run.deadline:
+        raise Nothing(f"the run passed its own limit of {RUN} s")
 
 
 # readers, each over the text a program prints
@@ -134,6 +171,15 @@ def read_status(status):
     return {entry for key, value in said.items() for entry in entries(key, value)}
 
 
+def read_passes(status):
+    """when the reconciler and the filter last ran a pass"""
+    return [(status.get(part) or {}).get("pass_at") for part in ("kernel", "antispoof")]
+
+
+def moved(before, now):
+    return all(at and at != was for was, at in zip(before, now))
+
+
 def differences(first, second):
     """each entry one of two records holds and the other does not, by the kind it stands in"""
     out = []
@@ -148,61 +194,90 @@ def unnamed(found):
     return [name for name, mark in PLANTED.items() if not any(mark in line for line in found)], [line for line in found if not any(mark in line for mark in PLANTED.values())]
 
 
+def lacking(marks, found):
+    """the marks no difference carries"""
+    return [mark for mark in marks if not any(mark in line for line in found)]
+
+
+def judge(name, found, nothing):
+    """the verdict of a case that found differences, or ended early and says why in nothing, or both"""
+    if nothing and (name == "planted" or not found):
+        return f"shows nothing: {nothing}"
+    if name == "planted":
+        missed, others = unnamed(found)
+        return "green, red as it has to be" if not missed and not others else f"red, planted and not named: {missed}, named and not planted: {others}"
+    if found:
+        return f"red, {len(found)} differences" + (f", and ended early: {nothing}" if nothing else "")
+    return "green"
+
+
 # this Mac
 
 
 def read_pf():
+    # pfctl answers for an anchor that is not there as for an empty one, so a call that fails for the filter's own is no answer. What
+    # it cannot say of another program's anchor stands in the raw text alone.
     held = {" ".join(call("/sbin/pfctl", "-s", "info").split()[:2])}
-    names = read_references(call("/sbin/pfctl", "-s", "References", check=False))
+    names = read_references(call("/sbin/pfctl", "-s", "References"))
     held |= {f"{names.count(name)} references of {name}" for name in names}
     anchors = {line.strip() for line in call("/sbin/pfctl", "-s", "Anchors", "-v", check=False).splitlines() if line.strip()}
     for anchor in sorted({"", ANCHOR, PLANTED["rule"]} | anchors):
-        at = ["-a", anchor] if anchor else []
+        at, own = ["-a", anchor] if anchor else [], anchor in (ANCHOR, PLANTED["rule"])
         for what in ("rules", "nat"):
-            held |= {f"{anchor or 'main'} {what}: {' '.join(line.split())}" for line in call("/sbin/pfctl", *at, "-s", what, check=False).splitlines() if line.strip()}
-        for table in call("/sbin/pfctl", *at, "-s", "Tables", check=False).split():
-            members = call("/sbin/pfctl", *at, "-t", table, "-T", "show", check=False).split()
+            held |= {f"{anchor or 'main'} {what}: {' '.join(line.split())}" for line in call("/sbin/pfctl", *at, "-s", what, check=own).splitlines() if line.strip()}
+        for table in call("/sbin/pfctl", *at, "-s", "Tables", check=own).split():
+            members = call("/sbin/pfctl", *at, "-t", table, "-T", "show", check=own).split()
             held |= {f"{anchor or 'main'} table {table}"} | {f"{anchor or 'main'} table {table} holds {member}" for member in members}
     return held
 
 
-def read_state(directory):
-    if not directory.exists():
-        return set()
-    names = {str(path.relative_to(directory)) for path in directory.rglob("*")}
-    record = directory / "pf.json"
+def read_state(root):
+    """the names under a node's directory, its control socket's among them, and how many references its state records"""
+    names = {str(path.relative_to(root)) for path in root.rglob("*")}
+    record = root / "state" / "pf.json"
     if record.exists():
         names.add(f"pf.json records {len(json.loads(record.read_text() or '{}').get('held') or [])} references")
     return names
 
 
-def read_mac(state):
+def read_table():
+    """the routes and the rejects of both families"""
     routes, rejects = set(), set()
     for family in ("inet", "inet6"):
         some, refused = read_routes(call("/usr/sbin/netstat", "-rn", "-f", family))
         routes |= {f"{family} {route}" for route in some}
         rejects |= {f"{family} {reject}" for reject in refused}
-    return {"routes": routes, "rejects": rejects, "pf": read_pf(), "addresses": read_addresses(call("/sbin/ifconfig", "-a")), "state": read_state(state)}
+    return routes, rejects
+
+
+def read_mac(root):
+    routes, rejects = read_table()
+    return {"routes": routes, "rejects": rejects, "pf": read_pf(), "addresses": read_addresses(call("/sbin/ifconfig", "-a")), "state": read_state(root)}
 
 
 def settled(read, what):
     """what read answers once two answers in a row are the same"""
-    last, until, moving = read(), time.monotonic() + SETTLED, []
-    while time.monotonic() < until:
-        time.sleep(3)
-        now = read()
-        moving = differences(last, now)
+    until, last = time.monotonic() + SETTLED, None
+    while True:
+        try:
+            now = read()
+            moving = differences(last, now) if last is not None else ["one read alone"]
+        except (RuntimeError, ValueError, OSError) as failure:
+            now, moving = None, [f"a read that failed: {failure}"]
         if not moving:
             return now
+        in_time()
+        if time.monotonic() >= until:
+            raise Nothing(f"{what} did not come to rest within {SETTLED} s, at last by {'; '.join(moving)}")
         last = now
-    raise Nothing(f"{what} did not come to rest within {SETTLED} s, at last by {'; '.join(moving)}")
+        time.sleep(3)
 
 
 class Node:
     """a made-up node of one address in each family, with its keys, its signed document and its state"""
 
     def __init__(self, root, binary):
-        self.root, self.state, self.control = root, root / "state", root / "c.sock"
+        self.root, self.state, self.control, self.daemon = root, root / "state", root / "c.sock", None
         root.mkdir(mode=0o700)
         (root / "backup").mkdir()
 
@@ -239,35 +314,46 @@ fallback = "none"
 """
         )
 
-    def start(self, binary, log):
-        """the running daemon and its record, once it says that its reconciler, its kill switch and its filter are in place"""
+    def start(self, binary, log, held=0):
+        """the record of the daemon, which self.daemon is from here on, and the seconds it took to say that its reconciler, its kill switch
+        and its filter are in place. With held it stays up as long before the record, and past a further pass of both."""
+        begun = time.monotonic()
         with open(log, "wb") as out:
-            daemon = subprocess.Popen(
+            self.daemon = subprocess.Popen(
                 [binary, "daemon", "--config", self.root / "config.toml", "--state-dir", self.state, "--control", self.control, "--log-level", "info"],
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-        try:
+
+        def wait(done, otherwise):
             until, status = time.monotonic() + STARTED, {}
-            while not ready(status):
-                if daemon.poll() is not None:
-                    raise Refused(f"the start ended with {daemon.returncode}")
+            while not done(status):
+                self.lives(log)
+                in_time()
                 if time.monotonic() > until:
-                    raise Refused(f"the start was not ready within {STARTED} s, its status said {json.dumps(status)[:2000]}")
+                    raise Refused(f"{log.stem} {otherwise} within {STARTED} s, its status said {json.dumps(status)[:2000]}")
                 time.sleep(1)
                 status = self.ask(binary)
-            return daemon, settled(lambda: read_mac(self.state) | {"status": read_status(self.ask(binary)), "warnings": read_warnings(Path(log).read_text(errors="replace"))}, "the running daemon")
-        except BaseException:
-            end(daemon, signal.SIGKILL)
-            raise
+            return status
+
+        passes = read_passes(wait(ready, "was not ready"))
+        up = time.monotonic()
+        if held:
+            wait(lambda now: time.monotonic() >= up + held and moved(passes, read_passes(now)), "ran no further pass of both its reconciler and its filter")
+        record = settled(lambda: read_mac(self.root) | {"status": read_status(self.ask(binary)), "warnings": read_warnings(log.read_text(errors="replace"))}, "the running daemon")
+        self.lives(log)
+        return record, up - begun
+
+    def lives(self, log):
+        if self.daemon.poll() is not None:
+            raise Refused(f"{log.stem} ended by itself with {self.daemon.returncode}")
 
     def ask(self, binary):
-        answer = call(binary, "status", "--json", "--control", str(self.control), check=False)
         try:
-            return json.loads(answer)
-        except json.JSONDecodeError:
+            return json.loads(call(binary, "status", "--json", "--control", str(self.control), check=False))
+        except (RuntimeError, json.JSONDecodeError):
             return {"kernel": {}, "tun": "", "mtu": 0}
 
 
@@ -298,7 +384,7 @@ def plant():
     call("/sbin/pfctl", "-a", PLANTED["rule"], "-f", "-", text="block drop in quick on lo0 inet from 198.51.100.7 to any\n")
 
 
-def clear(before, state):
+def clear(before, state, records):
     """takes off this Mac what a case left on it, so the next one starts as the first did and the results can be uploaded"""
     call("/sbin/ifconfig", "lo0", "-alias", PLANTED["address"], check=False)
     for anchor in (PLANTED["rule"], ANCHOR):
@@ -307,70 +393,90 @@ def clear(before, state):
     if record.exists():
         for held in json.loads(record.read_text() or "{}").get("held") or []:
             call("/sbin/pfctl", "-X", str(held["token"]), check=False)
-    for entry in read_mac(state)["rejects"] - before["rejects"]:
+    rejects = set().union(*(record["rejects"] for record in records.values()))
+    # what the records saw goes too where the table cannot be read, since a reject that stays keeps the results on this Mac
+    with contextlib.suppress(RuntimeError):
+        rejects |= read_table()[1]
+    for entry in rejects - before["rejects"]:
         family, destination = entry.split()[:2]
         call("/sbin/route", "-n", "delete", f"-{family}", "-net", destination, check=False)
 
 
-def play(name, newer, older, root, out):
-    """the differences the case name found, and the lines it tells beside them"""
-    found, told = [], []
+def play(name, newer, older, root, out, found, told):
+    """plays the case name, and adds the differences it finds to found and the lines it tells beside them to told"""
     node = Node(root, newer)
-    before = settled(lambda: read_mac(node.state), "this Mac ahead of the case")
+    before = settled(lambda: read_mac(root), "this Mac ahead of the case")
     records = {"0-before": before}
 
-    def turn(step, binary, by):
-        daemon, running = node.start(binary, out / f"{step}.log")
+    def turn(step, binary, by, held=0):
+        log = out / f"{step}.log"
+        running, took = node.start(binary, log, held)
         records[f"{step}-running"] = running
-        code = end(daemon, by)
-        records[f"{step}-ended"] = left = settled(lambda: read_mac(node.state), "this Mac behind the end")
-        told.append(f"{step}: ended with {code}")
+        asked = time.monotonic()
+        code = end(node.daemon, by)
+        told.append(f"{step}: ready after {took:.0f} s, ended with {code} after {time.monotonic() - asked:.0f} s")
         if by == signal.SIGTERM and code != 0:
             found.append(f"end: {step} answered SIGTERM with {code}")
-        return running, left
+        records[f"{step}-ended"] = left = settled(lambda: read_mac(root), "this Mac behind the end") | {"warnings": read_warnings(log.read_text(errors="replace"))}
+        return running, left, code
 
     try:
-        first, first_left = turn("1-newer", newer, signal.SIGTERM)
-        if len(first["rejects"] - before["rejects"]) < REJECTS or "Status: Enabled" not in first["pf"] or not all(any(address.split("/")[0] in line for line in first["addresses"]) for address in ADDRESSES):
-            raise Nothing("the first start did not put in place what the case compares")
-        told += [f"the newer build left {line}" for line in differences(before, first_left)]
-        old, old_left = turn("2-older", older, signal.SIGKILL if name == "killed" else signal.SIGTERM)
+        first, first_left, _ = turn("1-newer", newer, signal.SIGTERM, HELD)
+        missing = lacking(STANDS, differences(before, first))
+        if missing or len(first["rejects"] - before["rejects"]) < REJECTS or "Status: Enabled" not in first["pf"]:
+            raise Nothing(f"the first start did not put in place what the case compares, {len(first['rejects'] - before['rejects'])} rejects of {REJECTS} and none of {missing}")
+        left = differences(before, first_left)
+        told += [f"the newer build left {line}" for line in left]
+        if kept := [line for line in left if not line.startswith(("state: ", "warnings: "))]:
+            raise Nothing(f"the newer build's first stop left this Mac changed, so nothing behind it starts on a clean one: {'; '.join(kept)}")
+        old, old_left, code = turn("2-older", older, signal.SIGKILL if name == "killed" else signal.SIGTERM)
         told += [f"beside the newer build the older one ran with {line}" for line in differences(first, old)]
-        remains = differences(first_left, old_left)
-        told += [f"the older build left {line}" for line in remains]
-        if name == "killed" and not any(line.startswith("rejects: new: ") for line in remains):
-            raise Nothing("the kill left no reject, so nothing stood in the way of the start behind it")
+        left = differences(first_left, old_left)
+        told += [f"the older build left {line}" for line in left]
+        if name == "killed":
+            if code != -signal.SIGKILL:
+                raise Nothing(f"the older build ended with {code}, not by the kill")
+            if missing := lacking(LEFT, left):
+                raise Nothing(f"the kill left none of {missing}, so less stood in the way of the start behind it than a kill leaves")
         if name == "planted":
             plant()
         try:
-            second, second_left = turn("3-newer", newer, signal.SIGTERM)
+            second, second_left, _ = turn("3-newer", newer, signal.SIGTERM, HELD)
         except Refused as refused:
             found.append(f"start: the second start of the newer build failed: {refused}")
         else:
             found += [f"running: {line}" for line in differences(first, second)] + [f"behind the stop: {line}" for line in differences(first_left, second_left)]
+        # whole, since a record holds a warning by its message alone
+        told += [f"3-newer said {line}" for line in (out / "3-newer.log").read_text(errors="replace").splitlines() if re.search(r"level=(WARN|ERROR)", line)]
     except Refused as refused:
         raise Nothing(f"a start ahead of the one the case judges failed: {refused}") from refused
     finally:
-        clear(before, node.state)
+        if node.daemon and node.daemon.poll() is None:
+            end(node.daemon, signal.SIGKILL)
         (out / "records.json").write_text(json.dumps(records, indent=1, default=sorted))
-    # the state directory goes with the case
-    remains = [line for line in differences(before, settled(lambda: read_mac(node.state), "this Mac behind the case")) if not line.startswith("state: ")]
+        clear(before, node.state, records)
+    # the node's directory goes with the case
+    remains = [line for line in differences(before, settled(lambda: read_mac(root), "this Mac behind the case")) if not line.startswith("state: ")]
+    told += [f"the case left this Mac changed: {line}" for line in remains]
     # it matters to the case behind this one alone, which does not run once this one found a difference
     if remains and not found:
         raise Nothing(f"the case left this Mac changed: {'; '.join(remains)}")
-    return found, told + [f"the case left this Mac changed: {line}" for line in remains]
 
 
-def run(newer, older, out):
+def run(newer, newer_commit, older, older_commit, out):
     if sys.platform != "darwin" or os.geteuid() != 0:
         print("shows nothing: this runs on macOS as root")
         return 2
+    Run.deadline = time.monotonic() + RUN
     out.mkdir(parents=True)
-    versions = [call(binary, "version").strip() for binary in (newer, older)]
-    print(f"macOS {call('/usr/bin/sw_vers', '-productVersion').strip()}, newer {versions[0]}, older {versions[1]}")
-    if versions[0] == versions[1]:
-        print("shows nothing: both builds are of one version")
-        return 2
+    print(f"macOS {call('/usr/bin/sw_vers', '-productVersion').strip()}")
+    for name, binary, commit in (("newer", newer, newer_commit), ("older", older, older_commit)):
+        version = call(binary, "version").strip()
+        print(f"{name} {version}")
+        # a version ends in the first digits of the commit it was built from
+        if commit[:7] not in version.partition("+")[2]:
+            print(f"shows nothing: the {name} build is not of {commit}")
+            return 2
     verdicts = {}
     # root's own home, since a control socket goes under directories root alone may write
     base = Path(tempfile.mkdtemp(dir="/private/var/root"))
@@ -379,20 +485,21 @@ def run(newer, older, out):
             print(f"== {name}", flush=True)
             directory = out / name
             directory.mkdir()
-            try:
-                found, told = play(name, newer, older, base / name, directory)
-            except Nothing as nothing:
-                verdicts[name] = f"shows nothing: {nothing}"
-            else:
-                for line in told:
-                    print(f"   {line}")
-                for line in found:
-                    print(f"   DIFFERENCE {line}")
-                if name != "planted":
-                    verdicts[name] = f"red, {len(found)} differences" if found else "green"
-                else:
-                    missed, others = unnamed(found)
-                    verdicts[name] = "green, red as it has to be" if not missed and not others else f"red, planted and not named: {missed}, named and not planted: {others}"
+            found, told, nothing = [], [], ""
+            with open(directory / "raw.txt", "w") as Run.raw:
+                try:
+                    play(name, newer, older, base / name, directory, found, told)
+                except Nothing as reason:
+                    nothing = str(reason)
+                except Exception as failure:
+                    traceback.print_exc()
+                    nothing = f"the script failed: {failure!r}"
+            Run.raw = None
+            for line in told:
+                print(f"   {line}")
+            for line in found:
+                print(f"   DIFFERENCE {line}")
+            verdicts[name] = judge(name, found, nothing)
             print(f"   {verdicts[name]}", flush=True)
             if not verdicts[name].startswith("green"):
                 # a Mac that a case may have changed says nothing of the next one
@@ -449,7 +556,7 @@ utun77: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1400
     assert read_references("No pf starter references held\n") == []
     log = 'time=x level=INFO msg="up"\ntime=x level=WARN msg="a \\"b\\" c" err=d\ntime=x level=ERROR msg=short\n'
     assert read_warnings(log) == {'WARN "a \\"b\\" c"', "ERROR short"}, read_warnings(log)
-    # an address on lo0 outside the private ranges joins the networks the status lists as public
+    # a list that grew differs by the member it gained and not by the whole of it
     status = {"kernel": {"enabled": True, "exit": {"fallback": {"state": "holding"}}}, "antispoof": {"overlay": ["203.0.113.0/24"]}, "tun": TUN, "mtu": 1400}
     alone = read_status(status)
     status["kernel"]["exit"]["fallback"]["public"] = ["192.0.2.77/32"]
@@ -465,6 +572,11 @@ utun77: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1400
     assert not ready({}) and not ready({"kernel": {"pass_at": "x"}, "antispoof": {"ready": True}})
     up = {"kernel": {"pass_at": "x", "exit": {"fallback": {"state": "holding"}}}, "antispoof": {"ready": True}}
     assert ready(up) and not ready(up | {"kernel": up["kernel"] | {"err": "x"}})
+    assert moved(["a", "b"], ["c", "d"]) and not moved(["a", "b"], ["c", "b"]) and not moved([None, None], read_passes({})), "passes"
+    assert lacking(("a: new: ", "x"), ["a: new: b", "c: gone: d"]) == ["x"]
+    assert judge("killed", [], "") == "green" and judge("planted", planted, "") == "green, red as it has to be"
+    assert judge("killed", [], "x") == "shows nothing: x" and judge("planted", planted, "x") == "shows nothing: x"
+    assert judge("stopped", ["a"], "x") == "red, 1 differences, and ended early: x" and judge("planted", planted[1:], "").startswith("red")
     print("the readers and the comparison hold")
 
 
@@ -472,15 +584,15 @@ def main():
     arguments = sys.argv[1:]
     if arguments == ["selftest"]:
         selftest()
-    elif len(arguments) == 4 and arguments[0] == "run":
+    elif len(arguments) == 6 and arguments[0] == "run":
         try:
-            code = run(*arguments[1:3], Path(arguments[3]))
+            code = run(*arguments[1:5], Path(arguments[5]))
         except Exception:
             traceback.print_exc()
             code = 2
         sys.exit(code)
     else:
-        sys.exit("handover.py run NEWER OLDER OUT, or handover.py selftest")
+        sys.exit("handover.py run NEWER COMMIT OLDER COMMIT OUT, or handover.py selftest")
 
 
 if __name__ == "__main__":
