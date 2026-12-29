@@ -435,7 +435,8 @@ message under the keys of the handshake comes:
   long enough for each answer. The `INVALID_MAJOR_VERSION` answer to a message
   at a higher major version falls outside this bound.
 - An attempt has one handshake, and ahead of it at most one request whose key
-  exchange group is refused. Each copy of that request draws the refusal again.
+  exchange group is refused. Each copy of that request draws the refusal again
+  until the attempt ends, with the exchange at the latest.
 - A repeat of the answered request draws the answer again within the octets of
   the repeats, that notification aside, and at most 20 times.
 - A message of the handshake from another address or port, or to another address
