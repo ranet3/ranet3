@@ -326,6 +326,74 @@ func TestForbiddenSessionStartsNoHoldOfTheSpeaker(t *testing.T) {
 	})(t)
 }
 
+// a redial of the other end's node closes the direct session alone at both ends, and traffic goes over the transit node until the next packet leads to a new one, which under traffic it does at once
+// it starts no hold and ends none, and a redial of every peer closes the session with the transit node as well
+func TestRedialClosesTheDirectSessionOfItsNode(t *testing.T) {
+	speaking(func(t *testing.T) {
+		m, near, far := speakingPair(t)
+		direct := directPath(far.id, near.id)
+		relayed := func() *liveSession {
+			near.sessions.mu.Lock()
+			defer near.sessions.mu.Unlock()
+			return near.sessions.live[relayPath]
+		}
+		kept := relayed()
+		redials := func() {
+			t.Helper()
+			at, answered := paired(t, near, far)
+			result, err := near.Redial(t.Context(), far.id.String(), false)
+			if err != nil || !slices.Equal(result.Acted, []string{direct}) {
+				t.Fatalf("the redial acted on %v with %v, want %s", result.Acted, err, direct)
+			}
+			synctest.Wait()
+			if near.directWith(far.id) == at || far.directWith(near.id) == answered || !at.session.Mux().IsClosed() || !answered.session.Mux().IsClosed() {
+				t.Fatal("an end still holds the direct session")
+			}
+			if kept == nil || relayed() != kept {
+				t.Error("the session with the transit node is another one")
+			}
+			near.goes(t, far.in6(), relayPath)
+		}
+		// past the place the other end keeps for the last exchange
+		time.Sleep(time.Minute)
+		redials()
+		if near.directWith(far.id) != nil || far.directWith(near.id) != nil {
+			t.Fatal("an end holds another direct session without traffic")
+		}
+		far.goes(t, near.in6(), relayPath)
+		near.keepsWanting(t, far.in6())
+		time.Sleep(sessionStarts)
+		synctest.Wait()
+		meet(t, near, far)
+		time.Sleep(time.Minute)
+		up, lost := near.links, time.Now()
+		for _, links := range []map[string]fakeLink{unplugged(up), up} {
+			m.setLinks(near, links)
+			near.direct.networkChanged()
+		}
+		redials()
+		after(lost, 9900*time.Millisecond)
+		if near.directWith(far.id) == nil {
+			t.Error("no session came within the hold")
+		}
+		near.goes(t, far.in6(), relayPath)
+		after(lost, 10100*time.Millisecond)
+		meet(t, near, far)
+		if got := near.Client.speaker.Stats().Handoff; got.Holddowns != 1 || !maps.Equal(got.Signaled, map[string]uint64{"link_down": 1}) {
+			t.Errorf("the speaker recorded %+v, want the hold of the link alone", got)
+		}
+		for n, cause := range map[*directNode]string{near: "dropped", far: "unused"} {
+			if _, causes, _ := n.counted(t); !maps.Equal(causes, map[string]int{cause: 2}) {
+				t.Errorf("%s counts the ends %v, want 2 as %s", n.id, causes, cause)
+			}
+		}
+		result, err := near.Redial(t.Context(), "", true)
+		if err != nil || !slices.Equal(result.Acted, []string{direct, relayPath}) || relayed() != nil {
+			t.Errorf("the redial of every peer acted on %v with %v, want both sessions", result.Acted, err)
+		}
+	})(t)
+}
+
 // the look for a route 20 seconds after the registration counts one that the link holds back, and none that the peer took back
 func TestSessionStaysForAnOwnedRouteOfTheSpeaker(t *testing.T) {
 	for name, test := range map[string]struct {

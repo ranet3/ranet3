@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-28
+updated: 2026-12-30
 order: 80
 ---
 
@@ -574,8 +574,12 @@ Each verb acts as follows:
 - `redial --all` does the same for every session and every dialer. It is for a
   network change the node's watch cannot see, such as a captive portal that
   changes no address or route.
-- A direct session that `redial` closes has no dialer. The next packet that
-  [asks for one](routing.md#direct-sessions) begins an attempt.
+- `redial` of a peer closes a direct session with it too, and leaves the
+  sessions with the nodes in between, which carry the traffic from then on. A
+  direct session has no dialer. The next packet that
+  [asks for one](routing.md#direct-sessions) begins an attempt. The close starts
+  no [hold](routing.md#direct-neighbors), and one that runs goes on. The other
+  end counts it as a session that ended by itself.
 
 `redial`, `rekey`, `debug probe` and `debug nat` refuse a call that names a peer
 and `--all`, and a call that names neither.
