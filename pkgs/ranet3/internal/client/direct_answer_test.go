@@ -1128,6 +1128,9 @@ func TestPlaceOutlastsAnExchangeStoppedAtItsLifetime(t *testing.T) {
 			far.left(t)
 		}
 		t.Logf("the Delete was lost %d times of %d", lost, times)
+		if lost == 0 {
+			t.Error("no Delete was lost, so the test says nothing of that case")
+		}
 	})(t)
 }
 
