@@ -4,17 +4,17 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-23
+updated: 2026-12-29
 order: 70
 ---
 
 `SIGHUP` re-reads the config file and evaluates its signed trust snapshot
 against the snapshot in force. A reload applies an accepted trust document, the
 peers dialed, `auth.aliases`, the prefixes originated, `cap.babel`,
-`cap.segment`, the transform lists of `cap.crypto`, `link.listen`,
-`link.discover`, `link.mtu` and most of `cap.table`. A node joining or leaving
-the mesh then starts or stops the dialers toward that node. On success, sessions
-follow the [trust revocation](#sessions-the-trust-document-no-longer-admits) and
+`cap.segment`, the transform lists of `cap.crypto`, `link.listen`, `link.mtu`
+and most of `cap.table`. A node joining or leaving the mesh then starts or stops
+the dialers toward that node. On success, sessions follow the
+[trust revocation](#sessions-the-trust-document-no-longer-admits) and
 [`cap.crypto`](#capcrypto) rules. A changed border whose
 [readback fails or times out](#prepublication-failures) closes the client and
 drops all sessions. The document can change when a node joins.
@@ -66,7 +66,6 @@ border readback failure, see
 | `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `link.listen`                                                  | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `link.discover`                                                | applied                                  | On starts [LAN discovery](discovery.md) on eligible links. Off closes the discovery socket and drops its entries and cache. No session is moved or opened.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `link.tun`                                                     | refused                                  | Compared as written. Writing the default name where the file left it out is a change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `link.mtu`                                                     | applied                                  | An omitted `mtu` and `1400` are the same.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `dial.all`, `dial.to`                                          | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -311,14 +310,6 @@ Neither state bars `down` or `disable reconciler`. Both commands must take the
 lock. See [`down`](control-socket.md#taking-a-node-off-the-mesh) and
 [`disable reconciler`](control-socket.md#acting-on-a-running-node) for what each
 command waits for and what can delay withdrawal.
-
-### LAN discovery
-
-The discovery consumer reads the newly selected configuration, signed snapshot
-and index as one serving view. A reload or trust change that leaves discovery
-closed records its reason and is not refused. See
-[LAN discovery's closed states](discovery.md#visibility-and-shared-keys) for the
-reasons and retry conditions.
 
 ## Sessions the trust document no longer admits
 
@@ -850,9 +841,8 @@ applied all the same, logged, and recorded as a `daemon.memory` with `limit`,
 ## A node that is down
 
 A node `ranet3 down` took off the mesh can apply a reload and stays down. Its
-dialers, responder, speaker and LAN discovery start at a successful `ranet3 up`
-as the new file describes them. This includes the dialer of a peer the reload
-added and LAN discovery the reload turned on with `link.discover`. A subsystem
+dialers, responder and speaker start at a successful `ranet3 up` as the new file
+describes them. This includes the dialer of a peer the reload added. A subsystem
 somebody disabled stays disabled. The reconciler takes a changed `cap.table` as
 a stopped one does.
 

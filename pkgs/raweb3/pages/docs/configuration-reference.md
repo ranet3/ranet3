@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-23
+updated: 2026-12-29
 order: 35
 ---
 
@@ -270,15 +270,12 @@ handshake reads an ID.
 | `port`      | integer | required                                     | UDP port of the socket that carries IKE and ESP  |
 | `endpoints` | list    | required, at least 1                         | This node's endpoints in the trust document      |
 | `listen`    | boolean | `false`                                      | Answer handshakes from peers, as well as dialing |
-| `discover`  | boolean | `false`                                      | Show peers heard on an eligible IPv4 LAN link    |
 | `tun`       | string  | `ranet3` on Linux, next free `utun` on macOS | The device the mesh runs on                      |
 | `mtu`       | integer | `1400`                                       | Largest packet a session carries inside ESP      |
 
 - `port` is bound for every address family the platform has. Port 500 is
   refused. Every IKE message here carries the Non-ESP Marker, and RFC 7296
   section 2.23 forbids UDP encapsulation on port 500.
-- `port` cannot equal 49472, the fixed UDP port of
-  [LAN discovery](discovery.md#links-and-sockets).
 - Each `endpoints` entry is `{ serial = "0", family = "ip4" }`. `serial` is a
   non-empty string, unique in the list. `family` is `ip4` or `ip6`.
 - At startup and on every reload, each `endpoints` entry must match an endpoint
@@ -296,9 +293,6 @@ handshake reads an ID.
 - `listen` is for the dials of `dial.to` and `dial.all`. A node answers the dial
   of a [direct session](routing.md#direct-sessions), which the two nodes agree
   on through the mesh first, whatever `listen` is.
-- `discover` opens a separate IPv4 socket on Linux and macOS. It finds peers but
-  never dials them. [LAN discovery](discovery.md) gives the link rules,
-  schedule, visibility and limits.
 - On Linux, `tun` attaches to an existing device of that name and creates it
   otherwise. The default `ranet3` is never attached to: the daemon refuses to
   start when a device called `ranet3` exists. On macOS, `tun` takes only `utun`

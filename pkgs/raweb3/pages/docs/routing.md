@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-23
+updated: 2026-12-29
 order: 45
 ---
 
@@ -2086,11 +2086,11 @@ rules and its own lookups.
   stop of the reconciler. For repeated commands see
   [`down`](control-socket.md#taking-a-node-off-the-mesh) and
   [`disable reconciler`](control-socket.md#acting-on-a-running-node).
-- A change of a default or an address the network watch reads starts a pass.
-  With `cap.exit` a change of links alone, a link coming, going or moving a
-  prefix or a far end, starts one too, which on Linux expands `forward` again
-  and derives 5405, 5435 and 5440 from the links as they are. A change of links
-  alone probes no session.
+- A change of a default, an address or a link the network watch reads starts a
+  pass. A change of links alone is a link coming, going, having another index,
+  or moving a prefix or a far end. With `cap.exit` on Linux its pass expands
+  `forward` again and derives 5405, 5435 and 5440 from the links as they are. A
+  change of links alone probes no session.
 - On macOS a read of the host's routes by
   [the selection](#the-underlays-interface-on-macos) that finds them changed
   starts a pass at once, and so does each change of the addresses the underlay
