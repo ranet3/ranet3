@@ -52,7 +52,7 @@ func TestReloadReserveBack(t *testing.T) {
 			defer end(nil)
 			c.passes = func() (context.Context, context.CancelFunc) { return budget, func() {} }
 
-			following := followClientReload(t, c)
+			following := followClientReload(t, c, tables)
 			reloads := func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.reload" }
 			var reserves, releases, eventsAtRelease int
 			var statusAtRelease *control.ReloadStatus

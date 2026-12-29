@@ -84,6 +84,18 @@ func (s *reconcilerStandIn) handed() int {
 	return len(s.tables)
 }
 
+// answerAll gives each table still owed an answer the one of a reconciler that stops
+func (s *reconcilerStandIn) answerAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, answer := range s.answers {
+		select {
+		case answer <- kernel.ErrStopping:
+		default:
+		}
+	}
+}
+
 // reloadOf is reloadFixtureOf with a stand-in reconciler and the client's bus
 func reloadOf(t *testing.T, start func(*config.Config)) (*Client, string, *reconcilerStandIn, *events.Bus) {
 	t.Helper()
