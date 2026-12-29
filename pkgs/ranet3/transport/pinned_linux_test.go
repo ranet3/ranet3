@@ -165,6 +165,47 @@ func TestKernelKeepsAPairOnItsSource(t *testing.T) {
 	}
 }
 
+// a request names the interface it came in on, also once another interface holds the address it reached
+// the address moves from the veth to a dummy link, and the far end still sends to it over the veth, by the neighbor it learned ahead of the move
+func TestRequestNamesTheInterfaceItCameInOn(t *testing.T) {
+	far, link, netlink := vethPair(t, 1, pairAddresses)
+	elsewhere, err := netlink.dummyLink("elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	for i, address := range farAddresses {
+		peer, moved := far.listeners[i], pairAddresses[2*i+1]
+		remote := netip.AddrPortFrom(address.Addr(), uint16(peer.LocalAddr().(*net.UDPAddr).Port))
+		expected, err := hub.Expect(Pair{Local: moved.Addr(), Remote: remote}, readTag(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := netip.AddrPortFrom(moved.Addr(), hub.port)
+		request := func(holder string) {
+			t.Helper()
+			if _, err := peer.WriteToUDPAddrPort(withMarker(taggedMessage(7, 1)), at); err != nil {
+				t.Fatal(err)
+			}
+			if first := firstUnclaimed(t, expected.Unclaimed(), at); first.Interface != link.Index {
+				t.Errorf("a request to %s, held by %s, names interface %d, want the veth's %d", at, holder, first.Interface, link.Index)
+			}
+		}
+		request("the veth")
+		if err := netlink.unconfigure(link.Index, moved); err != nil {
+			t.Fatalf("remove %s from the veth: %v", moved, err)
+		}
+		if err := netlink.configure(elsewhere, []netip.Prefix{netip.PrefixFrom(moved.Addr(), moved.Addr().BitLen())}); err != nil {
+			t.Fatalf("give %s to the dummy link: %v", moved, err)
+		}
+		request("the dummy link")
+	}
+}
+
 // arrivals of a pair's peer, from each of its addresses to each of this host's, and where the pair's mux sends after it adopted one
 // an address of the other family leaves the mux where it is, since the source it keeps reaches none there
 var pairArrivals = []struct {

@@ -122,6 +122,10 @@ type ResponderConfig struct {
 	// nil leaves such a send lost, as any other that fails at this host
 	SourceHeld func() bool
 
+	// Excluded reports whether an Attempt leaves each request unanswered that comes in on the interface with index, zero for one the hub cannot name
+	// nil answers on every interface
+	Excluded func(index int) bool
+
 	// LinkExchange makes each session one that answers the peer's question for a link address through AnswerLink and does nothing else
 	LinkExchange bool
 

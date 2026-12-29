@@ -295,6 +295,8 @@ const (
 	refusedOversize
 	// refusedTag is an IKE datagram from an expected source whose tag does not hold
 	refusedTag
+	// refusedInterface is a message an Expected took whose owner answers none that comes in on its interface
+	refusedInterface
 	refusalCount
 )
 
@@ -310,6 +312,7 @@ var RefusalCauses = [refusalCount]string{
 	refusedEndpoint:      "endpoint",
 	refusedOversize:      "oversize",
 	refusedTag:           "tag",
+	refusedInterface:     "interface",
 }
 
 // refusals holds a read's refusals by cause until addRefusals counts them and zeroes it, so a receiver may add to it across retries
@@ -381,6 +384,8 @@ type Unclaimed struct {
 	Endpoint Endpoint
 	// Network is the hub's Network as the hub hands the datagram over
 	Network uint64
+	// Interface is the index of the interface the datagram came in on, and zero where the bind names none
+	Interface int
 }
 
 // Endpoint is the authenticated datagram source retained by IKE so replies
@@ -652,7 +657,7 @@ func (h *Hub) takeUnclaimed(tables *spiTables, raw []byte, from Endpoint) (refus
 		return refusedUnclaimedFull, false
 	}
 	select {
-	case queue <- Unclaimed{Raw: append([]byte(nil), raw...), Endpoint: endpoint, Network: h.network.Load()}:
+	case queue <- Unclaimed{Raw: append([]byte(nil), raw...), Endpoint: endpoint, Network: h.network.Load(), Interface: arrivedOn(from)}:
 		return 0, true
 	default:
 		return refusedUnclaimedFull, false
