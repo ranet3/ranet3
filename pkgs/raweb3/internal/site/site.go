@@ -92,9 +92,6 @@ func Load(root string) (*Site, error) {
 		Analytics: c.Analytics,
 		Nav:       c.Nav,
 	}}
-	for _, p := range ps {
-		s.ui.Year = max(s.ui.Year, p.front.Updated.Year())
-	}
 	for _, name := range slices.Sorted(maps.Keys(c.Metas)) {
 		s.ui.Metas = append(s.ui.Metas, ui.Meta{Name: name, Content: c.Metas[name]})
 	}

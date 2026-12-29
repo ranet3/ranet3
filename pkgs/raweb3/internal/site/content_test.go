@@ -303,29 +303,6 @@ func siteRoot(t *testing.T) string {
 	})
 }
 
-func TestFooterUsesLatestUpdateAcrossPages(t *testing.T) {
-	root := writePages(t, map[string]string{
-		"site.yaml":           buildConfig,
-		"pages/index.md":      landing,
-		"pages/docs/index.md": strings.Replace(front, "2026-10-02", "2031-01-01", 1),
-		"pages/about.md":      strings.Replace(landing, "2026-10-02", "2027-12-31", 1),
-	})
-	s, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for name, page := range s.Pages() {
-		var html strings.Builder
-		if err := page.Render(context.Background(), &html); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(html.String(), `<span id="year">2031</span>`) {
-			t.Errorf("%s: want 2031 in the footer before JavaScript runs", name)
-		}
-	}
-}
-
 func TestLoadRefusesSymlinkedPagesDirectory(t *testing.T) {
 	root := siteRoot(t)
 	outside := writePages(t, map[string]string{"index.md": landing})
