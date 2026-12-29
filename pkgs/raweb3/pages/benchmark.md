@@ -5,7 +5,7 @@ title: "Benchmark"
 description: "How RANet3 compares with wireguard-go, Tailscale, NetBird userspace, NetBird kernel, kernel WireGuard and kernel IPsec on 2 hosts connected with 10 GbE."
 created: 2026-10-21
 updated: 2026-12-29
-vetted: 2026-12-26
+vetted: 2026-12-29
 layout: bare
 ---
 
