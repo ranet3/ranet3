@@ -81,10 +81,6 @@
           - pkgs/ranet3/internal/nftables/**
           - pkgs/ranet3/internal/pf/**
 
-"subsystem: lan":
-  - changed-files:
-      - any-glob-to-any-file: pkgs/ranet3/internal/lan/**
-
 "subsystem: transport":
   - changed-files:
       - any-glob-to-any-file:
