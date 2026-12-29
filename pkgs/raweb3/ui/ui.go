@@ -10,6 +10,8 @@ import "time"
 type Site struct {
 	Name string
 	URL  string
+	// Year is the year of the most recent page update.
+	Year int
 	// Metas go on every page in this order, the 404 page included
 	Metas     []Meta
 	Analytics Analytics

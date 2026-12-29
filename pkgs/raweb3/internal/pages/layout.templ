@@ -4,6 +4,7 @@
 package pages
 
 import (
+	"fmt"
 	"strings"
 
 	"ranet3.com/pkgs/raweb3/ui"
@@ -49,7 +50,7 @@ templ frame(site ui.Site, page ui.Page, unvetted bool, bodyClass string, docs ..
 					}
 					{ children... }
 					<footer>
-						<span>&copy; <span id="year">2026</span></span>
+						<span>&copy; <span id="year">{ fmt.Sprint(site.Year) }</span></span>
 						<a class="arrow" href="https://github.com/ranet3/ranet3/blob/master/licenses/FSL-1.1-ALv2.txt">FSL-1.1-ALv2</a>
 					</footer>
 				</div>
