@@ -94,7 +94,7 @@ type NetmonFamilyChange struct {
 	Default    *NetmonDefault `json:"default,omitempty"`
 	Added      []netip.Addr   `json:"added,omitempty"`
 	Removed    []netip.Addr   `json:"removed,omitempty"`
-	// Links is the family's links after the change, present where a link came, went or moved a prefix or a far end
+	// Links is the family's links after the change, present where a link came, went, has another index, or moved a prefix or a far end
 	Links []NetmonLink `json:"links,omitzero"`
 }
 
