@@ -1676,6 +1676,49 @@ func TestReservationKeepsTheSwitchOfItsFinalTable(t *testing.T) {
 	}
 }
 
+// A writer that discards its final table has taken the switch for nothing where the table in force asks for none. No pass may be due
+// then, so the release wakes one, which lets the switch go. It wakes none for a switch that the table in force asks for, nor for a final
+// table that asks for none.
+func TestReleaseBehindADiscardedFinalTableHasItsSwitchGo(t *testing.T) {
+	uplink, none := &ExitMode{Fallback: FallbackUplink}, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}
+	for _, c := range []struct {
+		name         string
+		force, final *ExitMode
+		wakes        bool
+	}{
+		{"the final table alone asks", uplink, none, true},
+		{"both ask", none, none, false},
+		{"neither asks", uplink, uplink, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, k := managedHarness(t, c.force, false)
+			if err := passOf(r); err != nil {
+				t.Fatal(err)
+			}
+			r.letSwitchGo()
+			held := k.managed
+			release, _, err := r.ReserveTable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.PrepareFinalTable(r.Table().WithMode(c.final), exitPassOverlay, nil); err != nil || k.reserved != c.wakes {
+				t.Fatalf("the final table was answered %v with the switch taken for it %v, want it taken %v", err, k.reserved, c.wakes)
+			}
+			release()
+			woken := false
+			select {
+			case <-r.reload:
+				woken = true
+				r.letSwitchGo()
+			default:
+			}
+			if woken != c.wakes || k.managed != held {
+				t.Errorf("the release woke a pass %v and this process holds the switch %v, want %v and %v", woken, k.managed, c.wakes, held)
+			}
+		})
+	}
+}
+
 // A command saves its choice between the check of its table and the handoff, so a switch this process took for that check and still holds
 // refuses the handoff no more, and a pass tells of what came to stand meanwhile. A reload's first table that is owed an answer parks the
 // reservation, under which a pass can let the switch go, so its second table takes the switch again.

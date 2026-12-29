@@ -903,8 +903,11 @@ type Reconciler struct {
 	// reservations counts each one that began and each that was parked, so it stays
 	// as it is while one is active.
 	reservations uint64
-	retryClear   bool
-	clearDone    chan struct{}
+	// retryClear has the release wake a pass: for one that met the reservation and
+	// kept the switch or the lock for it, and for a final table that took the lock
+	// and may be discarded ahead of its handoff.
+	retryClear bool
+	clearDone  chan struct{}
 
 	// liveness holds back the routes that would carry this machine's own
 	// traffic until the mesh has proved it can carry them. Only the reconcile
@@ -1564,6 +1567,9 @@ func (r *Reconciler) PrepareFinalTable(t Table, overlay []schema.Prefix, announc
 	handed.reservation = r.reservations
 	if err := r.takeSwitchFor(handed.table); err != nil {
 		return nil, err
+	}
+	if manager, ok := r.sw.(switchManager); ok && manager.switchReserved() {
+		r.retryClear = true
 	}
 	return func() (<-chan error, error) {
 		return r.acceptTable(handed)
