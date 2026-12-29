@@ -974,6 +974,41 @@ func TestAttemptAnswersNothingPastItsEnd(t *testing.T) {
 			t.Errorf("the request sent again drew %d more answers, want none", len(answers())-1)
 		}
 	}))
+	// no count bounds the copies of a request refused for its group, so the end of the attempt has to
+	t.Run("refused for its group", bubble.Run(func(t *testing.T) {
+		l := newLink(t, false, asConfigured)
+		l.h.lists.Store(&Suites{kex: []kexEntry{{group: DH_ECP_256}}})
+		_, answers := l.tapped()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		ended, began, mux := l.attempt(t, ctx), time.Now(), l.mux(linkNear, linkFar)
+		refused := l.key.tagged(encodeTestSAInit(t, 7, bytes.Repeat([]byte{7}, 32), twoGroups, nil), nil)
+		again := func() [][]byte {
+			t.Helper()
+			if err := mux.SendIKE(refused); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			return answers()
+		}
+		const copies = 40
+		for sent := 1; sent <= copies; sent++ {
+			if got := again(); len(got) != sent || !bytes.Equal(got[sent-1], got[0]) || len(ended) != 0 {
+				t.Fatalf("with copy %d there are %d answers and %d attempts ended, want the same refusal for each copy", sent, len(got), len(ended))
+			}
+			time.Sleep(20 * time.Second / copies)
+		}
+		synctest.Wait()
+		if len(ended) != 1 {
+			t.Fatal("the attempt goes on past its end")
+		}
+		if end := <-ended; !errors.Is(end.err, context.DeadlineExceeded) || end.at.Sub(began) != 20*time.Second {
+			t.Errorf("the attempt ended with %v after %s, want its deadline", end.err, end.at.Sub(began))
+		}
+		if got := again(); len(got) != copies || l.budget.held() != 0 {
+			t.Errorf("a copy past the end brought the answers to %d and %d places are held, want %d and none", len(got), l.budget.held(), copies)
+		}
+	}))
 	// the clock stands still between the two steps of the end, so the test takes the place of the second and looks at the pair there
 	t.Run("in order", bubble.Run(func(t *testing.T) {
 		l := newLink(t, false, asConfigured)
