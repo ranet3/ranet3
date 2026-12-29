@@ -73,6 +73,9 @@ type FallbackStatus struct {
 	// chained says the chains read back as written, or on darwin the rejects,
 	// whatever rule of the switch is missing beside them
 	chained bool
+	// open says that a rule at 5450 is missing or the rules are not known, so
+	// with the chains not holding main's default can take what 5450 would refuse
+	open bool
 }
 
 // LinkResolver is a DNS server systemd-resolved queries through one link
@@ -266,6 +269,7 @@ func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.
 		return
 	}
 	said, holds := "", false
+	status.open = r.switchElsewhere || v.broken
 	if r.switchElsewhere {
 		// chains that do not read back give the reason themselves
 		if !status.chained {
@@ -291,6 +295,7 @@ func (r *Reconciler) wordRules(status *FallbackStatus, v *ruleView, own []netip.
 	}
 	switch {
 	case !status.chained:
+		status.open = !holds
 		status.Fault += ", and " + said
 	case !holds:
 		status.State, status.Fault = FallbackNotHolding, said
@@ -703,6 +708,8 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 		case slices.ContainsFunc(r.standing, isSourceRule):
 			// mendRules leaves them on a trial whose table before asks for no switch
 			detail = "the host's own lookups from the uplink's addresses reach main with its default, since a rule at 5405 or 5435 stands"
+		case status.open:
+			detail = "main's default can take what a rule at 5450 would refuse, since one is missing or the rules are not known"
 		}
 		slog.Warn(message, "where", form.where, "fault", fault, "detail", detail)
 	case FallbackHolding:

@@ -2194,26 +2194,29 @@ write and a read whose fresh dump fails or still holds the table among them: the
 pass logs `kernel reconcile failed, retrying`, `status --long` names the switch
 `not holding` with the error, and the pass is [retried](#when-a-pass-runs).
 While the chains do not read back as written, or cannot be written, a pass that
-can list the rules leaves 5405 and 5435 out and keeps 5445 and 5450, so an
-unmarked lookup from the uplink's address meets 5440, 5445 or 5450 rather than
-main, but for a route of main longer than /0, which still wins at 5410 as in
-mode 2, the cost
-[limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) names. Only a
-reload's pass that fails at [sourced routing](#sourced-routing-on-linux) or
-cannot list the tun's addresses leaves 5405 and 5435 as they stand, where the
+can list the rules leaves 5405 and 5435 out and keeps 5445 and 5450. As long as
+each 5450 stands, an unmarked lookup from the uplink's address then meets 5440,
+5445 or 5450 rather than main, but for a route of main longer than /0, which
+still wins at 5410 as in mode 2, the cost
+[limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) names. Where
+one is missing, as behind a pass that may not write it as given above, where the
+rules did not list, or where this daemon does not manage them, main's default
+can take that lookup, and the `detail` of the [log line](#watching-it) says so.
+Only a reload's pass that fails at [sourced routing](#sourced-routing-on-linux)
+or cannot list the tun's addresses leaves 5405 and 5435 as they stand, where the
 exit in force asks for no switch. While the chains hold, their drop takes that
 route's traffic beyond the LAN unless another line passes it. `status --long`
 names the switch `not holding` with the reason, which for a flag another writer
 set on the table reads as [sharing a host](coexistence.md#the-nftables-table)
-gives, and the services on the uplink's address answer only where 5410 or 5445
-routes the reply, or the mark 0x72 sends it past them to main, until the chains
-read back. The reconciler's monitor watches the notifications of the table and
-of the switch's chains and sets, so a line another writer adds to or deletes
-from one of its chains, a flush of one of its chains or sets and an element
-another writer adds to or deletes from one of its sets each start a pass 250
-milliseconds later, as [when a pass runs](#when-a-pass-runs) gives. What else
-wakes the switch is as [sharing a host](coexistence.md#the-nftables-table)
-gives.
+gives. Until the chains read back, as long as 5405 and 5435 are out and each
+5450 stands, the services on the uplink's address answer only where 5410 or 5445
+routes the reply, or the mark 0x72 sends it past them to main. The reconciler's
+monitor watches the notifications of the table and of the switch's chains and
+sets, so a line another writer adds to or deletes from one of its chains, a
+flush of one of its chains or sets and an element another writer adds to or
+deletes from one of its sets each start a pass 250 milliseconds later, as
+[when a pass runs](#when-a-pass-runs) gives. What else wakes the switch is as
+[sharing a host](coexistence.md#the-nftables-table) gives.
 
 A pass started by any trigger but a change in the mesh or a kernel notification
 reads the chains. A pass started only by one of those two keeps what the last
