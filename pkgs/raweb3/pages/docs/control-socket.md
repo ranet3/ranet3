@@ -756,9 +756,11 @@ nothing is refused at first. The host's own uplink carries the traffic, in each
 family, until a pass puts in the new exit's default or its kill switch, and for
 as long as passes fail before that. On Linux a pass that cannot write
 [the kill switch's chains](routing.md#the-kill-switch-on-linux) refuses the
-traffic all the same, by a rule. What the host sends from an overlay address by
-the mesh's own default is refused at once. A reload that brings an exit to a
-file without `cap.exit` begins the same way.
+traffic all the same as long as
+[a rule at 5450 that matches it](routing.md#the-switchs-rules-after-a-killed-run)
+stands. What the host sends from an overlay address by the mesh's own default is
+refused at once. A reload that brings an exit to a file without `cap.exit`
+begins the same way.
 
 The answer opens with where the host's internet traffic goes now, by what the
 tun steers to, the mesh's routes and the reconciler's last report. The exit
@@ -773,11 +775,12 @@ these:
   to it or could not delete it, or on a node with no `cap.table` the last try to
   delete one an earlier instance may have left failed. Where the deletion failed
   at reading the switch's table, the error says so, and no switch need be there.
-  On Linux a rule at 5450
+  On Linux a rule at 5450 for `lo`
   [of a killed run](routing.md#the-switchs-rules-after-a-killed-run) that the
   node does not delete counts as such a failure, on a node that is down as well,
-  and the error names the rule. Such a rule refuses the traffic that no rule
-  ahead of 5450 takes, so an exit that is in carries on beside it. So does
+  and the error names the rule. Such a rule refuses the host's traffic of its
+  family that no rule ahead of it takes, so an exit that is in carries on beside
+  it. So does
   [a switch the node leaves alone](routing.md#the-kill-switchs-owner-on-linux),
   as another daemon's
 - part of the traffic can go nowhere, where the switch is gone and a route or a

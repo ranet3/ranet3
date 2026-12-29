@@ -996,7 +996,8 @@ type Reconciler struct {
 	// a pass replaces it whole, so a Stats holding it reads one pass
 	exitStatus *ExitStatus
 	// fallbackFault is why the switch did not read back as written at the
-	// last pass that asked for it, empty where it did, fallbackClear says a
+	// last pass that asked for it, empty where it did, fallbackOpen says that
+	// main's default could then take what 5450 would refuse, fallbackClear says a
 	// pass deleted the switch, or found none, since the last that asked for
 	// it, refusalsLeft holds what the last look behind such a pass or a stop said
 	// of the rules another run left (refusalFinder), refusalForeign says that it
@@ -1004,6 +1005,7 @@ type Reconciler struct {
 	// far as its route writes, or of a sourced pass's repair, asks for it. Each
 	// belongs to the pass's goroutine.
 	fallbackFault  string
+	fallbackOpen   bool
 	fallbackClear  bool
 	refusalsLeft   string
 	refusalForeign bool
