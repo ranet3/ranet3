@@ -378,16 +378,15 @@ hysteresis still apply.
 A local link loss or address removal starts the same hold immediately at the end
 that saw it. A session that a trust document or the configuration forbids starts
 none, and leaves one that runs as it is. Selection also waits for evidence after
-link-up, however long that takes. The evidence is an answer to an IKE request
-first sent successfully since link-up, or an IHU that echoes the timestamp of
-one of the last 16 Hellos queued since link-up and arrives within 3 minutes of
-that Hello. The echo shows that the neighbor read that Hello, and says nothing
-of a Hello whose packet the session refused. A stale echo counts only where a
-Hello queued since link-up carries the same 32-bit timestamp, which repeats
-every 72 minutes. Another local loss notice clears the echo history. Until
-evidence arrives, repeated notices and timeouts share the first hold. The far
-end uses its own timers. Traffic may return to transit with per-hop protection
-at any time.
+link-up, however long that takes. The evidence is an IHU that echoes the
+timestamp of one of the last 16 Hellos queued since link-up and arrives within 3
+minutes of that Hello. The echo shows that the neighbor read that Hello, and
+says nothing of a Hello whose packet the session refused. A stale echo counts
+only where a Hello queued since link-up carries the same 32-bit timestamp, which
+repeats every 72 minutes. Another local loss notice clears the echo history.
+Until evidence arrives, repeated notices and timeouts share the first hold. The
+far end uses its own timers. Traffic may return to transit with per-hop
+protection at any time.
 
 A new session to the same peer on the same path takes over the hold, the wait
 for evidence and the length of the next hold. The speaker keeps them for a path

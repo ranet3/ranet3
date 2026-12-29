@@ -71,8 +71,7 @@ func (h HandoffStats) snapshot() HandoffStats {
 // It assigns one stable peer.ID per path and must bound the total number of IDs for remote.Node() over each period of continuous signed membership, including serial changes.
 // A caller unable to enforce this bound must first provide explicit retirement of permanently discarded paths.
 //
-// The caller serializes Unselect, MarkLinkUp and Ready per handle and calls MarkLinkUp even when the link is already up at registration.
-// It discards outstanding evidence on Unselect, MarkLinkUp, replacement and close.
+// The caller serializes Unselect and MarkLinkUp per handle and calls MarkLinkUp even when the link is already up at registration.
 func (s *Speaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) *PeerHandle {
 	return s.addPeer(peer, remote, &directLink{keys: make(map[routeKey]struct{})})
 }
@@ -372,29 +371,15 @@ func (h *PeerHandle) MarkLinkUp() {
 	}
 }
 
-// Ready records an IKE answer only after MarkLinkUp. The hold must also have ended before selection may use this link.
-// The caller must verify the answer belongs to this handle's session and to a request first sent successfully after its latest mark.
-func (h *PeerHandle) Ready() {
-	s := h.speaker
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d := h.directLocked(); d != nil && d.waiting && d.marked {
-		now, clock := s.clock.read()
-		defer s.routes.at(clock)()
-		s.directReady(h.state, "ike_answer", now)
-		s.routes.recomputeNeighbor(h.state, now)
-		s.wake()
-	}
-}
-
-func (s *Speaker) directReady(n *neighborState, evidence string, now time.Time) {
+// directReady ends the wait after a signaled loss. The hold must also have ended before selection may use the link.
+func (s *Speaker) directReady(n *neighborState, now time.Time) {
 	d := n.direct
 	d.waiting = false
 	d.echoWindow = echoWindow{}
 	if !now.Before(d.until) {
 		d.until = time.Time{}
 	}
-	s.events.Emit("handoff.ready", n.peer.ID, slog.String("evidence", evidence))
+	s.events.Emit("handoff.ready", n.peer.ID)
 }
 
 func (w *echoWindow) queued(at time.Duration) {

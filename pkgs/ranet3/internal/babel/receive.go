@@ -152,7 +152,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 				continue
 			}
 			if n.direct != nil && ihu.HasTS && n.direct.echoed(ihu.OriginTS, recvTS, clock) {
-				s.directReady(n, "babel_echo", now)
+				s.directReady(n, now)
 			}
 			n.reportedCost, n.haveReportedCost = ihu.RxCost, true
 			n.ihuExpiry = now.Add(deadTimeout(time.Duration(ihu.Interval) * 10 * time.Millisecond))
