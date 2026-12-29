@@ -79,10 +79,17 @@ func TestSessionFollowsItsLink(t *testing.T) {
 			if test.stays && handle.down == test.uses || handle.closed == test.stays {
 				t.Errorf("the routes over the link are out of use: %t, and gone: %t", handle.down, handle.closed)
 			}
+			var losses []babel.LinkLoss
+			switch {
+			case !test.stays:
+				losses = []babel.LinkLoss{babel.AddressRemoved}
+			case !test.uses:
+				losses = []babel.LinkLoss{babel.LinkDown}
+			}
+			if !slices.Equal(handle.losses, losses) {
+				t.Errorf("the speaker heard of the losses %v, want %v", handle.losses, losses)
+			}
 			if test.stays && !test.uses {
-				if !slices.Equal(handle.losses, []babel.LinkLoss{babel.LinkDown}) {
-					t.Errorf("one loss of the link was told as %v", handle.losses)
-				}
 				m.setLinks(near, map[string]fakeLink{"lan": link(1, sharedLink, specs[0].link[0])})
 				near.direct.networkChanged()
 				if handle := near.speaker.registered()[0]; handle.down || handle.marks != 2 {
@@ -181,6 +188,13 @@ func TestRefusedSourceEndsASessionWithoutItsAddress(t *testing.T) {
 					synctest.Wait()
 					if ended := live.session.Mux().IsClosed(); ended != gone {
 						t.Errorf("the session of %s ended: %t, want %t", n.id, ended, gone)
+					}
+					var losses []babel.LinkLoss
+					if gone {
+						losses = []babel.LinkLoss{babel.AddressRemoved}
+					}
+					if got := n.speaker.registered()[0].losses; !slices.Equal(got, losses) {
+						t.Errorf("the speaker of %s heard of the losses %v, want %v", n.id, got, losses)
 					}
 					m.setLinks(n, links)
 				}

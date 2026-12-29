@@ -289,8 +289,9 @@ are. A direct session ends when:
 - it carried no payload in either direction for 10 minutes, looked at once a
   minute
 - it has no route to an address of the other node 20 seconds after it began
-- this host loses the address or the interface. A link that only went down takes
-  the session's routes out of use at once, and the session ends once its
+- this host loses the address or the interface, which starts a
+  [hold](#direct-neighbors) for the next session. A link that only went down
+  takes the session's routes out of use at once, and the session ends once its
   liveness checks fail
 - a configured session with the other node begins
 - a new trust document, or a reload of the `cap.crypto` lists, no longer lets

@@ -207,6 +207,48 @@ func TestNextSessionProvesTheLinkTheLastOneLost(t *testing.T) {
 	})(t)
 }
 
+// an address that comes and goes has the routes of each next session wait longer, though every session on it is a new one
+func TestAddressThatComesAndGoesHoldsTheNextSession(t *testing.T) {
+	speaking(func(t *testing.T) {
+		m, near, far := speakingPair(t)
+		near.keepsWanting(t, far.in6())
+		up := []map[string]fakeLink{near.links, far.links}
+		var at *liveSession
+		for turn, hold := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
+			time.Sleep(time.Minute)
+			before, _ := paired(t, near, far)
+			if before == at {
+				t.Fatalf("turn %d: the session is the one of the turn before", turn)
+			}
+			at = before
+			meet(t, near, far)
+			lost := time.Now()
+			for _, links := range [][]map[string]fakeLink{{nil, nil}, up} {
+				for i, n := range m.nodes {
+					m.setLinks(n, links[i])
+					n.direct.networkChanged()
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+			}
+			after(lost, hold-100*time.Millisecond)
+			near.goes(t, far.in6(), relayPath)
+			far.goes(t, near.in6(), relayPath)
+			if held := near.directWith(far.id) != nil; !held && hold > 30*time.Second {
+				t.Errorf("turn %d: no session came within the hold", turn)
+			}
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		meet(t, near, far)
+		for _, n := range m.nodes {
+			if got := n.Client.speaker.Stats().Handoff; got.Holddowns != 3 || !maps.Equal(got.Signaled, map[string]uint64{"address_removed": 3}) {
+				t.Errorf("the speaker of %s recorded %+v, want a hold for each loss of the address", n.id, got)
+			}
+		}
+	})(t)
+}
+
 // a link that goes down as its session begins starts a hold at the end that has the session by then, and the other end takes none over it
 func TestLinkLostAsItsSessionBegins(t *testing.T) {
 	for which, name := range []string{"ahead of the registration", "after the registration"} {
