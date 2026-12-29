@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	// tableOwner is NFT_TABLE_F_OWNER, which Linux 5.12 added and a kernel before it refuses with EINVAL
+	// tableOwner is NFT_TABLE_F_OWNER, which x/sys/unix does not define. Linux 5.12 added it and a kernel before it refuses it with EINVAL
 	tableOwner = 0x2
 	// tableOwnerPort is NFTA_TABLE_OWNER, the port of the socket that owns a table
 	tableOwnerPort = 7

@@ -161,7 +161,7 @@ func TestMonitorReadsTheOwnerFlagFromALoss(t *testing.T) {
 	var reads atomic.Int32
 	f := feedMonitorWatching(t, func() (map[uint8]uint32, error) {
 		if reads.Add(1) == 1 {
-			return map[uint8]uint32{unix.NFPROTO_INET: ownerFlag}, nil
+			return map[uint8]uint32{unix.NFPROTO_INET: tableOwner}, nil
 		}
 		return map[uint8]uint32{}, nil
 	})

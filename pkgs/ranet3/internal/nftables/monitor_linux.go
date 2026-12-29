@@ -168,7 +168,7 @@ func openMonitor(owner *Conn, scope Scope) (*Monitor, error) {
 	}
 	m.held = held
 	// a read that fails takes the owner flag as set, which watch reads again
-	if tables, err := Tables(owner, Table); err != nil || tables[unix.NFPROTO_INET]&ownerFlag != 0 {
+	if tables, err := Tables(owner, Table); err != nil || tables[unix.NFPROTO_INET]&tableOwner != 0 {
 		notify(m.owned)
 	}
 	if m.dump, err = Dial(); err != nil {
@@ -436,7 +436,7 @@ func (m *Monitor) watch(tables func() (map[uint8]uint32, error)) {
 		case <-poll:
 		}
 		held, err := tables()
-		if err != nil || held[unix.NFPROTO_INET]&ownerFlag != 0 {
+		if err != nil || held[unix.NFPROTO_INET]&tableOwner != 0 {
 			poll = time.After(ownedPoll)
 			continue
 		}
@@ -457,7 +457,7 @@ func ownerFlagged(message netlink.Message) bool {
 		case unix.NFTA_TABLE_NAME:
 			named = unix.ByteSliceToString(value) == Table
 		case unix.NFTA_TABLE_FLAGS:
-			flagged = len(value) == 4 && binary.BigEndian.Uint32(value)&ownerFlag != 0
+			flagged = len(value) == 4 && binary.BigEndian.Uint32(value)&tableOwner != 0
 		}
 	}
 	return named && flagged
