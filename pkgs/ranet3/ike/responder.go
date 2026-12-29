@@ -526,6 +526,7 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 	session.ownIKESPI(reservation)
 	reservation = nil
 	session.started, session.budget, session.sourceHeld, session.attempt, session.authority = started, r.cfg.Budget, r.cfg.SourceHeld, tag, held.Authority
+	session.pinned = tag != nil
 	if r.cfg.LinkExchange {
 		session.asLinkExchange()
 	}
@@ -1002,10 +1003,10 @@ func (s *Session) moved(source transport.Endpoint) bool {
 // InitiatorSPI is the one each message of the session's IKE SA names first, drawn by the end that opened it
 func (s *Session) InitiatorSPI() uint64 { return s.currentContext().spiI }
 
-// strays reports whether a datagram from source, which names the address of this end it reached too, is outside a link exchange, whose two addresses are those of its first request
-// whoever takes such an exchange looked at these two alone
+// strays reports whether a datagram from source, which names the address of this end it reached too, is outside a pinned session, whose two addresses are those of its first request
+// whoever takes such a session looked at these two alone
 func (s *Session) strays(source transport.Endpoint) bool {
-	return s.link != nil && (s.moved(source) || source.Local() != s.mux.Endpoint().Local())
+	return s.pinned && (s.moved(source) || source.Local() != s.mux.Endpoint().Local())
 }
 
 // answerInitRepeat sends response, the IKE_SA_INIT answer, to source where raw repeats request octet for octet, through the account and draw of answerRepeat's rule, c holding the IKE_SA_INIT exchange's credits, and reports whether the answer went, whose send may have failed

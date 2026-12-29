@@ -312,6 +312,8 @@ type Session struct {
 	announced bool
 	// link is set for a link exchange, before its IKE_AUTH
 	link *linkExchange
+	// pinned is whether the session stays at the two addresses of its first request, as a link exchange and a session from a pair do, set before its IKE_AUTH
+	pinned bool
 	// attempt is the tag of the request that opened a handshake on the link, and nil once endsAttempt let the answer with this end's AUTH go
 	attempt *requestTag
 	// authority is that of the HalfOpen of a handshake answered, until its AUTH is made
@@ -1117,7 +1119,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote, sess.dialed = cfg.Events, cfg.Local, cfg.Remote, true
-	sess.budget, sess.sourceHeld = cfg.Budget, cfg.SourceHeld
+	sess.budget, sess.sourceHeld, sess.pinned = cfg.Budget, cfg.SourceHeld, cfg.Pair != (transport.Pair{})
 	if cfg.LinkExchange {
 		sess.asLinkExchange()
 	}

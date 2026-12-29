@@ -74,5 +74,5 @@ func (s *Session) natLocked() NAT {
 
 // The dialing end takes a validated source, as an address to check or as a change of the local address alone, only with local NATNone, read before accepting an observation in the answer.
 // The responder follows even behind a NAT, an exception to the SHOULD NOT in RFC 7296 section 2.23.
-// A link exchange stays at the address whose owner was checked.
-func (s *Session) follows() bool { return s.link == nil && (!s.dialed || s.NAT() == NATNone) }
+// A pinned session stays at the address its attempt or its exchange is with.
+func (s *Session) follows() bool { return !s.pinned && (!s.dialed || s.NAT() == NATNone) }

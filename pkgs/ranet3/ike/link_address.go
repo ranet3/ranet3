@@ -64,7 +64,9 @@ var (
 )
 
 // asLinkExchange turns s into a link exchange before its IKE_AUTH, which has no time for a rekey
-func (s *Session) asLinkExchange() { s.link, s.timing = new(linkExchange), RekeyTiming{} }
+func (s *Session) asLinkExchange() {
+	s.link, s.pinned, s.timing = new(linkExchange), true, RekeyTiming{}
+}
 
 // AnswerLink has Run answer the one question of a link exchange with what answer returns
 // it comes before Run, on whose goroutine answer runs, so answer does not wait for the session
