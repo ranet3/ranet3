@@ -946,9 +946,8 @@ The wait for the queues has these limits:
   at the change (a preempted or sleeping sender, a datagram held open with
   `MSG_MORE` or `UDP_CORK`, NFQUEUE or an equal delayed handoff) may follow the
   new choice of the mesh
-- so may a packet the queue discipline holds and does not count. A queue
-  discipline made of a BPF program counts as it likes, and before Linux 6.13
-  `netem` leaves out what a queue discipline below it holds
+- so may a packet the queue discipline holds and does not count, since each
+  queue discipline keeps its own count
 - on macOS, so may a packet that the interface of the tun holds back while the
   queue is full, since the kernel gives no count of those
 
@@ -1046,7 +1045,7 @@ and `exit clear`. It changes its exit with another `default` and a reload. A
 choice saved before the key was written still outranks `default`, held or not.
 Two reloads end it: one of the file without the `cap.exit` block, which removes
 the choice, and one with the block written again and the `default` to take.
-Between them the node is one [without `cap.exit`](#how-a-change-goes-in), and
+Between them the node is one [without `cap.exit`](#a-node-without-capexit), and
 with no kill switch its host's internet traffic leaves by the uplink.
 
 ### Sourced routing on Linux
@@ -1765,9 +1764,10 @@ before it reaches the ordinary rules and the switch. The stop then
   its chains and sets with the rules, and the table as
   [sharing a host](coexistence.md#the-nftables-table) gives. A start or a reload
   that asks for no switch deletes those an earlier instance left. A pass that
-  fails before it reaches the switch's rules leaves the chains too while one of
-  those rules stands, or may stand since they do not list, and the next pass
-  that reaches the rules deletes both. A start that finds the
+  fails before it reaches the switch's rules, or that cannot delete one of them,
+  leaves the chains too while one of those rules stands, or may stand since they
+  do not list, and the next pass that deletes the rules deletes the chains with
+  them. A start that finds the
   [`down` flag](control-socket.md#taking-a-node-off-the-mesh) deletes them once
   it has built the node, before it builds the antispoof filter, even if a later
   part refuses the start. It and a start without `cap.table` delete
@@ -2095,7 +2095,9 @@ holds it writes its own chains again where another program flushed them.
   the state `could not be restored`, since the pass that puts the old file back
   meets the same chains. Each pass that begins beside them fails, arms no
   sourced pair and tries to
-  [disarm those that stand](#sourced-routing-on-linux).
+  [disarm those that stand](#sourced-routing-on-linux). A reload that is refused
+  behind a pass that deleted the rules at 5445 and 5450 does not put them back
+  while such chains stand.
 
 The table settles who manages the switch and nothing else. A second daemon under
 the same `cap.table.proto` still deletes the first one's other rules, so each
@@ -2104,8 +2106,7 @@ knows nothing of the table and can overwrite or delete a newer one's switch.
 Linux changes chains and policy rules in separate steps. So a stop, a pass or a
 start of the newer version that takes its switch away can delete the rules at
 5445 and 5450 and leave the chains, where the older version writes them in
-between. A reload that is refused behind such a pass does not put the rules back
-while those chains stand. Never run both on one host.
+between. Never run both on one host.
 
 #### The switch's rules after a killed run
 
@@ -3635,7 +3636,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel is withdrawing the steered defaults`                                                                                                                  | warn  | in mode 3, a pass found a segment of the path unresolved, with `segment` and `verdict`, once until that changes                                                                                                                                                                                                                                                                                                                                                                                  |
 | `kernel resolved every segment of the selected exit path`                                                                                                     | info  | in mode 3, a pass found every segment resolved, with `installed`, the families whose steered default, or on macOS its zero-free cover, it left in the table, once until that changes                                                                                                                                                                                                                                                                                                             |
 | `the tun waits for the reconciler to apply the exit asked for`                                                                                                | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason. A larger MTU that alone still waits gives no such line, and a file without `cap.exit` has the next one                                                                                                                                                                                                                   |
-| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason                                                                                                                                                                                                                                              |
+| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason. Once the table is in and the node waits for nothing else, only a reload reads such a pass and logs it                                                                                                                                       |
 | `the tun does not follow the exit asked for yet`                                                                                                              | warn  | a change to a file without `cap.exit` waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                                                                                                                                                                                                           |
 | `the tun follows the requested exit at mtu <bytes>`                                                                                                           | info  | the tun took the exit that a reload or a command asked for, or a larger MTU, once a pass had put it in where the reconciler runs. A start of the daemon, `up` and `enable reconciler` log it only where a line named what the exit waited for. Without `cap.exit` before and after, only a larger MTU logs it                                                                                                                                                                                    |
 | `the tun keeps its smaller mtu, retrying at the next pass`                                                                                                    | warn  | the device refused the larger MTU the exit in force allows, with the tun's `mtu`, the larger one as `waiting` and `err`, once for each answer of the device                                                                                                                                                                                                                                                                                                                                      |

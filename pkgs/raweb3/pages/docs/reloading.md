@@ -928,8 +928,8 @@ holds, whether it
 where an exit [carries a packet out](exit-nodes.md#what-an-exit-carries-out). A
 reload of a node that runs no antispoof filter and whose host forwards logs the
 warning [the antispoof filter](antispoof.md#nodes-that-forward-without-it)
-describes, and a reload of a Mac under `cap.exit` whose host forwards logs the
-warning and the `exit.forwarding` event
+describes, and a reload of a Mac that forwards and takes or holds an exit logs
+the warning and the `exit.forwarding` event
 [the limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) give.
 
 The daemon reads this node's global unicast and private mesh addresses of each
