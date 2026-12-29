@@ -17,6 +17,10 @@ workflows:
     '.github/workflows/fuzz.yaml':
         - 'actions/checkout@v7.0.1'
         - 'nixos/nix-installer-action@v1.1.1'
+    '.github/workflows/handover.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/label.yaml':
         - 'actions/labeler@v7.0.0'
     '.github/workflows/pages.yaml':

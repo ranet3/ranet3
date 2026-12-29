@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# starts and stops two builds of ranet3 in turn on a macOS runner and compares what stands, as checks/handover/handover.py
+# gives. A push to a branch test-macos-handover* starts it, and ci.yaml leaves such a branch out
+name: Handover
+
+on:
+  push:
+    branches: ["test-macos-handover*"]
+
+permissions:
+  contents: read
+
+env:
+  NEWER: 94de437475878ae7c30a53fdf755f933eead9eb6
+  OLDER: bf24b6d042c7f13d8238b96e6188078f9ead8b0e
+
+jobs:
+  Handover:
+    runs-on: macos-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        timeout-minutes: 2
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read samples
+        timeout-minutes: 1
+        run: python3 checks/handover/handover.py selftest
+      - name: Install Nix
+        timeout-minutes: 5
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Build
+        timeout-minutes: 50
+        run: |
+          nix build --accept-flake-config --out-link "$RUNNER_TEMP/newer" "github:$GITHUB_REPOSITORY/$NEWER#ranet3"
+          nix build --accept-flake-config --out-link "$RUNNER_TEMP/older" "github:$GITHUB_REPOSITORY/$OLDER#ranet3"
+      # while a daemon runs, its kill switch refuses what this machine sends beyond its own network. The script takes the switch
+      # off ahead of its end
+      - name: Run
+        timeout-minutes: 25
+        run: |
+          sudo env "PATH=$PATH" python3 checks/handover/handover.py run \
+            "$RUNNER_TEMP/newer/bin/ranet3" "$RUNNER_TEMP/older/bin/ranet3" "$RUNNER_TEMP/results"
+      - name: Upload
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: handover
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error

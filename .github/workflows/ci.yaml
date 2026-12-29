@@ -4,7 +4,8 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    # handover.yaml runs a branch test-macos-handover*
+    branches: ["**", "!test-macos-handover*"]
   pull_request:
   workflow_dispatch:
 
