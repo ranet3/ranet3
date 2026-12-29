@@ -79,6 +79,8 @@ def call(*args, text=None, check=True):
     try:
         done = subprocess.run(args, input=text, capture_output=True, text=True, timeout=CALLED)
     except subprocess.TimeoutExpired:
+        if Run.raw:
+            print(f"== {time.monotonic():.1f} {said}: no end within {CALLED} s", file=Run.raw, flush=True)
         raise RuntimeError(f"{said}: no end within {CALLED} s") from None
     if Run.raw:
         print(f"== {time.monotonic():.1f} {said}: exit {done.returncode}\n{done.stdout}{done.stderr}", file=Run.raw, flush=True)
@@ -282,7 +284,7 @@ class Node:
         (root / "backup").mkdir()
 
         def ranet3(*args):
-            done = subprocess.run([binary, *args], cwd=root, env={**os.environ, "HOME": str(root), "XDG_STATE_HOME": str(root / "admin")}, capture_output=True, text=True)
+            done = subprocess.run([binary, *args], cwd=root, env={**os.environ, "HOME": str(root), "XDG_STATE_HOME": str(root / "admin")}, capture_output=True, text=True, timeout=CALLED)
             if done.returncode:
                 raise RuntimeError(f"ranet3 {' '.join(args)}: exit {done.returncode}: {done.stderr.strip()}")
             return done.stdout.strip()
@@ -385,21 +387,27 @@ def plant():
 
 
 def clear(before, state, records):
-    """takes off this Mac what a case left on it, so the next one starts as the first did and the results can be uploaded"""
-    call("/sbin/ifconfig", "lo0", "-alias", PLANTED["address"], check=False)
-    for anchor in (PLANTED["rule"], ANCHOR):
-        call("/sbin/pfctl", "-a", anchor, "-F", "all", check=False)
-    record = state / "pf.json"
-    if record.exists():
-        for held in json.loads(record.read_text() or "{}").get("held") or []:
-            call("/sbin/pfctl", "-X", str(held["token"]), check=False)
+    """takes off this Mac what a case left on it, so the next one starts as the first did and the results can be uploaded. Each step
+    fails for itself, so a program that hangs keeps none of the others back."""
+
+    def drop(*args):
+        with contextlib.suppress(RuntimeError, OSError):
+            call(*args, check=False)
+
+    # the rejects go first, since one that stays keeps the results on this Mac, and those the records saw where the table cannot be read
     rejects = set().union(*(record["rejects"] for record in records.values()))
-    # what the records saw goes too where the table cannot be read, since a reject that stays keeps the results on this Mac
-    with contextlib.suppress(RuntimeError):
+    with contextlib.suppress(RuntimeError, OSError):
         rejects |= read_table()[1]
-    for entry in rejects - before["rejects"]:
+    for entry in sorted(rejects - before["rejects"]):
         family, destination = entry.split()[:2]
-        call("/sbin/route", "-n", "delete", f"-{family}", "-net", destination, check=False)
+        drop("/sbin/route", "-n", "delete", f"-{family}", "-net", destination)
+    drop("/sbin/ifconfig", "lo0", "-alias", PLANTED["address"])
+    for anchor in (PLANTED["rule"], ANCHOR):
+        drop("/sbin/pfctl", "-a", anchor, "-F", "all")
+    # there is no record ahead of the first pass, and one that was cut short names no reference
+    with contextlib.suppress(OSError, ValueError):
+        for held in json.loads((state / "pf.json").read_text() or "{}").get("held") or []:
+            drop("/sbin/pfctl", "-X", str(held["token"]))
 
 
 def play(name, newer, older, root, out, found, told):
