@@ -255,9 +255,9 @@ it, at startup, while idle or after a change of its network.
 
 A packet asks for a direct session where all of these hold:
 
-- It comes out of the tun, from this host or from a network behind it, and goes
-  to another node over a session. A packet this node forwards between two
-  sessions does not count.
+- It comes out of the tun, from this host or from a network behind it, or is an
+  answer this node sends as an exit, and goes to another node over a session. A
+  packet this node forwards between two sessions does not count.
 - It follows an ordinary route of the mesh. No steer entry and no exit path
   takes it, and its route does not
   [count as a default](#routes-that-count-as-a-default).
@@ -419,16 +419,16 @@ hysteresis still apply.
 
 An interface that is set down or an address that is removed starts the same hold
 immediately at the end that saw it. A session that a trust document or the
-configuration forbids starts none, and leaves one that runs as it is. Selection
-also waits for evidence after link-up, however long that takes. The evidence is
-an IHU that echoes the timestamp of one of the last 16 Hellos queued since
-link-up and arrives within 3 minutes of that Hello. The echo shows that the
-neighbor read that Hello, and says nothing of a Hello whose packet the session
-refused. A stale echo counts only where a Hello queued since link-up carries the
-same 32-bit timestamp, which repeats every 72 minutes. Another local loss notice
-clears the echo history. Until evidence arrives, repeated notices and timeouts
-share the first hold. The far end uses its own timers. Traffic may return to
-transit with per-hop protection at any time.
+configuration forbids starts none, and leaves one that runs as it is. After such
+a loss selection also waits for evidence once the link is up again, however long
+that takes. The evidence is an IHU that echoes the timestamp of one of the last
+16 Hellos queued since link-up and arrives within 3 minutes of that Hello. The
+echo shows that the neighbor read that Hello, and says nothing of a Hello whose
+packet the session refused. A stale echo counts only where a Hello queued since
+link-up carries the same 32-bit timestamp, which repeats every 72 minutes.
+Another local loss notice clears the echo history. Until evidence arrives,
+repeated notices and timeouts share the first hold. The far end uses its own
+timers. Traffic may return to transit with per-hop protection at any time.
 
 A new session to the same peer on the same path takes over the hold, the wait
 for evidence and the length of the next hold. The speaker keeps them for a path

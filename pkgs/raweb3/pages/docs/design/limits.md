@@ -1787,7 +1787,7 @@ them is taken from what configured dials and their answers have.
 | Addresses a question lists                                      | 4                                                 | The others are not named                                                                                       |
 | IKE datagrams from the mesh that wait to be read                | 128 for each address family, 160,256 octets       | The datagram is refused as `unclaimed_full`                                                                    |
 | Requests on a link that wait for an attempt                     | 16                                                | Refused as `unclaimed_full`, and with `link.listen` on counted in `ranet3_handoff_tagged_requests_total`       |
-| Destinations of traffic noted                                   | 1,024 a second, 64 of them waiting                | A destination is noted with a later packet, in the next minute at the latest where another one keeps its place |
+| Destinations of traffic noted                                   | 1,024 a second, 64 of them waiting                | A destination is noted with a later packet. As long as another keeps its place, it draws a new one each minute |
 | Hello interval on a direct session                              | 2 seconds, whatever `cap.babel.hello`             | A link lost without a sign on this host is found after 7 seconds                                               |
 
 The number of direct sessions has no bound but the number of nodes that have a
@@ -1816,7 +1816,9 @@ key of their own. Each takes about 0.2 MB with 1 receive worker and 0.4 MB with
   lowest metric. Its source address holds in any case.
 - A UDP datagram from port 29584 to port 29584 of a node's own overlay address
   that comes over a session is taken as one of an exchange. No application on
-  that host gets it.
+  that host gets it. One without a checksum, with IPv4 options, with an IPv6
+  extension header or in fragments goes to the host as any other datagram does,
+  since no node sends an exchange in one.
 
 ### Dataplane and sockets
 
