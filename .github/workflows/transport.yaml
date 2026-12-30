@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# runs three tests of internal/kernel and internal/client by name on macOS, as root and under the race detector: the watch of
+# the host's network on the real kernel, what it reads of each interface, and the choice of an address two interfaces hold. It
+# ends red where one of them did not pass or where a test left something on the host. A push to a branch
+# test-macos-transport* starts it, and ci.yaml leaves such a branch out
+name: Transport
+
+on:
+  push:
+    branches: ["test-macos-transport*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+jobs:
+  Named:
+    runs-on: macos-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        timeout-minutes: 2
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 4
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Build
+        timeout-minutes: 13
+        run: >-
+          nix develop .#ranet3 --accept-flake-config --command
+          go test -C pkgs/ranet3 -race -c -o "$RUNNER_TEMP/" ./internal/kernel ./internal/client
+      # one look right ahead of the first test and one behind the last. A test makes utuns and writes routes in between, which
+      # neither look sees. It takes the interfaces, their addresses, the routes a program added, the rejects, forwarding, and
+      # whether pf runs, who asked for it and its rules
+      - name: State
+        id: state
+        timeout-minutes: 1
+        run: |
+          cat > "$RUNNER_TEMP/state" <<'END'
+          set -eo pipefail
+          {
+            ifconfig | awk '/^[^ \t]/ { name = $1; print name } $1 == "inet" || $1 == "inet6" { print name, $2 }'
+            netstat -rn | awk '$3 ~ /[RS]/ { print "route", $1, $2, $4 }'
+            sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding
+            pfctl -s info | awk '/^Status:/ { print "pf is", $2 }'
+            pfctl -s References | sed -n 's/ *[0-9]* days [^ ]*$//p' | sed 's/^/pf reference /'
+            { pfctl -s Anchors -v || true; } | sed 's/^ */pf anchor /'
+            pfctl -s rules | sed 's/^/pf rule /'
+            pfctl -a com.apple/ranet3 -s rules | sed 's/^/pf rule of ranet3 /'
+          } | LC_ALL=C sort -u
+          END
+          sudo bash "$RUNNER_TEMP/state" | tee "$RUNNER_TEMP/before"
+          echo "the first look ended at $(date -u +%T)"
+      - name: Run
+        timeout-minutes: 6
+        run: |
+          red=0 passed=0 named=0
+          # the tests named of a package, as root in its folder, each of which has to pass
+          run() {
+            local package=$1 name pattern
+            local bin=$RUNNER_TEMP/${package##*/}.test log=$RUNNER_TEMP/${package##*/}.log
+            shift
+            pattern=$(IFS='|' && echo "$*")
+            (cd "pkgs/ranet3/$package" && sudo env PATH=/usr/bin:/bin:/usr/sbin:/sbin RANET3_DARWIN_NETTEST=1 \
+              "$bin" -test.v -test.timeout=160s -test.run "^($pattern)\$") 2>&1 | tee "$log" || { echo "::error::$package ended red" && red=1; }
+            for name in "$@"; do
+              named=$((named + 1))
+              if grep -q "^--- PASS: $name " "$log"; then passed=$((passed + 1)); else echo "::error::$name did not pass" && red=1; fi
+              if grep "^ *--- SKIP: $name/" "$log"; then echo "::error::a part of $name skipped" && red=1; fi
+            done
+          }
+          run internal/kernel \
+            TestDarwinNetworkReadSkipsTheMeshAndDownInterfaces \
+            TestDarwinNetworkWatchOnRealKernel
+          run internal/client \
+            TestAttemptLeavesOutAddressOfTwoInterfaces
+          {
+            grep -h -E '^ *--- (PASS|SKIP|FAIL): ' "$RUNNER_TEMP"/{kernel,client}.log || true
+            echo "$passed of $named tests named passed"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$red"
+      - name: Left
+        if: ${{ always() && steps.state.outcome == 'success' }}
+        timeout-minutes: 1
+        run: |
+          if sudo pkill -KILL -x '(kernel|client)\.test'; then echo "a process of the tests was still there" && sleep 2; fi
+          sudo bash "$RUNNER_TEMP/state" | tee "$RUNNER_TEMP/after"
+          echo "the second look ended at $(date -u +%T)"
+          if diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"; then
+            echo "the $(wc -l < "$RUNNER_TEMP/after") lines of the first look, and no other"
+            exit 0
+          fi
+          echo "::error::the host differs from what it held before the tests"
+          # a reject left on lo0 keeps the runner from sending this log
+          LC_ALL=C comm -13 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" | awk '$1 == "route" && $4 == "lo0" { print $2 }' | while read -r net; do
+            case $net in *:*) family=-inet6 ;; *) family=-inet ;; esac
+            sudo route -n delete "$family" -net "$net" || true
+          done
+          exit 1

@@ -24,6 +24,9 @@ workflows:
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/upload-pages-artifact@v5.0.1'
         - 'nixos/nix-installer-action@v1.1.1'
+    '.github/workflows/transport.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/vulncheck.yaml':
         - 'actions/checkout@v7.0.1'
         - 'nixos/nix-installer-action@v1.1.1'
