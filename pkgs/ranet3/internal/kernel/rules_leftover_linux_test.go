@@ -308,6 +308,22 @@ func TestFallbackRulesDeleteReadsTheOrderAheadOfADelete(t *testing.T) {
 	}
 }
 
+// A shell reads the name of a link in a command as the one word it is, whatever the name holds
+func TestSwitchRulesCommandQuotesTheNameOfALink(t *testing.T) {
+	for name, word := range map[string]string{
+		"eth7": "eth7", "br-a_1.20@x": "br-a_1.20@x", "br$0": `'br$0'`, "a b": `'a b'`, "it's": `'it'\''s'`, "a;b": `'a;b'`, "`a`": "'`a`'",
+	} {
+		plat, _ := killedKernel(DefaultProtocol, []Rule{{Family: FamilyIPv4, Priority: priorityRefused, IIF: name, action: actionUnreachable}})
+		all, err := plat.dumpRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fix, want := plat.deleteCommands(all, plat.switchRules(all)), "ip -4 rule del priority 5450 protocol 155 iif "+word+" unreachable"; fix != want {
+			t.Errorf("for the link %q the command is %q, want %q", name, fix, want)
+		}
+	}
+}
+
 // A delete that cannot read the rules, at once or ahead of its first delete, takes none and says so. It says how to find them, since the
 // chains are gone by then and no later line of the start tells of a rule under its own protocol, and gives no command.
 func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
