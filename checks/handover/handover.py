@@ -64,15 +64,20 @@ STANDS = (
     *(f"pf: new: {ANCHOR} table overlay holds {prefix}" for prefix in OVERLAY),
     " references of ",
     "status: new: kernel.enabled = true",
+    "status: new: antispoof.ready = true",
     f"addresses: new: {TUN} inet 203.0.113.10 ",
     f"addresses: new: {TUN} inet6 3fff:a::10 ",
     'status: new: exit.requested.kind = "none"',
     'status: new: exit.applied.kind = "none"',
     'status: new: exit.by = "choice"',
     'status: new: exit.switch = "deleted"',
+    "status: new: exit.verified = true",
+    'status: new: exit.traffic = "uplink"',
     "state: new: exit holds ",
 )
 LEFT = (*STANDS[:6], "state: new: pf.json records 1 references")
+# how an entry of a status begins that tells of a fault or of a step still due, none of which the first start may have
+FAULTS = ("kernel.err", "kernel.switch_waiting", "antispoof.err", "antispoof.unready", "exit.fault", "exit.pending", "exit.held", "exit.record")
 
 
 class Run:
@@ -181,7 +186,7 @@ def entries(name, value):
 def read_status(status):
     """what a running daemon says of its reconciler, its exit and its filter, without counters and the times of its passes"""
     kernel, border = status["kernel"], status.get("antispoof") or {}
-    said = {f"kernel.{key}": kernel.get(key) for key in ("enabled", "disabled", "starting", "installed", "skipped", "held", "owed", "hold_pieces", "cover", "taken", "exit", "exit_path", "err")}
+    said = {f"kernel.{key}": kernel.get(key) for key in ("enabled", "disabled", "starting", "installed", "skipped", "held", "owed", "hold_pieces", "cover", "taken", "exit", "exit_path", "switch_waiting", "err")}
     said |= {f"antispoof.{key}": border.get(key) for key in ("where", "inside", "overlay", "carved", "ready", "unready", "installed", "err")}
     # an older build says nothing of an exit beside its kernel
     said["tun"], said["mtu"], said["exit"] = status["tun"], status["mtu"], status.get("exit")
@@ -471,6 +476,7 @@ def play(name, newer, older, root, out, found, told):
         put = differences(before, first)
         missing = lacking(STANDS, put)
         beside = [line for line in put if line.startswith("rejects: new: ") and not any(mark in line for mark in REFUSED)] + exit_mode(first["status"])
+        beside += sorted(entry for entry in first["status"] if entry.startswith(FAULTS))
         if missing or beside or "Status: Enabled" not in first["pf"]:
             raise Nothing(f"the first start did not put in place what the case compares, none of {missing}, and beside it {beside}")
         told.append(f"the newer build said {'; '.join(sorted(entry for entry in first['status'] if entry.startswith('exit.')))}")
@@ -486,6 +492,9 @@ def play(name, newer, older, root, out, found, told):
             told += [f"beside the newer build the older one ran with {line}" for line in differences(first, old)]
             left = differences(first_left, old_left)
             told += [f"the older build left {line}" for line in left]
+            # a status that could not be read says nothing of a mode either
+            if "kernel.enabled = true" not in old["status"]:
+                raise Nothing("the older build's status said nothing of its reconciler")
             mode = exit_mode(old["status"])
             told.append(f"the older build {'with' if name == 'written' else 'without'} the block said of an exit mode: {'; '.join(mode) or 'nothing'}")
             if bool(mode) != (name == "written"):
