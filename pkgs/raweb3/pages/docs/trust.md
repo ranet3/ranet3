@@ -707,6 +707,10 @@ IPv4. A node with 2 endpoints in 1 family still answers as either of them a peer
 that asks for it in IDr, as a RANet3 peer does unless its `auth.aliases.remote`
 names that endpoint by several IDs.
 
+The handshakes of a [direct session](routing.md#direct-sessions) do not compare
+families. Each end goes by the first endpoint with an `id` in its signed record,
+whatever the family of that endpoint and of the request.
+
 ## Key files
 
 `auth.keys` is a nonempty list of PKCS8 PEM private key files, one file for each

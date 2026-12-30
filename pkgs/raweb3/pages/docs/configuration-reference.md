@@ -289,7 +289,8 @@ handshake reads an ID.
   `auth.aliases.local` presents, it answers as the one `endpoints` entry of that
   family, and refuses where there is none or more than 1. A node with 1 `ip4`
   entry refuses a request that reaches it over IPv6, with or without an IDr.
-  [The trust document](trust.md#families) describes these refusals.
+  [The trust document](trust.md#families) describes these refusals. The
+  handshakes of a direct session do not compare families.
 - With `listen` off and `dial.all` off, `dial.to` needs at least 1 entry.
 - `listen` is for the dials of `dial.to` and `dial.all`. A node answers the dial
   of a [direct session](routing.md#direct-sessions), which the two nodes agree
