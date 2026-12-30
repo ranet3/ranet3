@@ -78,8 +78,8 @@ func (s *fakeSpeaker) HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteSta
 	return babel.RouteStat{Destination: netip.PrefixFrom(addr, addr.BitLen()), Via: s.via}, s.via != "" && !slices.Contains(s.lost, addr)
 }
 
-func (s *fakeSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) directHandle {
-	h := &fakeHandle{speaker: s, peer: peer, remote: remote}
+func (s *fakeSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity, hello time.Duration) directHandle {
+	h := &fakeHandle{speaker: s, peer: peer, remote: remote, hello: hello}
 	s.mu.Lock()
 	if s.direct == nil {
 		s.direct = make(map[string]*fakeHandle)
@@ -100,13 +100,6 @@ func (h *fakeHandle) Close() {
 	if h.speaker.direct[h.peer.ID] == h {
 		delete(h.speaker.direct, h.peer.ID)
 	}
-}
-
-func (h *fakeHandle) SetHelloInterval(interval time.Duration) error {
-	h.speaker.mu.Lock()
-	defer h.speaker.mu.Unlock()
-	h.hello = interval
-	return nil
 }
 
 func (h *fakeHandle) HoldsOwnedRoute() bool {

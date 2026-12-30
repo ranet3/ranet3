@@ -245,7 +245,9 @@ func TestDirectOnlyKeysFollowEveryRoute(t *testing.T) {
 				directUpdate(s, other.state, key, max(metric, 96), *now)
 			case 4:
 				unlocked(h.Close)
-				h = join("direct", s.AddDirectPeer)
+				h = join("direct", func(peer *netstack.Peer, remote identity.Identity) *PeerHandle {
+					return s.AddDirectPeer(peer, remote, 0)
+				})
 			case 5:
 				unlocked(other.Close)
 				other = join("other", s.AddPeer)

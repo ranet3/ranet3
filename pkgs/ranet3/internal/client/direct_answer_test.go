@@ -82,7 +82,7 @@ func (n *directNode) dials(ctx context.Context, far *directNode, answer ike.Link
 	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Hub: n.hub, Pair: transport.Pair{Local: answer.Asker.Addr(), Remote: answer.Answerer},
 		Local: n.id.At("0"), Remote: far.id.At("0"), Authority: n.keysToward(far.id, n.in6(), far.in6()), Tag: &key, InitialContact: n.direct.contact})
 	if err == nil {
-		n.speaker.AddDirectPeer(&netstack.Peer{ID: directPath(far.id, n.id)}, far.id)
+		n.speaker.AddDirectPeer(&netstack.Peer{ID: directPath(far.id, n.id)}, far.id, 0)
 		go func() { _ = sess.Run(context.WithoutCancel(ctx)) }()
 	}
 	return sess, err

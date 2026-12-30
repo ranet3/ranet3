@@ -72,8 +72,10 @@ func (h HandoffStats) snapshot() HandoffStats {
 // A caller unable to enforce this bound must first provide explicit retirement of permanently discarded paths.
 //
 // The caller serializes Unselect and MarkLinkUp per handle and calls MarkLinkUp even when the link is already up at registration.
-func (s *Speaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) *PeerHandle {
-	return s.addPeer(peer, remote, &directLink{keys: make(map[routeKey]struct{})})
+//
+// The caller gives in hello an interval that SetHelloInterval takes, and the first Hello already names it.
+func (s *Speaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity, hello time.Duration) *PeerHandle {
+	return s.addPeer(peer, remote, &directLink{keys: make(map[routeKey]struct{})}, hello)
 }
 
 // SetDirectOwners replaces the complete signed snapshot and withdraws routes and offers that lost their signed owner before returning.

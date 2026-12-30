@@ -47,7 +47,7 @@ func newLoopPair(t *testing.T, direct bool) *loopPair {
 		p.peers[i] = [2]*testPeer{newHeldPeer(t, "configured", nil), newHeldPeer(t, "direct", nil)}
 		p.handles[i][0] = s.AddPeer(p.peers[i][0].Peer, identity.Identity{})
 		if direct {
-			p.handles[i][1] = s.AddDirectPeer(p.peers[i][1].Peer, directIdentity(1-i).At("0"))
+			p.handles[i][1] = s.AddDirectPeer(p.peers[i][1].Peer, directIdentity(1-i).At("0"), 0)
 		}
 		for _, h := range p.handles[i] {
 			if h != nil {
