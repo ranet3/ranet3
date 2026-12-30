@@ -532,7 +532,10 @@ that section gives. A family the tun holds no overlay address of is left out of
 the mode, its routes scoped to the utun as in mode off, and `status --long`
 names it. Its traffic stays on the host's own routes under
 `fallback = "uplink"`. Under the kill switch the rejects, which hold both
-families, refuse its unbound traffic.
+families, refuse its unbound traffic, but not what a route longer than theirs
+carries nor what goes by the zero-free cover's hole.
+[The kill switch on macOS](#the-kill-switch-on-macos) names what else passes
+them.
 
 macOS refuses a route out of an interface that holds no address of the route's
 family, scoped or not, with `ENETUNREACH`
