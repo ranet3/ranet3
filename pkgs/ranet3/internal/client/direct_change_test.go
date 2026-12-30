@@ -713,13 +713,17 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 					answersWithinItsDelay(t, m, near, far)
 					return
 				}
-				for n, peer := range map[*directNode]*directNode{near: far, far: near} {
-					n.left(t)
-					if n.directWith(peer.id) != nil {
-						t.Errorf("%s holds a session", n.id)
+				// both are asked at this moment, since failed lets time pass, and what the second one still holds could be gone behind it
+				ends := [][2]*directNode{{near, far}, {far, near}}
+				for _, end := range ends {
+					end[0].left(t)
+					if end[0].directWith(end[1].id) != nil {
+						t.Errorf("%s holds a session", end[0].id)
 					}
-					if n.failed(t, peer) {
-						t.Errorf("%s counts a failure", n.id)
+				}
+				for _, end := range ends {
+					if end[0].failed(t, end[1]) {
+						t.Errorf("%s counts a failure", end[0].id)
 					}
 				}
 			}))
