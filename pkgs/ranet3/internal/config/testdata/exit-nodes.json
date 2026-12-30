@@ -1,0 +1,124 @@
+[
+  {
+    "name": "a leaf",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": {},
+    "exit": ""
+  },
+  {
+    "name": "an advertised IPv4 default",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["198.51.100.0/24", "0.0.0.0/0"] } },
+    "exit": "cap.egress advertises 0.0.0.0/0"
+  },
+  {
+    "name": "an advertised IPv6 default",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["::/0"] } },
+    "exit": "cap.egress advertises ::/0"
+  },
+  {
+    "name": "two advertised quarters of IPv4",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["64.0.0.0/2", "0.0.0.0/2"] } },
+    "exit": "cap.egress advertises 64.0.0.0/2"
+  },
+  {
+    "name": "an advertised IPv4 prefix one bit below the floor",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["10.0.0.0/7"] } },
+    "exit": "cap.egress advertises 10.0.0.0/7"
+  },
+  {
+    "name": "an advertised IPv4 prefix at the floor",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["10.0.0.0/8"] } },
+    "exit": ""
+  },
+  {
+    "name": "an advertised IPv6 prefix one bit below the floor",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["2002::/15"] } },
+    "exit": "cap.egress advertises 2002::/15"
+  },
+  {
+    "name": "an advertised IPv6 prefix at the floor",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["2002::/16"] } },
+    "exit": ""
+  },
+  {
+    "name": "an advertised IPv6 prefix at the floor that holds the zero address",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "egress": { "advertise": ["::/16"] } },
+    "exit": "cap.egress advertises ::/16"
+  },
+  {
+    "name": "an announced default from a prefix",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "route": { "announce": ["3fff:a::1/128", { "prefix": "::/0", "from": "2001:db8:1::/48" }] } },
+    "exit": "cap.route announces ::/0, which counts as a default"
+  },
+  {
+    "name": "an announced split internet",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "route": { "announce": ["2000::/3"] } },
+    "exit": "cap.route announces 2000::/3, which counts as a default"
+  },
+  {
+    "name": "an announced address with a short overlay beside it",
+    "overlay": ["10.0.0.0/8", "3ff0::/12"],
+    "cap": { "route": { "announce": ["10.66.0.5/32", "3fff:a::1/128"] } },
+    "exit": ""
+  },
+  {
+    "name": "an announced prefix that is one entry of the overlay",
+    "overlay": ["3ff0::/12"],
+    "cap": { "route": { "announce": ["3ff0::/12"] } },
+    "exit": ""
+  },
+  {
+    "name": "an announced prefix that two entries of the overlay hold together",
+    "overlay": ["3ffe::/16", "3fff::/16"],
+    "cap": { "route": { "announce": ["3ffe::/15"] } },
+    "exit": ""
+  },
+  {
+    "name": "an announced prefix with half of it in the overlay",
+    "overlay": ["3fff::/16"],
+    "cap": { "route": { "announce": ["3ffe::/15"] } },
+    "exit": "cap.route announces 3ffe::/15, which counts as a default"
+  },
+  {
+    "name": "an announced prefix beside a larger overlay that holds none of it",
+    "overlay": ["3ff0::/12"],
+    "cap": { "route": { "announce": ["2002::/15"] } },
+    "exit": "cap.route announces 2002::/15, which counts as a default",
+    "left": true
+  },
+  {
+    "name": "a segment that delivers to the mesh",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": { "segment": { "local": [{ "sid": "3fff:b:0:306::3", "behavior": "End.DT46" }] } },
+    "exit": ""
+  },
+  {
+    "name": "a segment that delivers to egress",
+    "overlay": ["192.0.2.0/24", "3fff::/20"],
+    "cap": {
+      "egress": {},
+      "segment": {
+        "local": [
+          { "sid": "3fff:b:0:206::2", "behavior": "End" },
+          {
+            "sid": "3fff:b:0:306::3",
+            "behavior": "End.DT46",
+            "deliver": "egress",
+            "allow": ["192.0.2.0/24", "3fff:a::/36"]
+          }
+        ]
+      }
+    },
+    "exit": "cap.segment local 3fff:b:0:306::3 delivers to egress"
+  }
+]

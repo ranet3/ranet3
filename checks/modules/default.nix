@@ -239,6 +239,41 @@ let
       goLines "internal/config/exit_file.go" "return errors\\.New\\(`(config: cap\\.exit fallback .*)`\\)"
     )
   );
+  # the daemon's refusal of cap.exit on a node that is an exit for this reason
+  exitRefused =
+    reason:
+    lib.replaceStrings [ "%s" ] [ reason ] (
+      builtins.head (
+        builtins.head (
+          goLines "internal/config/config.go" "return fmt\\.Errorf\\(\"(config: cap\\.exit permits .*)\", because\\)"
+        )
+      )
+    );
+  # the nodes TestExitNodesLoadAsListed has the daemon load, each with cap.exit and without
+  exitNodes = lib.importJSON ../../pkgs/ranet3/internal/config/testdata/exit-nodes.json;
+  exitNode = caps: node: {
+    networking.ranet3.settings = {
+      inherit (node) overlay;
+      cap = node.cap // caps;
+    };
+  };
+  withExit = exitNode { exit = { }; };
+  # each of them that a module answers otherwise than the list, which marks the exits the daemon alone refuses as left
+  exitNodesWrong =
+    hostOf:
+    lib.concatMapStrings (
+      node:
+      let
+        got = ownFailed (hostOf (withExit node));
+        want = lib.optionalString (node.exit != "" && !(node.left or false)) (
+          "networking.ranet3.settings gives a file the daemon refuses: " + exitRefused node.exit
+        );
+        without = ownFailed (hostOf (exitNode { } node));
+      in
+      lib.optionalString (got != want) "${node.name} fails with '${got}', want '${want}'\n"
+      + lib.optionalString (without != "") "${node.name} fails without cap.exit with '${without}'\n"
+    ) exitNodes;
+  anExit = lib.findFirst (node: node.exit != "" && !(node.left or false)) null exitNodes;
   exits = exit: { networking.ranet3.settings.cap = { inherit exit; }; };
   noneAlone = exits { fallback = "none"; };
   # each host whose file the daemon takes, or whose file the module cannot read
@@ -253,6 +288,11 @@ let
       imports = [ noneAlone ];
       networking.ranet3.configFile = writeText "ranet3.toml" "node = \"example/gateway\"\n";
     }
+    {
+      imports = [ (withExit anExit) ];
+      networking.ranet3.configFile = writeText "ranet3.toml" "node = \"example/gateway\"\n";
+    }
+    (exitNode { } anExit)
   ];
   etcNames = config: lib.concatStringsSep " " (lib.attrNames config.environment.etc);
   # the module's steps of an activation of the system $1 in nix-darwin's order, with nix-darwin's etc and launchd steps
@@ -372,6 +412,9 @@ runCommand "ranet3-modules"
     inherit noneNeedsDefault;
     darwinNoneFailed = ownFailed (darwin noneAlone);
     darwinExitsFailed = lib.concatMapStrings (extra: ownFailed (darwin extra)) exitsTaken;
+    darwinExitNodesWrong = exitNodesWrong darwin;
+    anExitRefused = exitRefused anExit.exit;
+    nixosExitFailed = ownFailed (host false (withExit anExit));
     nixosNoneFailed = ownFailed (host false noneAlone);
     nixosExitsFailed = lib.concatMapStrings (extra: ownFailed (host false extra)) exitsTaken;
     darwinOffFailed = failed (darwin {
@@ -439,6 +482,8 @@ runCommand "ranet3-modules"
     same "the darwin assertions that fail" "$darwinFailed" ""
     holds "the darwin assertions that fail with the kill switch and no exit" "$darwinNoneFailed" "$noneNeedsDefault"
     same "the darwin assertions that fail with a file the daemon takes or the module cannot read" "$darwinExitsFailed" ""
+    same "the nodes the darwin assertions answer otherwise than the daemon's list" "$darwinExitNodesWrong" ""
+    holds "the NixOS assertions that fail with cap.exit on an exit" "$nixosExitFailed" "$anExitRefused"
     holds "the NixOS assertions that fail with the kill switch and no exit" "$nixosNoneFailed" "$noneNeedsDefault"
     same "the NixOS assertions that fail with a file the daemon takes or the module cannot read" "$nixosExitsFailed" ""
     holds "the darwin assertions that fail with the socket off" "$darwinOffFailed" "turns the control socket off"
