@@ -1471,13 +1471,19 @@ func TestSharedKeyCountsForNothingInAnExchangeOrAnAttempt(t *testing.T) {
 }
 
 // each datagram of a handshake on the link lost once costs time alone, and both ends hold one session within the 10 seconds of the dial
+// the last case loses none and counts them, two to each exchange and one more to the IKE_INTERMEDIATE request, which goes in fragments
 func TestAttemptOutlivesEachLostDatagram(t *testing.T) {
-	for lost := range 6 {
+	const datagrams = 7
+	for lost := range datagrams + 1 {
 		t.Run(fmt.Sprintf("datagram %d", lost), bubble.Run(func(t *testing.T) {
 			l := newLink(t, false, asConfigured)
 			l.h.lists.Store(&hybridLists)
 			seen, dropped := 0, crossing{}
 			l.setRule(func(c crossing) error {
+				// Run of the answering end may ask something by now
+				if c.exchange == INFORMATIONAL {
+					return nil
+				}
 				seen++
 				if seen-1 == lost {
 					dropped = c
@@ -1493,9 +1499,16 @@ func TestAttemptOutlivesEachLostDatagram(t *testing.T) {
 			cfg.Suites = func() Suites { return hybridLists }
 			near, err := InitiateContext(ctx, cfg)
 			var without crossing
-			l.within(func() { without = dropped })
+			var sent int
+			l.within(func() { without, sent = dropped, seen })
 			if err != nil {
 				t.Fatalf("without its %v the dial ended with %v", without, err)
+			}
+			if lost == datagrams && sent != datagrams {
+				t.Errorf("a handshake that loses nothing has %d datagrams, want %d", sent, datagrams)
+			}
+			if lost == datagrams-1 && (without.exchange != IKE_AUTH || !without.answer) {
+				t.Errorf("the last datagram is %v, want the answer to IKE_AUTH", without)
 			}
 			defer near.Mux().Close()
 			far := <-ended
@@ -1503,7 +1516,7 @@ func TestAttemptOutlivesEachLostDatagram(t *testing.T) {
 				t.Fatal(far.err)
 			}
 			defer far.session.Mux().Close()
-			if without.size == 0 || !bytes.Equal(near.current.skD, far.session.current.skD) || l.budget.held() != 0 {
+			if (without.size == 0) != (lost == datagrams) || !bytes.Equal(near.current.skD, far.session.current.skD) || l.budget.held() != 0 {
 				t.Errorf("without its %v the ends share keys %v and hold %d places", without, bytes.Equal(near.current.skD, far.session.current.skD), l.budget.held())
 			}
 		}))
