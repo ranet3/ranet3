@@ -46,6 +46,8 @@ type managedKernel struct {
 	unwatched int
 	// failDelRule fails the delete of each rule of the switch
 	failDelRule error
+	// hidden has another writer's rules stand ahead of the switch's, so no command deletes those
+	hidden bool
 	// turn runs once, as the next route goes
 	turn func()
 }
@@ -121,8 +123,11 @@ func (k *managedKernel) standingSwitchRules() (rules, fix string, err error) {
 		return "", "", err
 	}
 	held := k.switchRulesHeld()
-	if len(held) == 0 {
+	switch {
+	case len(held) == 0:
 		return "", "", nil
+	case k.hidden:
+		return ruleNames(held), listRules, nil
 	}
 	return ruleNames(held), ruleCommands, nil
 }
@@ -287,6 +292,37 @@ func TestReconcilerStopNamesNoSwitchOfAnotherProcess(t *testing.T) {
 		if k.fallback == nil || k.stands() != len(standingSwitch) {
 			t.Errorf("the stop for %v took the other process's switch", cause)
 		}
+	}
+}
+
+// The start of a node that is down finds the switch's rules without its chains. It deletes them where its exit asks for the switch, which
+// it has taken by then, and leaves them otherwise, since no chain says who wrote them.
+func TestStartOfANodeThatIsDownDeletesRulesWithoutChainsWhereItAsks(t *testing.T) {
+	for _, c := range []struct {
+		mode *ExitMode
+		want int
+	}{
+		{&ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, 0},
+		{&ExitMode{Fallback: FallbackUplink}, len(standingSwitch)},
+	} {
+		t.Run(string(c.mode.Fallback), func(t *testing.T) {
+			r, k := managedHarness(t, c.mode, false)
+			k.fallback = nil
+			if r.table.writesFallback() {
+				if err := k.takeSwitch(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.setEnabled(false); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.withdraw(errStopped); err != nil {
+				t.Fatal(err)
+			}
+			if stands := k.stands(); stands != c.want {
+				t.Errorf("the start left %d of the %d rules, want %d", stands, len(standingSwitch), c.want)
+			}
+		})
 	}
 }
 

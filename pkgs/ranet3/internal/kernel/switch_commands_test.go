@@ -84,6 +84,9 @@ func stopsBehindEach(t *testing.T, left handedSwitch, words ...string) {
 		if !says || !strings.Contains(way, left.keeps) || left.keeps == "" && (len(byHand(k, way, words...)) != 0 || strings.Contains(way, "start RANet3 again")) {
 			t.Fatalf("the text does not say which commands open the host, with the way %q alone ahead of them:\n%s", left.keeps, text)
 		}
+		if command := strings.Index(way, "nft delete"); command >= 0 && !strings.Contains(way[:command], "the rest leaves by the host's routes") {
+			t.Fatalf("the way that keeps the host closed does not say ahead of its first command what leaves behind it:\n%s", text)
+		}
 		if opens {
 			way = open
 		}
@@ -158,7 +161,7 @@ func saidOf(t *testing.T, words string, do func()) (line string) {
 }
 
 // Each text for a switch that a process which asks for it leaves gives the way that keeps the host closed first, but for one whose node is
-// taken down, since a start of such a node runs no pass and leaves rules without chains. The way that opens the host
+// taken down, since a start of such a node does not go on with rules without chains. The way that opens the host
 // has the commands for the rules ahead of those for the chains, so whoever stops behind any of them leaves nothing that the next start does
 // not take, but for an older version's chains and for rules without chains.
 func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
@@ -241,6 +244,40 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 		{name: "a refused start's stop that cannot delete the rules, of the chains", keeps: "start again", stands: stop(refusedLeftLine, ErrStartRefused, stays)},
 	} {
 		stopsBehindEach(t, left, unlistedRules(DefaultProtocol))
+	}
+}
+
+// Where a stop leaves rules alone that no command deletes, since another writer's stand ahead of them, its warning lists them, behind the
+// start that takes them where the next one does, and does not say that this opens the host
+func TestWaysPastRulesWithoutACommandDoNotSayTheyOpenTheHost(t *testing.T) {
+	for _, c := range []struct {
+		name, start   string
+		dropped, down bool
+		cause         error
+	}{
+		{name: "a stop", start: "start RANet3 again, which takes these rules over, or "},
+		{name: "a disable", start: "start RANet3 again, which takes these rules over unless the node is down, or ", dropped: true, down: true, cause: errStopped},
+		{name: "a stop of a node taken down", down: true, cause: errStopped},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
+			if err := passOf(r); err != nil {
+				t.Fatal(err)
+			}
+			k.failDelRule, k.hidden = errors.New("it fails for the test"), true
+			if c.dropped {
+				r.DropHold()
+			}
+			if c.down {
+				if err := r.setEnabled(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := saidOf(t, "kernel is leaving the rules of a kill switch", func() { _ = r.withdraw(c.cause) })
+			if want := `fix="` + c.start + listRules + `"`; !strings.Contains(line, want) {
+				t.Errorf("the stop said\n%s\nwant %s", line, want)
+			}
+		})
 	}
 }
 

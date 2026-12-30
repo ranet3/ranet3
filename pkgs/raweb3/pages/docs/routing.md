@@ -2055,7 +2055,8 @@ before it reaches the ordinary rules and the switch. The stop then
   `"none"` no chain stands until a pass under the reload's table has written
   them. The daemon exits 1 for
   [the supervisor's restart](service.md#restarts-and-the-network). While RANet3
-  stays down, the operator deletes the chains left with
+  stays down, the operator can delete the chains left, which
+  [can open the host](#the-switchs-rules-after-a-killed-run), with
   `nft delete chain inet ranet3 routed`, `nft delete chain inet ranet3 fallback`
   and `nft delete chain inet ranet3 output`.
 - The stop of a start its first pass refuses, which takes a file with
@@ -2119,26 +2120,27 @@ before it reaches the ordinary rules and the switch. The stop then
   `cap.table.proto` [names it](#watching-it) with the ways out. Where the next
   start can take the switch, that start comes first, since the host can stay
   closed until then. The chains refuse the host's traffic without the rules, and
-  a 5450 for `lo` refuses it without the chains, while a 5445 alone refuses
-  nothing. That start is left out where a stop by `ranet3 down` leaves rules and
-  no chain, since a start on a node that is down leaves such rules. After
-  `ranet3 disable reconciler` it is named for a node that is not down, since a
-  start runs the reconciler again. The other way opens the host by hand: the
-  commands for the rules, 5450 ahead of 5445, and then those for the chains that
-  stand. The rules go first, since a start that asks for no switch takes the
-  chains without the rules but leaves the rules without the chains, and a 5450
-  for `lo` would then go on refusing. Where a command would take another
-  program's rule that stands ahead of one of them, it gives none for the rules
-  of that family and says so, and the chains wait until no rule of the switch
-  stands. Beside another daemon that holds the table `inet ranet3switch` it
-  names none, since the rules are that daemon's. A daemon without `cap.table`
-  looks for no rule at its stop, one under another protocol finds none of them,
-  and one that a second signal ends at once logs nothing. `ip rule` and
-  `ip -6 rule` list what stands then. Read both whole before a delete by hand.
-  Linux deletes the first rule the command matches, also one that has more to
-  it, such as `not` or `oif`. Stop where a rule that is not one of the switch's
-  stands ahead of the one you mean at the same priority and protocol, whoever
-  wrote it.
+  a 5450 for `lo` refuses that of its family without the chains, while a 5445
+  alone refuses nothing. That start is left out where a stop by `ranet3 down`
+  leaves rules and no chain, since a start on a node that is down does not go on
+  with them: it deletes them where its exit asks for the switch, and otherwise
+  leaves them. After `ranet3 disable reconciler` it is named for a node that is
+  not down, since a start runs the reconciler again. The other way opens the
+  host by hand: the commands for the rules, 5450 ahead of 5445, and then those
+  for the chains that stand. The rules go first, since a start that asks for no
+  switch takes the chains without the rules but leaves the rules without the
+  chains, and a 5450 for `lo` would then go on refusing. Where a command would
+  take another program's rule that stands ahead of one of them, it gives none
+  for the rules of that family and says so, and the chains wait until no rule of
+  the switch stands. Beside another daemon that holds the table
+  `inet ranet3switch` it names none, since the rules are that daemon's. A daemon
+  without `cap.table` looks for no rule at its stop, one under another protocol
+  finds none of them, and one that a second signal ends at once logs nothing.
+  `ip rule` and `ip -6 rule` list what stands then. Read both whole before a
+  delete by hand. Linux deletes the first rule the command matches, also one
+  that has more to it, such as `not` or `oif`. Stop where a rule that is not one
+  of the switch's stands ahead of the one you mean at the same priority and
+  protocol, whoever wrote it.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
   `ranet3 down` withdraws them. That is the safer way, and it leaves the down
@@ -2361,18 +2363,23 @@ between. Never run both on one host.
 
 After `SIGKILL`, or a stop that a failure of
 [sourced routing](#sourced-routing-on-linux) cut short, 5450 goes on refusing
-the host's traffic, also once the chains are gone. Two starts take the whole
+the host's traffic, also once the chains are gone. Without the chains each rule
+at 5450 refuses only what reaches it: traffic of its own family that no rule
+ahead of it takes, the host's own where it names `lo`, and what a link forwards
+where it names that link. The rest leaves by the host's own routes, so a command
+that deletes the chains can open the host at once. Two starts take the whole
 switch away without a pass, since somebody asked for that: one of a node that is
 [down](control-socket.md#taking-a-node-off-the-mesh), once it has built the
 node, and one whose file has no `cap.table`. Each does so only where it may
 [manage the switch](#the-kill-switchs-owner-on-linux). It deletes the chains
 first and then, only behind chains it deleted itself and only if none is left,
-the switch's rules in both families, 5450 ahead of 5445. Any other start that is
-refused before the reconciler's first pass leaves the chains and the rules. The
-first pass itself takes the whole switch away as well where the start asks for
-none, a chain of the switch stands and the daemon may manage it. It brings the
-other ordinary rules to what that start asks for. The list below is for the two
-starts without a pass.
+the switch's rules in both families, 5450 ahead of 5445. Where no chain stood,
+the reconciler of a node that is down deletes them behind that, if its exit asks
+for the switch. Any other start that is refused before the reconciler's first
+pass leaves the chains and the rules. The first pass itself takes the whole
+switch away as well where the start asks for none, a chain of the switch stands
+and the daemon may manage it. It brings the other ordinary rules to what that
+start asks for. The list below is for the two starts without a pass.
 
 - A rule goes only where it is exactly one the switch writes, under the protocol
   of `cap.table.proto`: 5445 to one prefix, or 5450 for one link. Every other
@@ -2413,12 +2420,13 @@ upgrade:
 2. Have the console of a remote host at hand, since a rule that stays can end a
    login from the LAN too, as step 3 says. Connect to the host over its uplink
    or its LAN and not over the mesh, since the next command ends the mesh and
-   the node stays down through restarts and reboots until step 5. That command
-   needs a running daemon, so start the older version first if it does not run.
-   Where it does not start, delete its chains and rules as
+   the node stays down through restarts and reboots until step 5. It takes the
+   switch away as well, and from then until step 5 the host's own traffic leaves
+   by its own routes. That command needs a running daemon, so start the older
+   version first if it does not run. Where it does not start, delete its chains
+   and rules as
    [the next section](#an-older-kill-switch-that-still-stands-on-linux) gives.
-   Then run `ranet3 down`. Once step 3 finds nothing left, and until step 5, the
-   host's own traffic leaves by its own routes.
+   Then run `ranet3 down`.
 3. Run `nft list table inet ranet3` and check that it shows none of the chains
    `fallback`, `output` and `routed`. A table that is not there is as good. The
    answer of `ranet3 down` alone does not show this: on a healthy node it comes
@@ -2452,14 +2460,15 @@ hand.
 
 1. Make sure that no other RANet3 runs on the host, an older version above all.
    One that runs has to be stopped first, and a clean stop deletes its switch.
-2. Delete the chains with the commands the log gives:
+2. Look with `ip rule` and `ip -6 rule` which rules at 5450 stand. Once the
+   chains are gone and until step 3 has written the switch,
+   [they alone refuse](#the-switchs-rules-after-a-killed-run), and where none
+   stands, as after a stop that withdrew it, the host's traffic leaves by its
+   own routes. Leave them and those at 5445 as they are, since the start of step
+   3 takes both over. Then delete the chains with the commands the log gives:
    `nft delete chain inet ranet3 routed`,
    `nft delete chain inet ranet3 fallback` and
-   `nft delete chain inet ranet3 output`. Leave the rules at 5445 and 5450 as
-   they are, since a 5450 goes on refusing the host's traffic until step 3 has
-   written the switch, and the start of step 3 takes both over. Where no 5450
-   stands, as after a stop that withdrew it, that traffic leaves by the host's
-   own routes until then.
+   `nft delete chain inet ranet3 output`.
 3. Start RANet3 again. It writes the switch, and brings the rules of
    `cap.table.proto` to what that start asks for. On a node that was taken down
    `ranet3 up` does that. Check that `ranet3 status --long` names the switch
@@ -3932,7 +3941,7 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone`                                           | warn  | a stop, `ranet3 down` or `ranet3 disable reconciler` left rules at 5445 or 5450 of its `cap.table.proto`, with `rules` and `fix`, a new start where that takes the switch, and to open the host the commands for those rules and then for the chains that stand, once, its retries included, until the reconciler runs again or the daemon stops                                                                                                                                                 |
 | `kernel could not list the rules of a kill switch that its stop may leave`                                                                                    | warn  | the same stop could not list the rules, with `err` and `fix`, how to find and delete them, once in the same way                                                                                                                                                                                                                                                                                                                                                                                  |
 | `kernel deleted the rules of a kill switch an earlier instance left`                                                                                          | info  | a start [took them away](#the-switchs-rules-after-a-killed-run) behind the chains, with `protocol` and `rules`                                                                                                                                                                                                                                                                                                                                                                                   |
-| `kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic`                  | warn  | the same start left the rules it names, with `protocol`, `rules`, `err` and `fix`, the commands for them or, where the rules did not list, how to find and delete them. A family where a command would take another program's rule gets none, and `fix` names it or, where no family gets one, has the commands that list the rules                                                                                                                                                              |
+| `kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic`                  | warn  | the same start left the rules it names, with `protocol`, `rules`, `err` and `fix`, the commands for those that then stand or, where the rules did not list, how to find and delete them. Where none stands by then `fix` is missing. A family where a command would take another program's rule gets none, and `fix` names it or, where no family gets one, has the commands that list the rules                                                                                                 |
 | `kernel could not list the policy rules to find those of a kill switch an earlier instance may have left`                                                     | warn  | the same start deleted no rule, with `err`. Where the rules listed ahead of the chains' delete and not behind it, `fix` says how to find and delete them                                                                                                                                                                                                                                                                                                                                         |
 | `kernel could not let its kill switch go, and tries again behind the next pass`                                                                               | warn  | a pass deleted the switch and its daemon could not give up [its table](#the-kill-switchs-owner-on-linux), so another daemon that asks for the switch is refused meanwhile, with `where` and `err`                                                                                                                                                                                                                                                                                                |
 | `kernel's first pass has not ended within the wait`                                                                                                           | warn  | where the kill switch is asked for or with a sourced key, the start waited `waited` for the reconciler's first pass, and then dials without it, or with a sourced key refuses the start                                                                                                                                                                                                                                                                                                          |

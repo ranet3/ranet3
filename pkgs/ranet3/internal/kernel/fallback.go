@@ -906,25 +906,39 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 // openByHand stands ahead of the commands that open the host
 const openByHand = "to open the host by hand, once no other instance runs, "
 
+// listRules stands in place of the commands for the switch's rules where no
+// family has one
+const listRules = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
+
+// opensWith is fix, the way to take the switch's rules away, behind the words
+// that it opens the host, which listRules alone does not
+func opensWith(fix string) string {
+	if fix == listRules {
+		return fix
+	}
+	return openByHand + fix
+}
+
 // opensHost stands ahead of the ways to delete darwin's rejects, the first of which is a start
 const opensHost = "to open the host, "
 
 // waysOut gives an operator the ways past a switch that a stop leaves, each named by what it is for. rules deletes its rules, empty where
 // none stands, and unread says that nobody could tell who manages it. The way that keeps the host closed comes first wherever the next
 // start can take what stands: a start takes marked chains with their rules, to go on with them or, where it asks for no switch, to delete
-// them, and rules alone only where it asks for the switch and runs a pass. A node that is down does not, and is to leave the host open. A
-// disable ends with the process, so a start behind it (dropHold) runs passes, but the node can be down as well.
+// them, and rules alone only where it asks for the switch. On a node that is down such a start deletes the rules rather than go on with them,
+// and the node is to leave the host open. A disable ends with the process, so a start behind it (dropHold) runs passes, but the node can be
+// down as well.
 func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) string {
 	chains := r.sw.form().fix
 	stand, older := manager.switchChains()
 	asks := r.table.writesFallback()
 	switch {
 	case !stand && rules != "" && asks && r.enabled.Load():
-		return "start RANet3 again, which takes these rules over, or " + openByHand + rules
+		return "start RANet3 again, which takes these rules over, or " + opensWith(rules)
 	case !stand && rules != "" && asks && r.dropHold.Load():
-		return "start RANet3 again, which takes these rules over unless the node is down, or " + openByHand + rules
+		return "start RANet3 again, which takes these rules over unless the node is down, or " + opensWith(rules)
 	case !stand && rules != "":
-		return openByHand + rules
+		return opensWith(rules)
 	case older && !unread:
 		return "once no other instance runs, " + pastUnmarked(rules, chains)
 	}
@@ -933,12 +947,12 @@ func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) s
 }
 
 // pastUnmarked gives an operator the two ways past chains no start takes, an older version's. The one that keeps the host closed deletes the
-// chains alone, since a 5450 beside them goes on refusing the host's traffic until the next start takes it over. Without one it has a gap,
-// which it names.
+// chains alone, since a 5450 for lo beside them goes on refusing the host's traffic of its family until the next start takes it over. Where
+// one is missing it has a gap, which it names ahead of the commands that open it.
 func pastUnmarked(rules, chains string) string {
-	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over: " + chains +
-		". Until that start has written the switch a rule at 5450 keeps the host closed, and where none stands the host is open. To open the host instead, " +
-		rulesThenChains(rules, chains)
+	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over. Until that start has written the switch, " +
+		"a rule at 5450 refuses only what reaches it in its own family, the host's own traffic where it names lo, and the rest leaves by the host's routes: " + chains +
+		". To open the host instead, " + rulesThenChains(rules, chains)
 }
 
 // mayLeaveSwitchRules is whether a rule of the switch this process manages, or
@@ -977,7 +991,7 @@ func rulesThenChains(rules, chains string) string {
 	if rules == "" {
 		return "delete its chains alone, since no rule of it stands: " + chains
 	}
-	return "delete its rules and only then its chains, since each refuses the host's traffic without the other, and once the chains are gone a start that asks for no switch leaves the rules: " +
+	return "delete its rules and only then its chains, since once the chains are gone a start that asks for no switch leaves the rules, and a 5450 for lo among them goes on refusing the host's traffic: " +
 		rules + thenChains + chains
 }
 

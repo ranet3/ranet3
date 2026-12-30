@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-30
+updated: 2026-12-31
 order: 50
 ---
 
@@ -1460,21 +1460,22 @@ translator's own rules in their place in one transaction, the translation's
 chain as it was, and the advertisement follows.
 
 What a run leaves in the table stays until a start with `cap.egress` takes it
-over at that first turn, or until the operator deletes it with
-`nft delete table inet ranet3` while the daemon is stopped, which takes the
-antispoof filter's and the kill switch's chains with it. A start whose
-configuration has no `cap.egress` takes no such turn. A daemon killed, or ended
-by a second signal while its shutdown waits for the mesh, leaves its chains as
-they stood. Where the exit was up, those are the running chains, which go on
-translating with no labelled drop, so a reply to a kept binding leaves by
-another link where the tun's routes are gone. Where it was down, and where a
-shutdown leaves them as below, they are the stopped rules, which act as a down
-exit's do. They drop forwarding from the mesh device under the classes that
-translated then, and their labelled drop takes a connection another program set
-the bit on as it takes the exit's flows. Either kept translation chain still
-translates the host's own flows from a mesh address under those classes, and
-every connection entry the namespace makes carries the labels extension, as
-above.
+over at that first turn, or until the operator deletes the table while the
+daemon is stopped. That takes the antispoof filter's, the sourced filter's and
+the kill switch's chains with it, and without the last the host
+[can be open](routing.md#the-switchs-rules-after-a-killed-run). The command is
+`nft delete table inet ranet3`. A start whose configuration has no `cap.egress`
+takes no such turn. A daemon killed, or ended by a second signal while its
+shutdown waits for the mesh, leaves its chains as they stood. Where the exit was
+up, those are the running chains, which go on translating with no labelled drop,
+so a reply to a kept binding leaves by another link where the tun's routes are
+gone. Where it was down, and where a shutdown leaves them as below, they are the
+stopped rules, which act as a down exit's do. They drop forwarding from the mesh
+device under the classes that translated then, and their labelled drop takes a
+connection another program set the bit on as it takes the exit's flows. Either
+kept translation chain still translates the host's own flows from a mesh address
+under those classes, and every connection entry the namespace makes carries the
+labels extension, as above.
 
 At shutdown the translator keeps its chains until the mesh has closed, so each
 packet the mesh wrote to the tun before meets them, and then ends one of 2 ways,
