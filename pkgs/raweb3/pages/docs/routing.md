@@ -271,15 +271,26 @@ A packet asks for a direct session where all of these hold:
 The node then opens an IKE SA to the other one between their overlay addresses,
 over the sessions that carry the traffic, so each node on the way forwards it
 without reading it. The two prove themselves to each other in it before either
-names an address. The node that asked then lists up to 4 of its addresses on
-links other hosts can share, those of its default route's interface first. The
-other one picks the first that is in one of its own networks, and answers with
-its own address there. An address counts only where the node's signed record has
-an endpoint of its family with the port of `link.port`, and none inside the
-overlay does. The node that asked dials the other one from the first address to
-the second, and the two prove themselves again. The other one answers this dial
-with `link.listen` off too, and sends 1 octet to the first node ahead of it,
-which opens a firewall that lets answers in.
+names an address. Here and on the link each goes by the first endpoint with an
+`id` in its signed record, so a node whose `link.endpoints` leaves that one out
+answers no other node. The node that asks uses the first single address of the
+family in its own record. That address and the one it asks each have to be
+announced as an unsourced `/32` or `/128`. No direct session starts from or to
+an address that lies only inside a wider announced prefix. A node that answers
+no other one, and whose first single address in each family is not announced
+that way, gets no direct session with any node.
+
+The node that asked then lists up to 4 of its addresses on links other hosts can
+share, those of its default route's interface first. An address where 2 attempts
+with the other node failed or led to a session that ended early goes behind the
+others, until this host's network changes or a session there lasts 10 minutes
+with payload. The other one picks the first that is in one of its own networks,
+and answers with its own address there. An address counts only where the node's
+signed record has an endpoint of its family with the port of `link.port`, and
+none inside the overlay does. The node that asked dials the other one from the
+first address to the second, and the two prove themselves again. The other one
+answers this dial with `link.listen` off too, and sends 1 octet to the first
+node ahead of it, which opens a firewall that lets answers in.
 
 The session keeps to this interface and this pair of addresses. Traffic moves to
 it once the other node's host routes arrive over it, by the rules
@@ -354,9 +365,10 @@ The list holds for this node alone, and the other node needs no such key.
 Nothing tells the other one of it. Its attempts over that link fail, and it
 waits between them as after any failure, up to 20 minutes.
 
-A reload applies a new list at once. An attempt or a session on an interface
-that the list now matches ends, which is no failure at this node, and the
-traffic goes back to the sessions with the third node.
+A reload applies a new list at once. A session on an interface that the list now
+matches ends, and so does an attempt there, or one that waits for the answer to
+a question that names an address of such an interface. Neither is a failure at
+this node, and the traffic goes back to the sessions with the third node.
 
 ## Direct neighbors
 

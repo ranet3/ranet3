@@ -1778,11 +1778,11 @@ them is taken from what configured dials and their answers have.
 | --------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Attempts under way, in either role                              | 32, and 1 with each other node                    | This node asks once a place is free, and answers another node that it is busy                                  |
 | Exchanges being refused                                         | 32                                                | The exchange is closed without an answer to its question                                                       |
-| Other nodes with a delay, a wait or traffic of the last minute  | 1,024                                             | No attempt with a further one, and an exchange of its is answered that this node is busy                       |
+| Nodes with a session, delay, wait or traffic of the last minute | 1,024                                             | No attempt with a further one, and an exchange of its is answered that this node is busy                       |
 | Requests for an exchange, by the overlay address they come from | 3 in 10 seconds for each node, 32 a second in all | The `IKE_SA_INIT` is dropped unanswered, and its sender retransmits                                            |
 | Half-open SAs of exchanges and attempts                         | 256, of which 32 for attempts on a link alone     | A further `IKE_SA_INIT` is dropped unanswered                                                                  |
 | Exchange up to the answer to its question                       | 10 seconds                                        | The attempt fails                                                                                              |
-| Handshake on the link                                           | 10 seconds                                        | The attempt fails                                                                                              |
+| Handshake on the link                                           | 10 seconds at the end that dials                  | The attempt fails. The other end expects the dial until the exchange ends                                      |
 | Lifetime of an exchange                                         | 20 seconds after `IKE_AUTH`, and 2 for its Delete | The IKE SA goes                                                                                                |
 | Addresses a question lists                                      | 4                                                 | The others are not named                                                                                       |
 | IKE datagrams from the mesh that wait to be read                | 128 for each address family, 160,256 octets       | The datagram is refused as `unclaimed_full`                                                                    |
@@ -1790,22 +1790,30 @@ them is taken from what configured dials and their answers have.
 | Destinations of traffic noted                                   | 1,024 a second, 64 of them waiting                | A destination is noted with a later packet. As long as another keeps its place, it draws a new one each minute |
 | Hello interval on a direct session                              | 2 seconds, whatever `cap.babel.hello`             | A link lost without a sign on this host is found after 7 seconds                                               |
 
-The number of direct sessions has no bound but the number of nodes that have a
-key of their own. Each takes about 0.2 MB with 1 receive worker and 0.4 MB with
-8. The Babel speaker keeps at most 64 routes over each.
+The number of direct sessions has no other bound than those 1,024 nodes. Each
+takes about 0.2 MB with 1 receive worker and 0.4 MB with 8. The Babel speaker
+keeps at most 64 routes over each.
 
 - Two nodes with a configured session between them stay on it, on a link they
   share too.
 - A direct session needs addresses of one network at both ends. It passes no
   NAT, and 2 nodes that see each other only in different prefixes stay on their
   other path.
+- An exchange goes only between 2 addresses that are each announced as an
+  unsourced `/32` or `/128`. An address that lies only inside a wider announced
+  prefix gets no direct session, whichever node asks.
+- A node gets no direct session with any other where its `link.endpoints` leaves
+  out the first endpoint with an `id` in its signed record and its first single
+  address in each family has no such route. With the first alone, only what this
+  node asks can lead to one, and with the second alone, only what the others
+  ask.
 - The half-open SA of an attempt on a link holds its place until the handshake
   ends. That of an exchange holds it until this node has counted the exchange
   under 1 of the first 2 limits or closed it.
 - The nodes on the path of an exchange read the headers of its IKE messages, and
   none of the addresses it names.
-- A node that restarts within 10 seconds of its last exchange with a node, or
-  within 22 seconds of one it left open, gets the answer that this one is busy,
+- A node that asked this one and restarts within 10 seconds of that exchange, or
+  within 22 seconds if it left it open, gets the answer that this one is busy,
   and asks it again after 62 seconds.
 - On macOS a direct session cannot start from an IPv4 address that 2 interfaces
   hold, since a send on the socket all sessions share cannot name one of them.
