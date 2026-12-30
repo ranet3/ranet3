@@ -225,6 +225,15 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 			}
 			return r, k, saidOf(t, named, func() { _ = r.withdraw(errStopped) })
 		}},
+		{name: "a disable that cannot delete the rules", keeps: again + ", which takes these rules over unless the node is down", bare: true, stands: func(t *testing.T) (*Reconciler, *managedKernel, string) {
+			r, k := runs(t)
+			stays(k)
+			r.DropHold()
+			if err := r.setEnabled(false); err != nil {
+				t.Fatal(err)
+			}
+			return r, k, saidOf(t, named, func() { _ = r.withdraw(errStopped) })
+		}},
 		{name: "a stop beside an older version's that does not read as one", keeps: again + ", which takes the switch over, deletes it where its file asks for none or the node is down, or says why it leaves it",
 			older: true, stands: answer(func(k *managedKernel) { k.lost, k.blurred = true, true })},
 		{name: "a refused start's stop, of the chains", keeps: "start again", stands: stop(refusedLeftLine, ErrStartRefused, func(*managedKernel) {})},

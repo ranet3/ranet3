@@ -1890,9 +1890,10 @@ before it reaches the ordinary rules and the switch. The stop then
 - Any other stop that leaves a rule at 5445 or 5450 under its own
   `cap.table.proto` [names it](#watching-it) with the ways out. Where the next
   start can take the switch, that start comes first, since the host stays closed
-  until then. It is left out where a stop by `ranet3 down` or
-  `ranet3 disable reconciler` leaves rules and no chain, since a start on a node
-  that is down leaves such rules. The other way opens the host by hand: the
+  until then. It is left out where a stop by `ranet3 down` leaves rules and no
+  chain, since a start on a node that is down leaves such rules. After
+  `ranet3 disable reconciler` it is named for a node that is not down, since a
+  start runs the reconciler again. The other way opens the host by hand: the
   commands for the rules, 5450 ahead of 5445, and then those for the chains that
   stand. Each of the two refuses the host's traffic without the other, and a
   start that asks for no switch takes the chains without the rules but leaves
