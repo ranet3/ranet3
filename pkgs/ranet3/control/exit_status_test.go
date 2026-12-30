@@ -186,6 +186,12 @@ func exitFixtures() map[string]ExitStatus {
 		"a kill switch that is gone and rules not read": of(func(e *ExitStatus) { e.Traffic, e.Switch = "", "not holding"; waits(e, "kill switch", unread) }),
 		"a kill switch no pass came to":                 of(func(e *ExitStatus) { e.Switch = "not attempted"; waits(e, "reconciler's next pass", busy) }),
 		"down":                                          of(func(e *ExitStatus) { choose(e, exitWest); stops(e, ExitStoppedDown) }),
+		// no turn has told of the traffic or of the switch, so that the node is stopped is all there is
+		"down ahead of its first report": of(func(e *ExitStatus) {
+			stops(e, ExitStoppedDown)
+			e.Traffic, e.Switch = "", ""
+			waits(e, "withdrawal", "")
+		}),
 		"down withdrawing": of(func(e *ExitStatus) {
 			stops(e, ExitStoppedDown)
 			e.Traffic, e.Switch = ExitTrafficRefused, "passing"
@@ -384,6 +390,8 @@ func TestExitDebugRendersAsTheGoldenFiles(t *testing.T) {
 		Leads: ExitLeads{IPv4: leadTUN, IPv6: leadTUN}, OtherError: exit.Fault}})
 	out.WriteString("==\n")
 	RenderExitDebug(&out, ExitDebug{Exit: exits["down"], Change: 4, Applied: 3, MTU: 1320, Report: &ExitReport{Change: 4, Stopped: true, Switch: "not attempted"}})
+	out.WriteString("==\n")
+	RenderExitDebug(&out, ExitDebug{Exit: exits["down ahead of its first report"], Change: 4, MTU: 1320, Report: &ExitReport{Outdated: true}})
 	out.WriteString("==\n")
 	RenderExitDebug(&out, ExitDebug{Exit: exits["down withdrawing"], Change: 4, Applied: 4, Owed: true, MTU: 1320, Report: &ExitReport{Change: 4, Outdated: true, Judged: true, Asked: true, Switch: "passing", Leads: ExitLeads{IPv4: leadTUN, IPv6: leadTUN}}})
 	out.WriteString("==\n")

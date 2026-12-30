@@ -32,6 +32,14 @@ Change     4, 3 applied last
 TUN        MTU 1320
 Report     change 4 stopped, kill switch not attempted
 ==
+This node takes no exit, and a kill switch may still refuse its internet traffic. It was asked for east, the file's default.
+It is down and has yet to withdraw the exit and its kill switch.
+Requested  path east 2001:db8:b:206::3
+Applied    none
+Change     4, 0 applied last
+TUN        MTU 1320
+Report     change 0 not judged, outdated
+==
 This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
 It is down and has yet to withdraw the exit and its kill switch.
 Requested  path east 2001:db8:b:206::3
