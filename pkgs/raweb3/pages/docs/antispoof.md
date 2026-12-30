@@ -4,7 +4,7 @@
 title: "The antispoof filter"
 description: "Dropping a mesh source that arrives from outside the mesh, carving an interface's own network out of the overlay, exempting what the operator names, and letting into the mesh only what this node owns."
 created: 2026-10-19
-updated: 2026-12-28
+updated: 2026-12-31
 order: 55
 ---
 
@@ -685,8 +685,10 @@ The lifetime of its chains and sets:
   the operator removes the chains, and with them their drops, by
   `nft delete chain inet ranet3 antispoof` and
   `nft delete chain inet ranet3 entry`, which leave the 6 sets for the next
-  start to take over, or everything of the filter's, the kill switch's and the
-  translator's by `nft delete table inet ranet3`.
+  start to take over. The whole table also holds the kill switch's chains, whose
+  delete [can open the host](routing.md#the-switchs-rules-after-a-killed-run),
+  the sourced filter's and the translator's. All of them go by
+  `nft delete table inet ranet3`.
 - The stop of a start that
   [the reconciler's first pass refuses](routing.md#the-kill-switch-on-linux)
   leaves them too, those it wrote itself among them, whatever `fallback` asks

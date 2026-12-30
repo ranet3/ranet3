@@ -192,7 +192,8 @@ func TestFallbackRulesDeleteKeepsWhatA5450ThatStandsLetsOut(t *testing.T) {
 
 // A rule of another writer ahead of one of the switch's, which Linux would delete in its place, stays, and so does the switch's, also
 // where a copy of that one stands ahead of both. Behind such a 5450 the 5445 of its family stay too. The warning gives no command for
-// that family, since one would take the other writer's rule, and says so.
+// that family, since one would take the other writer's rule, and says so. It does not say that this opens the host, which is open already
+// where a 5445 alone stays.
 func TestFallbackRulesDeleteLeavesARuleAheadOfTheSwitchs(t *testing.T) {
 	rules := killedRules(true)
 	for _, hidden := range []Rule{
@@ -221,8 +222,8 @@ func TestFallbackRulesDeleteLeavesARuleAheadOfTheSwitchs(t *testing.T) {
 					holdsExactly(t, conn, want)
 					text := said.String()
 					const none = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
-					if strings.Count(text, rulesLeftLine) != 1 || !strings.Contains(text, errRuleAhead.Error()) || !strings.Contains(text, `fix="`+openByHand+none+`"`) {
-						t.Errorf("the delete logged %q, want one warning with %q and %q in place of a command", text, errRuleAhead, none)
+					if strings.Count(text, rulesLeftLine) != 1 || !strings.Contains(text, errRuleAhead.Error()) || !strings.Contains(text, `fix="`+none+`"`) {
+						t.Errorf("the delete logged %q, want one warning with %q and %q alone in place of a command", text, errRuleAhead, none)
 					}
 				})
 			}
@@ -308,6 +309,24 @@ func TestFallbackRulesDeleteReadsTheOrderAheadOfADelete(t *testing.T) {
 	}
 }
 
+// A rule whose delete failed can be gone by the last listing, by another writer's hand. The warning then names it with its error and has no
+// fix, since nothing is left to delete.
+func TestFallbackRulesDeleteHasNoFixForARuleThatWent(t *testing.T) {
+	said := logged(t)
+	plat, conn := killedKernel(DefaultProtocol, []Rule{refusalOf(FamilyIPv4, linuxLoopback)})
+	conn.refuse = func(DumpedRule) bool { return true }
+	conn.dumped = func(dumps int) {
+		// behind the first listing and the one ahead of the delete
+		if dumps == 3 {
+			conn.held = nil
+		}
+	}
+	plat.deleteFallbackRules()
+	if text := said.String(); conn.dumps != 3 || strings.Count(text, rulesLeftLine) != 1 || !strings.Contains(text, unix.EPERM.Error()) || strings.Contains(text, "fix=") {
+		t.Errorf("behind %d listings the delete logged %q, want 3 and one warning with %q and no fix", conn.dumps, text, unix.EPERM)
+	}
+}
+
 // A shell reads the name of a link in a command as the one word it is, whatever the name holds
 func TestSwitchRulesCommandQuotesTheNameOfALink(t *testing.T) {
 	for name, word := range map[string]string{
@@ -356,7 +375,7 @@ func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 }
 
 // Rules of the switch that stand without a chain are named one by one with the commands that delete them. A family where a command
-// would take another writer's rule gets none and is named, and where neither family has one the fix says why.
+// would take another writer's rule gets none and is named, and where neither family has one the fix says why, and not that it opens the host.
 func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {
 	plat, _ := killedKernel(DefaultProtocol, killedRules(false))
 	if alone, err := plat.rulesAlone(); alone != nil || err != nil {
@@ -380,7 +399,7 @@ func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {
 		{name: "none ahead", has: []string{openByHand, inIPv4, inIPv6}, lacks: []string{none, "no command"}},
 		{name: "one ahead in IPv4", ahead: []Family{FamilyIPv4}, has: []string{openByHand, inIPv6, hidden}, lacks: []string{"ip -4", none}},
 		{name: "one between two copies in IPv4", ahead: []Family{FamilyIPv4}, copied: true, has: []string{openByHand, inIPv6, hidden}, lacks: []string{"ip -4", none}},
-		{name: "one ahead in both families", ahead: []Family{FamilyIPv4, FamilyIPv6}, has: []string{none}, lacks: []string{"rule del", "no command"}},
+		{name: "one ahead in both families", ahead: []Family{FamilyIPv4, FamilyIPv6}, has: []string{none}, lacks: []string{openByHand, "rule del", "no command"}},
 	} {
 		plat, conn := killedKernel(DefaultProtocol, rules)
 		for _, family := range c.ahead {
