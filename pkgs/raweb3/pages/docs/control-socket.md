@@ -576,10 +576,12 @@ Each verb acts as follows:
   changes no address or route.
 - `redial` of a peer closes a direct session with it too, and leaves the
   sessions with the nodes in between, which carry the traffic from then on. A
-  direct session has no dialer. The next packet that
-  [asks for one](routing.md#direct-sessions) begins an attempt. The close starts
-  no [hold](routing.md#direct-neighbors), and one that runs goes on. The other
-  end counts it as a session that ended by itself.
+  direct session has no dialer. A packet that
+  [asks for one](routing.md#direct-sessions) begins an attempt again once 22
+  seconds have passed since the last exchange with that node, and one that comes
+  earlier leads to none. The close starts no
+  [hold](routing.md#direct-neighbors), and one that runs goes on. The other end
+  counts it as a session that ended by itself.
 
 `redial`, `rekey`, `debug probe` and `debug nat` refuse a call that names a peer
 and `--all`, and a call that names neither.
