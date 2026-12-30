@@ -43,6 +43,10 @@ Exit: its reconciler is disabled and could not finish withdrawing the exit: devi
 == down
 Exit        not ready, 0 in force, 0 pending, 2 paths, 1 defaults
 Exit: takes no exit until ranet3 up, since it is down, and its internet traffic leaves by its own uplink, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
+== down ahead of its first report
+Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
+Exit: takes no exit, and a kill switch may still refuse its internet traffic, was asked for east, the file's default
+Exit: it is down and has yet to withdraw the exit and its kill switch
 == down beside a rule of another run
 Exit        not ready, 0 in force, 1 pending, 2 paths, 1 defaults
 Exit: takes no exit until ranet3 up, since it is down, and a kill switch may still refuse its internet traffic, was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east
