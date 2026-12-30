@@ -551,7 +551,9 @@ func (s *sessionSet) take(path string, next *liveSession, contact time.Time, att
 	}
 	s.mu.Unlock()
 	if beside != nil {
-		s.finish(beside, s.close)
+		// next waits for no answer to this Delete, which a dead link never brings, and a reload and a stop find the close in closing
+		s.direct.parts(beside)
+		go s.finish(beside, s.close)
 	}
 	switch {
 	case !replaces:
