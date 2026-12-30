@@ -791,11 +791,14 @@ The daemon saves the choice in the file `exit` of
 and reboots and outranks `default`, so a reload that writes another `default`
 changes the exit only where no choice is saved. A reload to a file without
 `cap.exit` removes it. A start on one removes it once a pass of the reconciler
-has gone through with no error, or at once with no `cap.table`. A start that is
-refused, or whose passes fail, leaves it for the next start, and so does a node
-that stays down or whose reconciler stays disabled. A reload in between removes
-it as well, and one that brings `cap.exit` back does so even where that reload
-is then refused.
+has gone through with no error, or at once with no `cap.table`, also on a node
+that is down. A file that brings `cap.exit` back without `default` then gives
+direct egress. A start that is refused, or whose passes fail, leaves it for the
+next start, and so does a node with `cap.table` that stays down or whose
+reconciler stays disabled. An applied reload in between removes it as well. One
+that brings `cap.exit` back removes it ahead of its first table, even where a
+later step then refuses that reload, but leaves it where a check of the file or
+of its trust document refuses it before.
 
 A path's name is 1 to 64 letters, digits, `.`, `_` and `-`, starts with a letter
 or a digit, and is not `auto`, `default`, `direct` or `none`.
@@ -855,8 +858,9 @@ change is to direct egress. That is `ranet3 exit clear`, a file without
 `default` where no choice is saved, a file without `cap.exit`, or
 [a choice that is held](#a-choice-that-is-held) under `fallback = "uplink"`. The
 tun then steers to the old exit until the change is in. The next change,
-`ranet3 down` or a stop of the daemon ends that too. A reload that also lowers
-`link.mtu` below what the old path needs refuses the traffic at once.
+`ranet3 down`, `ranet3 disable reconciler` or a stop of the daemon ends that
+too. A reload that also lowers `link.mtu` below what the old path needs refuses
+the traffic at once.
 
 Direct egress and a file without `cap.exit` have no exit in the tun. On a change
 from either the host's own uplink carries, in each family, until a pass puts in
@@ -1018,8 +1022,10 @@ and not rules lead to an exit, it does. No restart is needed: behind a pass that
 failed the next ones come after 1, 2, 4, 8 and 16 seconds and then every
 `cap.table.reconcile`, 30 seconds where the file does not set it. No wait is
 longer than that interval, and a change in the mesh, the network or the kernel's
-routes ends one early. So the refusal lasts until the first pass that fails at
-no rule, and `ranet3 status` names what the last one failed at. There is one
+routes ends one early. So the refusal lasts until the first pass that puts in
+all its rules, on macOS its routes as well, with nothing left of a refused
+reload, and `ranet3 status` names what the last one failed at. A pass under
+`cap.table.sourced` that fails ahead of its rules is no such pass. There is one
 exception: where a refused reload could not put the table before it back, no
 pass ends the refusal. The next reload hands the table over again, even if the
 file is unchanged, and `ranet3 status` names the refused one until then.
@@ -3267,9 +3273,12 @@ the skipped count last until a delete succeeds. Meanwhile the member leaves by
 the utun as the route would, and traffic is forwarded as Babel selects.
 
 A family the tun holds no overlay address of is left out of the mode. Its routes
-keep mode off's form, scoped to the utun, and the family's traffic stays on the
-host's own routes. `status --long` and JSON `kernel.exit.unaddressed` name it.
-The change logs
+keep mode off's form, scoped to the utun. Where
+[the kill switch](#the-kill-switch-on-macos) is asked for, its rejects hold both
+families, so they refuse the family's unbound traffic, also while an exit is
+live. Under `fallback = "uplink"` that traffic stays on the host's own routes.
+`status --long` and JSON `kernel.exit.unaddressed` name the family. The change
+logs
 `kernel leaves a family out of the exit mode, the tun holding no overlay address of it`
 and records a `kernel.exit` event, as [watching it](#watching-it) lists. Where
 the utun holds no address of a family at all, in mode off as in a family the
@@ -3286,10 +3295,14 @@ that pass does not fail, and the reconciler logs
 `kernel could not list the tun's addresses, so it keeps what the last listing found`
 once until a listing answers.
 
-A reload that adds or removes `cap.exit`, or a family that gains or loses its
-overlay address, moves the routes on the next pass with no restart: the scoped
-routes out and the cover in, or the reverse. The reconciler removes before it
-installs, so the Mac's traffic leaves by its uplink in between.
+A reload or a [change of exit](#how-a-change-goes-in) that takes the node from
+direct egress or a file without `cap.exit` to an exit, or the other way, and a
+family that gains or loses its overlay address move the routes on the next pass
+with no restart: the scoped routes out and the cover in, or the reverse. The
+reconciler removes before it installs. Where the exit asks for the kill switch,
+its rejects refuse the Mac's unbound traffic in between. That traffic leaves by
+the uplink in between under `fallback = "uplink"`, and on the way to direct
+egress or to a file without `cap.exit`.
 
 In [mode 3](#mode-3-on-linux) the steered defaults hold the zero address, so
 they go in as the cover, and the path counts a family whose cover is in as
@@ -3453,8 +3466,9 @@ The switch's lifetime:
   and a reload to `"uplink"`, to direct egress or without `cap.exit` delete the
   rejects, and every stop deletes the holds. Where
   [the dump of the routing table they read](design/limits.md#dataplane-and-sockets)
-  fails, `ranet3 down`, `ranet3 disable reconciler` and the reload try again
-  later, and a stop leaves the rejects and the holds as `SIGKILL` does below.
+  fails, `ranet3 down`, `ranet3 disable reconciler`, `ranet3 exit clear` and the
+  reload try again later, and a stop leaves the rejects and the holds as
+  `SIGKILL` does below.
 - The stop a failed tun or
   [an unread antispoof request](reloading.md#prepublication-failures) causes
   leaves the rejects where Linux's leaves its chains, and the daemon exits 1 for
@@ -3647,12 +3661,12 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel leaves a link cap.exit forward matches out of the mode`                                                                                               | warn  | a `forward` entry matches the tun, `lo` or a default's link, once until it no longer                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `kernel no longer leaves a link cap.exit forward matched out of the mode`                                                                                     | info  | that link stopped being one of them, or stopped matching                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `kernel leaves a family out of the exit mode, the tun holding no overlay address of it`                                                                       | warn  | under `cap.exit`, the tun came to hold no overlay address of the `family`                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `kernel no longer leaves a family out of the exit mode`                                                                                                       | info  | the tun holds one again, `cap.exit` was removed or the reconciler withdrew                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `kernel no longer leaves a family out of the exit mode`                                                                                                       | info  | the tun holds one again, `cap.exit` was removed, the node went to direct egress or the reconciler withdrew                                                                                                                                                                                                                                                                                                                                                                                       |
 | `kernel is withdrawing the steered defaults`                                                                                                                  | warn  | in mode 3, a pass found a segment of the path unresolved, with `segment` and `verdict`, once until that changes                                                                                                                                                                                                                                                                                                                                                                                  |
 | `kernel resolved every segment of the selected exit path`                                                                                                     | info  | in mode 3, a pass found every segment resolved, with `installed`, the families whose steered default, or on macOS its zero-free cover, it left in the table, once until that changes                                                                                                                                                                                                                                                                                                             |
 | `the tun waits for the reconciler to apply the exit asked for`                                                                                                | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason. A larger MTU that alone still waits gives no such line, and a file without `cap.exit` has the next one                                                                                                                                                                                                                   |
-| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason. Once the table is in and the node waits for nothing else, only a reload reads such a pass and logs it                                                                                                                                       |
-| `the tun does not follow the exit asked for yet`                                                                                                              | warn  | a change to a file without `cap.exit` waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                                                                                                                                                                                                           |
+| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason. Once the table is in and the node waits for nothing else, only a reload, or `ranet3 exit use` and `ranet3 exit clear`, which such a node refuses, reads such a pass and logs it                                                             |
+| `the tun does not follow the exit asked for yet`                                                                                                              | warn  | a change to a file without `cap.exit`, a start on one or a refused reload of one waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                                                                                                                                                                |
 | `the tun follows the requested exit at mtu <bytes>`                                                                                                           | info  | the tun took the exit that a reload or a command asked for, or a larger MTU, once a pass had put it in where the reconciler runs. A start of the daemon, `up` and `enable reconciler` log it only where a line named what the exit waited for. Without `cap.exit` before and after, only a larger MTU logs it                                                                                                                                                                                    |
 | `the tun keeps its smaller mtu, retrying at the next pass`                                                                                                    | warn  | the device refused the larger MTU the exit in force allows, with the tun's `mtu`, the larger one as `waiting` and `err`, once for each answer of the device                                                                                                                                                                                                                                                                                                                                      |
 | `control: the exit choice is <outcome>`                                                                                                                       | info  | `ranet3 exit use` or `ranet3 exit clear` saved a choice or ended the saved one, with the choice as `exit`. At `warn`, with `err`, where that may not survive a crash                                                                                                                                                                                                                                                                                                                             |

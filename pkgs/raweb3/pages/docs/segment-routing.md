@@ -4,7 +4,7 @@
 title: "Segment routing"
 description: "Segment routing and steering, done in this process rather than in the kernel."
 created: 2026-09-21
-updated: 2026-12-22
+updated: 2026-12-30
 order: 60
 ---
 
@@ -40,8 +40,9 @@ on with `cap.transit` off too. It takes no table. The spelling is the one
 unchanged.
 
 Other nodes reach a SID through the mesh, so this node announces a prefix
-covering it under `cap.route`, and an `End` SID's own `/128` where a path of
-another node's `cap.exit.paths` names it, as
+covering it under `cap.route`, and an `End` SID's own `/128` where another
+node's exit path names it, from its `cap.exit.paths` or by
+`ranet3 exit use --sids`, as
 [the configuration reference](configuration-reference.md#capexit) gives. A SID
 may not be an address `cap.table` assigns to the tun, `localize` included. The
 daemon refuses that at load, because every packet to that address would be taken
