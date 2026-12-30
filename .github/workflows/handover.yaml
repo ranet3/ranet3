@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  NEWER: 94de437475878ae7c30a53fdf755f933eead9eb6
+  NEWER: e26bf8fa330424b601c04ae5599b26f5818d3774
   OLDER: bf24b6d042c7f13d8238b96e6188078f9ead8b0e
 
 jobs:
@@ -38,8 +38,8 @@ jobs:
         run: |
           nix build --accept-flake-config --out-link "$RUNNER_TEMP/newer" "github:$GITHUB_REPOSITORY/$NEWER#ranet3"
           nix build --accept-flake-config --out-link "$RUNNER_TEMP/older" "github:$GITHUB_REPOSITORY/$OLDER#ranet3"
-      # while a daemon runs, its kill switch refuses what this machine sends beyond its own network. The script takes the switch
-      # off ahead of its end
+      # no daemon has a kill switch or a default route from a mesh, so what this machine sends keeps its way while one runs. The
+      # script takes what a daemon leaves off this machine ahead of its end
       - name: Run
         timeout-minutes: 25
         run: |

@@ -6,20 +6,26 @@
 # what stands. Each build has to be of the commit named behind it.
 # handover.py selftest: holds the readers and the comparison over samples, on any system and without root
 #
-# Each case starts NEWER, stops it, starts OLDER, ends it, and starts and stops NEWER again. The second state of NEWER has to
-# equal its first one, and what it leaves behind its second stop what it left behind its first. Every difference is named by the
-# kind of record it stands in. NEWER stays up past a further pass of its reconciler and of its filter each time, since those are
-# what finds and mends a leftover.
-#   stopped  OLDER ends on SIGTERM
-#   killed   OLDER ends on SIGKILL, which has to leave its rejects, its anchor and its reference on pf, or the case shows nothing
-#   planted  as stopped, with a reject, an address and a pf rule nobody owns put in ahead of NEWER's second start. This case has
-#            to name all three and nothing else
-# A record holds the routes, the rejects on lo0, what pf holds, the addresses, the names in the node's directory, the warnings a
-# daemon has logged by then, and of a running one what its status says. It leaves out what changes by itself: ages, counters,
-# neighbors, scopes. OUT keeps each record, each log and the text of every program the records were read from.
+# Each case starts NEWER, has it save direct egress as its exit, stops it, starts OLDER, ends it, and starts and stops NEWER
+# again. The second state of NEWER has to equal its first one, what it leaves behind its second stop what it left behind its
+# first, and the saved choice has to hold the same bytes behind OLDER as ahead of it. Every difference is named by the kind of
+# record it stands in. Each build stays up past a further pass of its reconciler and of its filter, which find and mend a leftover.
+#   restarted  OLDER does not run, so NEWER takes over from itself
+#   stopped    OLDER ends on SIGTERM
+#   killed     OLDER ends on SIGKILL, which has to leave its rejects, its anchor and its reference on pf, or the case shows nothing
+#   written    as stopped, with the cap.exit block in OLDER's config too. OLDER has to say here that its kernel runs an exit mode,
+#              and in no other case
+#   planted    as stopped, with a reject, an address and a pf rule nobody owns put in ahead of NEWER's second start. This case has
+#              to name all three and nothing else
+# A record holds the routes, the rejects on lo0, what pf holds, the addresses, the names in the node's directory with the bytes of
+# its saved choice, the warnings a daemon has logged by then, and of a running one what its status says. It leaves out what changes
+# by itself: ages, counters, neighbors, scopes. OUT keeps each record, each log and the text of every program the records were read
+# from.
 #
-# The node is made up. Its addresses are from the documentation ranges, its keys are made here, and it dials nobody. Its
-# fallback is none, so while it runs this Mac's own traffic beyond its connected networks is refused.
+# The node is made up. Its addresses are from the documentation ranges, its keys are made here, and it dials nobody. NEWER's
+# config writes a cap.exit block that names the uplink as its fallback and nothing else. OLDER's leaves the block out, since the
+# block alone has that build take the exit its mesh selects. No mesh gives this node a default route, so this Mac's own traffic
+# keeps its way in every case, and written shows the mode and no traffic that follows it.
 #
 # Exits 0 where every case ends as it has to, 1 on a difference, and 2 where a case shows nothing or the script itself fails.
 import contextlib
@@ -41,25 +47,32 @@ ANCHOR = "com.apple/ranet3"
 PORT = 13000
 ADDRESSES = ("203.0.113.10/32", "3fff:a::10/128")
 OVERLAY = ("203.0.113.0/24", "3fff:a::/36")
-# the zero-free cover's keys, 8 of IPv4 and 10 of IPv6
-REJECTS = 18
+CASES = ("restarted", "stopped", "killed", "written", "planted")
 # the seconds a start has, a stop, as many as launchd gives one, the Mac to come to rest, a program to end, and the whole run, which
 # has to end ahead of its step in handover.yaml
 STARTED, STOPPED, SETTLED, CALLED, RUN = 90, 30, 60, 30, 20 * 60
-# how long NEWER stays up once it is ready, past the filter's pass every 5 s and the reconciler's every 30 s
+# how long a build stays up once it is ready, past the filter's pass every 5 s and the reconciler's every 30 s
 HELD = 35
 
 PLANTED = {"reject": "198.51.100.0/24", "address": "192.0.2.77", "rule": "com.apple/planted"}
-# what the first start has to put in place, and what a kill has to leave of it, beside the rejects
+# the refusing routes of the overlay, the only rejects a node without a kill switch puts in
+REFUSED = tuple(f"rejects: new: {'inet6' if ':' in prefix else 'inet'} {prefix} " for prefix in OVERLAY)
+# what the first start has to put in place, and what a kill has to leave of it
 STANDS = (
+    *REFUSED,
     f"pf: new: {ANCHOR} rules: ",
     *(f"pf: new: {ANCHOR} table overlay holds {prefix}" for prefix in OVERLAY),
     " references of ",
     "status: new: kernel.enabled = true",
     f"addresses: new: {TUN} inet 203.0.113.10 ",
     f"addresses: new: {TUN} inet6 3fff:a::10 ",
+    'status: new: exit.requested.kind = "none"',
+    'status: new: exit.applied.kind = "none"',
+    'status: new: exit.by = "choice"',
+    'status: new: exit.switch = "deleted"',
+    "state: new: exit holds ",
 )
-LEFT = ("rejects: new: ", *STANDS[:4], "state: new: pf.json records 1 references")
+LEFT = (*STANDS[:6], "state: new: pf.json records 1 references")
 
 
 class Run:
@@ -154,10 +167,11 @@ def read_warnings(text):
 
 
 def entries(name, value):
-    """value as an entry for each scalar and each member of a list in it, so a list that grew differs by what it gained alone"""
+    """value as an entry for each scalar and each member of a list in it, so a list that grew differs by what it gained alone. An
+    object with nothing in it is an entry too."""
     if value is None:
         return set()
-    if isinstance(value, dict):
+    if isinstance(value, dict) and value:
         return {entry for key, inner in value.items() for entry in entries(f"{name}.{key}", inner)}
     if isinstance(value, list):
         return {f"{name} holds {json.dumps(inner, sort_keys=True)}" for inner in value}
@@ -165,12 +179,18 @@ def entries(name, value):
 
 
 def read_status(status):
-    """what a running daemon says of its reconciler, its kill switch and its filter, without times and counters"""
+    """what a running daemon says of its reconciler, its exit and its filter, without counters and the times of its passes"""
     kernel, border = status["kernel"], status.get("antispoof") or {}
-    said = {f"kernel.{key}": kernel.get(key) for key in ("enabled", "disabled", "starting", "installed", "skipped", "held", "owed", "hold_pieces", "cover", "taken", "exit", "err")}
+    said = {f"kernel.{key}": kernel.get(key) for key in ("enabled", "disabled", "starting", "installed", "skipped", "held", "owed", "hold_pieces", "cover", "taken", "exit", "exit_path", "err")}
     said |= {f"antispoof.{key}": border.get(key) for key in ("where", "inside", "overlay", "carved", "ready", "unready", "installed", "err")}
-    said["tun"], said["mtu"] = status["tun"], status["mtu"]
+    # an older build says nothing of an exit beside its kernel
+    said["tun"], said["mtu"], said["exit"] = status["tun"], status["mtu"], status.get("exit")
     return {entry for key, value in said.items() for entry in entries(key, value)}
+
+
+def exit_mode(said):
+    """what read_status gave of the exit mode a kernel runs, nothing where it runs none"""
+    return sorted(entry for entry in said if entry.startswith("kernel.exit"))
 
 
 def read_passes(status):
@@ -233,9 +253,17 @@ def read_pf():
     return held
 
 
+def saved_choice(root):
+    """the bytes of the exit choice a node has saved, none where it has saved none"""
+    path = root / "state" / "exit"
+    return path.read_bytes() if path.exists() else b""
+
+
 def read_state(root):
-    """the names under a node's directory, its control socket's among them, and how many references its state records"""
+    """the names under a node's directory, its control socket's among them, its saved choice, and how many references its state records"""
     names = {str(path.relative_to(root)) for path in root.rglob("*")}
+    if choice := saved_choice(root):
+        names.add(f"exit holds {choice!r}")
     record = root / "state" / "pf.json"
     if record.exists():
         names.add(f"pf.json records {len(json.loads(record.read_text() or '{}').get('held') or [])} references")
@@ -293,8 +321,7 @@ class Node:
         nodes = [{"endpoints": [{"address": address, "family": "ip4", "id": "0", "port": PORT}], "key": public[name], "name": f"example/{name}"} for name, address in (("gateway", "192.0.2.1"), ("laptop", "192.0.2.2"))]
         (root / "document.json").write_text(json.dumps({"nodes": nodes}, separators=(",", ":"), sort_keys=True))
         ranet3("trust", "init", "document.json", "--mesh", "example", "--key", "authority.pem", "--backup", "backup", "--out", "trust.cose")
-        (root / "config.toml").write_text(
-            f"""node = "example/laptop"
+        config = f"""node = "example/laptop"
 overlay = {json.dumps(OVERLAY)}
 
 [auth]
@@ -310,19 +337,18 @@ endpoints = [{{ serial = "0", family = "ip4" }}]
 
 [cap.table]
 addresses = {json.dumps(ADDRESSES)}
-
-[cap.exit]
-fallback = "none"
 """
-        )
+        (root / "plain.toml").write_text(config)
+        (root / "exit.toml").write_text(config + '\n[cap.exit]\nfallback = "uplink"\n')
 
-    def start(self, binary, log, held=0):
-        """the record of the daemon, which self.daemon is from here on, and the seconds it took to say that its reconciler, its kill switch
-        and its filter are in place. With held it stays up as long before the record, and past a further pass of both."""
+    def start(self, binary, config, log, choose=False):
+        """the record of the daemon, which self.daemon is from here on, and the seconds it took to say that its reconciler, its exit and
+        its filter are in place. With choose it saves direct egress then. It stays up for HELD before the record, and past a further
+        pass of both."""
         begun = time.monotonic()
         with open(log, "wb") as out:
             self.daemon = subprocess.Popen(
-                [binary, "daemon", "--config", self.root / "config.toml", "--state-dir", self.state, "--control", self.control, "--log-level", "info"],
+                [binary, "daemon", "--config", self.root / config, "--state-dir", self.state, "--control", self.control, "--log-level", "info"],
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
@@ -342,11 +368,22 @@ fallback = "none"
 
         passes = read_passes(wait(ready, "was not ready"))
         up = time.monotonic()
-        if held:
-            wait(lambda now: time.monotonic() >= up + held and moved(passes, read_passes(now)), "ran no further pass of both its reconciler and its filter")
+        if choose:
+            self.clear_exit(binary)
+            passes = read_passes(wait(ready, "was not ready with its choice"))
+        since = time.monotonic()
+        wait(lambda now: time.monotonic() >= since + HELD and moved(passes, read_passes(now)), "ran no further pass of both its reconciler and its filter")
         record = settled(lambda: read_mac(self.root) | {"status": read_status(self.ask(binary)), "warnings": read_warnings(log.read_text(errors="replace"))}, "the running daemon")
         self.lives(log)
         return record, up - begun
+
+    def clear_exit(self, binary):
+        """has the running daemon take direct egress, which it has to call applied and saved"""
+        said = call(binary, "exit", "clear", "--json", "--control", str(self.control), check=False)
+        with contextlib.suppress(json.JSONDecodeError):
+            if json.loads(said).get("exit") == {"state": "applied", "record": "saved"}:
+                return
+        raise Nothing(f"the newer build did not save direct egress, exit clear answered {said.strip()!r}")
 
     def lives(self, log):
         if self.daemon.poll() is not None:
@@ -365,8 +402,9 @@ class Refused(Exception):
 
 def ready(status):
     kernel, border = status.get("kernel") or {}, status.get("antispoof") or {}
-    fallback = ((kernel.get("exit") or {}).get("fallback") or {}).get("state")
-    return bool(kernel.get("pass_at")) and not kernel.get("starting") and not kernel.get("err") and border.get("ready") is True and fallback == "holding"
+    # a build that says nothing of an exit beside its kernel has none to wait for
+    in_place = (status.get("exit") or {"verified": True}).get("verified") is True
+    return bool(kernel.get("pass_at")) and not kernel.get("starting") and not kernel.get("err") and border.get("ready") is True and in_place
 
 
 def end(daemon, by):
@@ -394,7 +432,7 @@ def clear(before, state, records):
         with contextlib.suppress(RuntimeError, OSError):
             call(*args, check=False)
 
-    # the rejects go first, since one that stays keeps the results on this Mac, and those the records saw where the table cannot be read
+    # the rejects go first, since a kill switch's would keep the results on this Mac, and those the records saw where the table cannot be read
     rejects = set().union(*(record["rejects"] for record in records.values()))
     with contextlib.suppress(RuntimeError, OSError):
         rejects |= read_table()[1]
@@ -416,9 +454,9 @@ def play(name, newer, older, root, out, found, told):
     before = settled(lambda: read_mac(root), "this Mac ahead of the case")
     records = {"0-before": before}
 
-    def turn(step, binary, by, held=0):
+    def turn(step, binary, config, by, choose=False):
         log = out / f"{step}.log"
-        running, took = node.start(binary, log, held)
+        running, took = node.start(binary, config, log, choose)
         records[f"{step}-running"] = running
         asked = time.monotonic()
         code = end(node.daemon, by)
@@ -429,27 +467,42 @@ def play(name, newer, older, root, out, found, told):
         return running, left, code
 
     try:
-        first, first_left, _ = turn("1-newer", newer, signal.SIGTERM, HELD)
-        missing = lacking(STANDS, differences(before, first))
-        if missing or len(first["rejects"] - before["rejects"]) < REJECTS or "Status: Enabled" not in first["pf"]:
-            raise Nothing(f"the first start did not put in place what the case compares, {len(first['rejects'] - before['rejects'])} rejects of {REJECTS} and none of {missing}")
+        first, first_left, _ = turn("1-newer", newer, "exit.toml", signal.SIGTERM, choose=True)
+        put = differences(before, first)
+        missing = lacking(STANDS, put)
+        beside = [line for line in put if line.startswith("rejects: new: ") and not any(mark in line for mark in REFUSED)] + exit_mode(first["status"])
+        if missing or beside or "Status: Enabled" not in first["pf"]:
+            raise Nothing(f"the first start did not put in place what the case compares, none of {missing}, and beside it {beside}")
+        told.append(f"the newer build said {'; '.join(sorted(entry for entry in first['status'] if entry.startswith('exit.')))}")
+        saved = saved_choice(root)
+        if f"exit holds {saved!r}" not in first["state"]:
+            raise Nothing(f"the newer build's first stop left {saved!r} of the choice it had saved")
         left = differences(before, first_left)
         told += [f"the newer build left {line}" for line in left]
         if kept := [line for line in left if not line.startswith(("state: ", "warnings: "))]:
             raise Nothing(f"the newer build's first stop left this Mac changed, so nothing behind it starts on a clean one: {'; '.join(kept)}")
-        old, old_left, code = turn("2-older", older, signal.SIGKILL if name == "killed" else signal.SIGTERM)
-        told += [f"beside the newer build the older one ran with {line}" for line in differences(first, old)]
-        left = differences(first_left, old_left)
-        told += [f"the older build left {line}" for line in left]
-        if name == "killed":
-            if code != -signal.SIGKILL:
-                raise Nothing(f"the older build ended with {code}, not by the kill")
-            if missing := lacking(LEFT, left):
-                raise Nothing(f"the kill left none of {missing}, so less stood in the way of the start behind it than a kill leaves")
+        if name != "restarted":
+            old, old_left, code = turn("2-older", older, "exit.toml" if name == "written" else "plain.toml", signal.SIGKILL if name == "killed" else signal.SIGTERM)
+            told += [f"beside the newer build the older one ran with {line}" for line in differences(first, old)]
+            left = differences(first_left, old_left)
+            told += [f"the older build left {line}" for line in left]
+            mode = exit_mode(old["status"])
+            told.append(f"the older build {'with' if name == 'written' else 'without'} the block said of an exit mode: {'; '.join(mode) or 'nothing'}")
+            if bool(mode) != (name == "written"):
+                found.append(f"exit mode: the older build said {mode}")
+            if (behind := saved_choice(root)) != saved:
+                found.append(f"saved choice: {saved!r} ahead of the older build and {behind!r} behind it")
+            else:
+                told.append(f"the saved choice is the same {len(saved)} bytes behind the older build, {saved!r}")
+            if name == "killed":
+                if code != -signal.SIGKILL:
+                    raise Nothing(f"the older build ended with {code}, not by the kill")
+                if missing := lacking(LEFT, left):
+                    raise Nothing(f"the kill left none of {missing}, so less stood in the way of the start behind it than a kill leaves")
         if name == "planted":
             plant()
         try:
-            second, second_left, _ = turn("3-newer", newer, signal.SIGTERM, HELD)
+            second, second_left, _ = turn("3-newer", newer, "exit.toml", signal.SIGTERM)
         except Refused as refused:
             found.append(f"start: the second start of the newer build failed: {refused}")
         else:
@@ -489,7 +542,7 @@ def run(newer, newer_commit, older, older_commit, out):
     # root's own home, since a control socket goes under directories root alone may write
     base = Path(tempfile.mkdtemp(dir="/private/var/root"))
     try:
-        for name in ("stopped", "killed", "planted"):
+        for name in CASES:
             print(f"== {name}", flush=True)
             directory = out / name
             directory.mkdir()
@@ -514,11 +567,11 @@ def run(newer, newer_commit, older, older_commit, out):
                 break
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    for name in ("stopped", "killed", "planted"):
+    for name in CASES:
         print(f"{name}: {verdicts.get(name, 'did not run')}")
     if any(verdict.startswith("red") for verdict in verdicts.values()):
         return 1
-    return 0 if len(verdicts) == 3 and all(verdict.startswith("green") for verdict in verdicts.values()) else 2
+    return 0 if len(verdicts) == len(CASES) and all(verdict.startswith("green") for verdict in verdicts.values()) else 2
 
 
 def selftest():
@@ -570,6 +623,13 @@ utun77: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1400
     status["kernel"]["exit"]["fallback"]["public"] = ["192.0.2.77/32"]
     assert differences({"status": alone}, {"status": read_status(status)}) == ['status: new: kernel.exit.fallback.public holds "192.0.2.77/32"'], alone
     assert 'antispoof.overlay holds "203.0.113.0/24"' in alone and len(alone) == 5, alone
+    # a mode with nothing to tell of is an empty object, and still a mode
+    assert exit_mode(alone) == ['kernel.exit.fallback.state = "holding"'], alone
+    status["kernel"], status["exit"] = {"exit": {}, "exit_path": {"state": "up"}}, {"requested": {"kind": "none"}, "verified": True}
+    assert exit_mode(read_status(status)) == ["kernel.exit = {}", 'kernel.exit_path.state = "up"'], read_status(status)
+    assert {'exit.requested.kind = "none"', "exit.verified = true"} <= read_status(status), read_status(status)
+    status["kernel"] = {"enabled": True}
+    assert exit_mode(read_status(status)) == [], read_status(status)
     first = {"rejects": {"a"}, "pf": {"b"}, "addresses": set()}
     assert differences(first, {"rejects": {"a"}, "pf": {"b"}, "addresses": set()}) == []
     assert differences(first, {"rejects": {"a", "c"}, "pf": set(), "addresses": set()}) == ["pf: gone: b", "rejects: new: c"]
@@ -577,9 +637,9 @@ utun77: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1400
     assert unnamed(planted) == ([], [])
     assert unnamed(planted[1:]) == (["reject"], [])
     assert unnamed([*planted, "running: routes: gone: x"]) == ([], ["running: routes: gone: x"])
-    assert not ready({}) and not ready({"kernel": {"pass_at": "x"}, "antispoof": {"ready": True}})
-    up = {"kernel": {"pass_at": "x", "exit": {"fallback": {"state": "holding"}}}, "antispoof": {"ready": True}}
-    assert ready(up) and not ready(up | {"kernel": up["kernel"] | {"err": "x"}})
+    up = {"kernel": {"pass_at": "x"}, "antispoof": {"ready": True}}
+    assert ready(up) and not ready({}) and not ready(up | {"antispoof": {}}) and not ready(up | {"kernel": up["kernel"] | {"err": "x"}})
+    assert ready(up | {"exit": {"verified": True}}) and not ready(up | {"exit": {"verified": False}}) and not ready(up | {"exit": {"by": "choice"}})
     assert moved(["a", "b"], ["c", "d"]) and not moved(["a", "b"], ["c", "b"]) and not moved([None, None], read_passes({})), "passes"
     assert lacking(("a: new: ", "x"), ["a: new: b", "c: gone: d"]) == ["x"]
     assert judge("killed", [], "") == "green" and judge("planted", planted, "") == "green, red as it has to be"
