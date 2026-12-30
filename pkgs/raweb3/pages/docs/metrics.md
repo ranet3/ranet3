@@ -334,7 +334,7 @@ from startup, at 0 on a node that refused nothing for it, and their sum is the
 | `endpoint`       | IKE datagrams whose source, or the address they reached, would not read into an address to answer them at                                                                                                 |
 | `oversize`       | IKE packets of the exchange before a [direct session](routing.md#direct-sessions) past 1280 octets, the most this node sends into the mesh                                                                |
 | `tag`            | IKE datagrams on a link from the address an attempt at a direct session expects, whose tag does not hold                                                                                                  |
-| `interface`      | first requests of a dial an attempt at a direct session expects, each copy too, that came in on an interface [`link.direct.exclude`](routing.md#interfaces-left-out) matches                              |
+| `interface`      | first requests of a dial an attempt at a direct session expects, each copy ahead of the handshake too, that came in on an interface [`link.direct.exclude`](routing.md#interfaces-left-out) matches       |
 
 ## Dropped on receive
 

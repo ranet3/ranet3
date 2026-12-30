@@ -641,6 +641,57 @@ func TestAttemptTakesOneCorrectedGroup(t *testing.T) {
 	})(t)
 }
 
+// once the corrected request began the handshake, a copy of the refused one draws nothing, and neither it nor an interface left out from then on ends the handshake
+func TestHandshakeGoesOnBehindLateCopies(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		var excluded atomic.Bool
+		l := newLink(t, false, func(cfg *ResponderConfig) { cfg.Excluded = func(int) bool { return excluded.Load() } })
+		l.h.lists.Store(&Suites{kex: []kexEntry{{group: DH_CURVE25519}, {group: DH_ECP_256}}})
+		requests, answers := l.tapped()
+		// the answer to the corrected request is lost once, so the dial sends that request again
+		l.setRule(func(c crossing) error {
+			if c.from == linkFar && !excluded.Load() && len(l.sent) == 2 {
+				return errLost
+			}
+			return nil
+		})
+		ended := l.attempt(t, t.Context())
+		cfg := l.config()
+		cfg.Suites = func() Suites { return Suites{kex: []kexEntry{{group: DH_ECP_256}, {group: DH_CURVE25519}}} }
+		dialed := make(chan error, 1)
+		var near *Session
+		go func() {
+			session, err := InitiateContext(t.Context(), cfg)
+			near = session
+			dialed <- err
+		}()
+		synctest.Wait()
+		if len(requests()) != 2 || len(answers()) != 2 {
+			t.Fatalf("%d requests and %d answers left, want two of each", len(requests()), len(answers()))
+		}
+		excluded.Store(true)
+		if err := l.mux(linkNear, linkFar).SendIKE(requests()[0]); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(answers()) != 2 {
+			t.Errorf("a late copy of the refused request drew %d answers, want none", len(answers())-2)
+		}
+		if err := <-dialed; err != nil {
+			t.Fatal(err)
+		}
+		defer near.Mux().Close()
+		far := <-ended
+		if far.err != nil {
+			t.Fatal(far.err)
+		}
+		defer far.session.Mux().Close()
+		if !bytes.Equal(requests()[1], requests()[3]) || !bytes.Equal(answers()[1], answers()[2]) {
+			t.Error("the corrected request sent again or the answer it drew differs from the first")
+		}
+	})(t)
+}
+
 // an attempt takes one handshake and refuses one group, so a second request in such a group, a refused offer, a handshake a stranger to the exchange starts with the secret and one that led to a session each end it, and a tagged request after draws nothing
 func TestAttemptTakesOneHandshake(t *testing.T) {
 	refusal := func(t *testing.T, answer []byte, mac []byte, l *link) NotifyType {

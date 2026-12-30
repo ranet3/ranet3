@@ -74,7 +74,7 @@ type stopReason int
 
 const (
 	notStopped stopReason = iota
-	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves, or link.direct.exclude match its interface
+	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude match its interface
 	byForbidden
 	// byLostAddress has this host lose the address of its end or have none left to name, or the link under it go down
 	byLostAddress

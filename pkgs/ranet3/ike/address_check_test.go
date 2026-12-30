@@ -787,6 +787,7 @@ func TestAnswerToACheckIsJudged(t *testing.T) {
 		{name: "an error and another COOKIE2", answer: func([]byte) []RawPayload { return []RawPayload{unknownError, cookieOf(1, 16)} }, away: checkCloses, home: checkCloses, late: checkCloses},
 		{name: "an unsupported critical payload", answer: func([]byte) []RawPayload { return []RawPayload{unsupportedCritical} }, away: checkEnds, home: checkEnds, late: checkEnds},
 		{name: "an unsupported critical payload and another COOKIE2", answer: func([]byte) []RawPayload { return []RawPayload{unsupportedCritical, cookieOf(1, 16)} }, away: checkCloses, home: checkCloses, late: checkCloses},
+		{name: "INVALID_SYNTAX and an unsupported critical payload", answer: func([]byte) []RawPayload { return []RawPayload{notifyOf(N_INVALID_SYNTAX, nil), unsupportedCritical} }, away: checkEnds, home: checkEnds, late: checkEnds},
 		{name: "INVALID_SYNTAX and another COOKIE2", answer: func([]byte) []RawPayload { return []RawPayload{notifyOf(N_INVALID_SYNTAX, nil), cookieOf(1, 16)} }, away: checkIsFatal, home: checkIsFatal, late: checkIsFatal},
 		{name: "none from a peer that did not announce it", answer: func([]byte) []RawPayload { return nil }, away: checkMoves, home: checkIgnored, late: checkEnds, unannounced: true},
 		{name: "one from a peer that did not announce it", answer: func([]byte) []RawPayload { return []RawPayload{cookieOf(1, 16)} }, away: checkMoves, home: checkIgnored, late: checkEnds, unannounced: true},

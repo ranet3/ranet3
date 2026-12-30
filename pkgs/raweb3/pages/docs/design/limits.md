@@ -1799,6 +1799,9 @@ key of their own. Each takes about 0.2 MB with 1 receive worker and 0.4 MB with
 - A direct session needs addresses of one network at both ends. It passes no
   NAT, and 2 nodes that see each other only in different prefixes stay on their
   other path.
+- The half-open SA of an attempt on a link holds its place until the handshake
+  ends. That of an exchange holds it until this node has counted the exchange
+  under 1 of the first 2 limits or closed it.
 - The nodes on the path of an exchange read the headers of its IKE messages, and
   none of the addresses it names.
 - A node that restarts within 10 seconds of its last exchange with a node, or
