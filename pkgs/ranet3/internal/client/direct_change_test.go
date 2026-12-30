@@ -103,6 +103,56 @@ func TestSessionFollowsItsLink(t *testing.T) {
 	}
 }
 
+// no attempt starts from an IPv4 address that two interfaces hold on darwin, in either role, and one starts from another address where there is one
+func TestAttemptLeavesOutAddressOfTwoInterfaces(t *testing.T) {
+	const twice, once, six = "192.0.2.7/24", "192.0.2.9/24", "3fff:1::7/64"
+	for name, test := range map[string]struct {
+		links map[string]fakeLink
+		// linux names the interface of each send
+		linux    bool
+		excludes []string
+		// from is the address and the interface of the session, and none is held where it is empty
+		from, on string
+	}{
+		"another address beside it":       {links: map[string]fakeLink{"lan": link(1, sharedLink, twice), "wlan": link(2, sharedLink, twice, once)}, from: once, on: "wlan"},
+		"another interface":               {links: map[string]fakeLink{"lan": link(1, sharedLink, twice), "usb": link(3, sharedLink, once), "wlan": link(2, sharedLink, twice)}, from: once, on: "usb"},
+		"one of the two is excluded":      {links: map[string]fakeLink{"lan": link(1, sharedLink, twice), "usb": link(3, sharedLink, once), "wlan": link(2, sharedLink, twice)}, excludes: []string{"wlan"}, from: once, on: "usb"},
+		"no other address":                {links: map[string]fakeLink{"lan": link(1, sharedLink, twice), "wlan": link(2, sharedLink, twice)}},
+		"an IPv6 address of two":          {links: map[string]fakeLink{"lan": link(1, sharedLink, six), "wlan": link(2, sharedLink, six)}, from: six, on: "lan"},
+		"an IPv4 address of two on linux": {links: map[string]fakeLink{"lan": link(1, sharedLink, twice), "wlan": link(2, sharedLink, twice, once)}, linux: true, from: twice, on: "lan"},
+	} {
+		for which, role := range []string{"asks", "is asked"} {
+			t.Run(name+", the node "+role, bubble.Run(func(t *testing.T) {
+				m := newDirectMesh(t, nodeSpecs(2)...)
+				near, far, holder := m.nodes[0], m.nodes[1], m.nodes[which]
+				holder.direct.oneHolder = !test.linux
+				m.setLinks(holder, test.links)
+				m.link.Arrive(holder.hub, test.links[test.on].index)
+				holder.excludes(test.excludes...)
+				m.runs(t)
+				near.wants(far.in6())
+				if test.from == "" {
+					after(time.Now(), 25*time.Second)
+					if near.directWith(far.id) != nil || far.directWith(near.id) != nil {
+						t.Error("a session is held")
+					}
+				} else {
+					at, answered := paired(t, near, far)
+					want := directLink{test.on, test.links[test.on].index, netip.MustParsePrefix(test.from).Addr()}
+					if got := []*liveSession{at, answered}[which].direct.attempt.link; got != want {
+						t.Errorf("the session is at %v, want %v", got, want)
+					}
+				}
+				holder.sessions.mu.Lock()
+				defer holder.sessions.mu.Unlock()
+				if lost := holder.direct.counted.results[stopResults[byLostAddress]]; lost != 0 {
+					t.Errorf("%d attempts count as ended by the network", lost)
+				}
+			}))
+		}
+	}
+}
+
 // an attempt ends as its link goes down, though the interface keeps the address and is up again before the next message
 // so a link was up from the choice of its addresses to the registration of the session on it, and the speaker has no loss to hear of there
 func TestAttemptEndsAsItsLinkGoesDown(t *testing.T) {
