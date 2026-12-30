@@ -414,10 +414,11 @@ func (s *Speaker) setConfigLocked(cfg Config, now time.Time, clock time.Duration
 
 // AddPeer registers the session peer as a neighbor, remote being the identity its IKE_AUTH proved, which selects its cap.babel cost.extra
 func (s *Speaker) AddPeer(peer *netstack.Peer, remote identity.Identity) *PeerHandle {
-	return s.addPeer(peer, remote, nil)
+	return s.addPeer(peer, remote, nil, 0)
 }
 
-func (s *Speaker) addPeer(peer *netstack.Peer, remote identity.Identity, direct *directLink) *PeerHandle {
+// addPeer takes hello for a direct neighbor alone
+func (s *Speaker) addPeer(peer *netstack.Peer, remote identity.Identity, direct *directLink, hello time.Duration) *PeerHandle {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := &neighborState{peer: peer, identity: remote, direct: direct,
@@ -429,6 +430,9 @@ func (s *Speaker) addPeer(peer *netstack.Peer, remote identity.Identity, direct 
 		}
 		if direct != nil {
 			s.attachDirect(n, now)
+			if n.sendHello = hello; hello != 0 {
+				n.nextHello = s.phaseLocked(n, hello, now)
+			}
 		}
 	}
 	s.chargeLocked(n)

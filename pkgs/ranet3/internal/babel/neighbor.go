@@ -52,8 +52,8 @@ type neighborState struct {
 	// between two intervals.
 	helloSeqno uint16
 	// sendHello is the interval of the Hellos and IHUs this node sends the
-	// neighbor where it has one of its own, see PeerHandle.SetHelloInterval,
-	// and zero where it takes the speaker's.
+	// neighbor where it has one of its own, see PeerHandle.SetHelloInterval
+	// and Speaker.AddDirectPeer, and zero where it takes the speaker's.
 	sendHello time.Duration
 	// holdPeriod is, after the interval grew, the shorter one the neighbor may
 	// still hold this node by, and zero otherwise. Its Hellos name the longer

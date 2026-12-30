@@ -197,7 +197,7 @@ func BenchmarkDirectNeighbor(b *testing.B) {
 			s.SetDirectOwners(directIdentity(0), signedOwners(b, 1))
 			s.Originate(clockReadKey(2).dest)
 			peer := newTestPeer(b, "direct", nil)
-			h := s.AddDirectPeer(peer.Peer, directIdentity(1))
+			h := s.AddDirectPeer(peer.Peer, directIdentity(1), 0)
 			b.Cleanup(h.Close)
 			makeNeighborReachable(h.state)
 			directUpdate(s, h.state, clockReadKey(1), 0, s.clock.now())

@@ -25,7 +25,7 @@ import (
 // a session that is forbidden counts under a cause of its own and starts no hold
 func TestMetricsCountForbiddenDirectSessions(t *testing.T) {
 	c := testClient(t)
-	h := c.speaker.AddDirectPeer(sinkPeer(t, "direct"), directThird)
+	h := c.speaker.AddDirectPeer(sinkPeer(t, "direct"), directThird, 0)
 	t.Cleanup(h.Close)
 	for _, count := range []string{"0", "1"} {
 		var out strings.Builder

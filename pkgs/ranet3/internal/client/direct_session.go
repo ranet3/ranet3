@@ -42,16 +42,14 @@ type directSpeaker interface {
 	HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool)
 	// SetDirectOwners has the speaker take the addresses each node owns from x, and drops what routes that takes away before it returns
 	SetDirectOwners(local identity.Identity, x *trustdoc.Index)
-	// AddDirectPeer makes peer a neighbor that brings routes to the addresses remote's node owns alone
-	AddDirectPeer(peer *netstack.Peer, remote identity.Identity) directHandle
+	// AddDirectPeer makes peer a neighbor that brings routes to the addresses remote's node owns alone, and each Hello to it names the interval hello
+	AddDirectPeer(peer *netstack.Peer, remote identity.Identity, hello time.Duration) directHandle
 }
 
 // directHandle has the calls on such a neighbor
 type directHandle interface {
 	// Close may come more than once
 	Close()
-	// SetHelloInterval sends a Hello on the caller's goroutine
-	SetHelloInterval(interval time.Duration) error
 	// HoldsOwnedRoute reports whether the neighbor's session brought a route to an address its node owns that is finite and has not expired, in use or not
 	HoldsOwnedRoute() bool
 	// DirectStat counts those addresses and tells how the last loss of the link holds them back
@@ -66,8 +64,8 @@ type directHandle interface {
 // babelSpeaker is the speaker of a node as its direct sessions call it
 type babelSpeaker struct{ *babel.Speaker }
 
-func (s babelSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity) directHandle {
-	return s.Speaker.AddDirectPeer(peer, remote)
+func (s babelSpeaker) AddDirectPeer(peer *netstack.Peer, remote identity.Identity, hello time.Duration) directHandle {
+	return s.Speaker.AddDirectPeer(peer, remote, hello)
 }
 
 // directPath names the direct sessions of local with peer, whichever endpoints and family each has, so no configured session goes by it
@@ -112,7 +110,7 @@ func (d *direct) register(live *liveSession) {
 	direct := live.direct
 	// carries lets the first packet through, so this comes ahead of it
 	direct.peer.SetDirect()
-	direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer)
+	direct.neighbor = d.speaker.AddDirectPeer(direct.peer, live.peer, directHello)
 	// the link has not gone down since the attempt has it, which would have ended that
 	direct.neighbor.MarkLinkUp()
 	direct.carries.Store(true)
@@ -144,9 +142,6 @@ func (d *direct) watch(path string, live *liveSession) {
 		case <-time.After(wait):
 			return true
 		}
-	}
-	if err := direct.neighbor.SetHelloInterval(directHello); err != nil {
-		slog.Warn(fmt.Sprintf("peer %s: %v", path, err))
 	}
 	if !after(routeWait) {
 		return

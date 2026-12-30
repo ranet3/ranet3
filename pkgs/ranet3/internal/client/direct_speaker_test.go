@@ -632,7 +632,7 @@ func TestDirectNeighborsHoldBoundedMemory(t *testing.T) {
 	before := heapHeld()
 	for i, peer := range peers {
 		id := nodeSpec(i + 1).id
-		handle := babelSpeaker{speaker}.AddDirectPeer(peer, id)
+		handle := babelSpeaker{speaker}.AddDirectPeer(peer, id, 0)
 		t.Cleanup(handle.Close)
 		handle.MarkLinkUp()
 		for host := range hosts {

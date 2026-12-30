@@ -52,7 +52,7 @@ func directSpeaker(t tester) (*Speaker, *PeerHandle, *neighborState) {
 	}
 	peer := newHeldPeer(t, "direct", nil)
 	s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
-	h := s.AddDirectPeer(peer.Peer, directIdentity(1).At("0"))
+	h := s.AddDirectPeer(peer.Peer, directIdentity(1).At("0"), 0)
 	t.Cleanup(h.Close)
 	r := s.AddPeer(newHeldPeer(t, "transit", nil).Peer, identity.Identity{})
 	t.Cleanup(r.Close)
@@ -307,7 +307,7 @@ func TestDirectChangesLeaveTheTransitIncumbentAndCheckFeasibility(t *testing.T) 
 
 func TestDirectReplacedHandleCannotChangeTheNewSession(t *testing.T) {
 	s, h, _ := directSpeaker(t)
-	replacement := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity)
+	replacement := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity, 0)
 	defer replacement.Close()
 	h.Unselect(LinkDown)
 	h.MarkLinkUp()
@@ -326,7 +326,7 @@ func TestDirectReplacedHandleCannotChangeTheNewSession(t *testing.T) {
 
 func addDirectPath(t tester, s *Speaker, id string, remote identity.Identity) *PeerHandle {
 	t.Helper()
-	h := s.AddDirectPeer(newHeldPeer(t, id, nil).Peer, remote)
+	h := s.AddDirectPeer(newHeldPeer(t, id, nil).Peer, remote, 0)
 	t.Cleanup(h.Close)
 	renewDirect(s, h.state, 1)
 	return h
@@ -339,7 +339,7 @@ func TestDirectTimeoutAtDetach(t *testing.T) {
 				now := directClock(t)
 				s, h, transit := directSpeaker(t)
 				if loss == "never up" {
-					h = s.AddDirectPeer(newHeldPeer(t, "cold", nil).Peer, h.state.identity)
+					h = s.AddDirectPeer(newHeldPeer(t, "cold", nil).Peer, h.state.identity, 0)
 					t.Cleanup(h.Close)
 				}
 				n := h.state
@@ -944,7 +944,7 @@ func TestDirectRouteEndsWhenAnAdvertisementPassesIt(t *testing.T) {
 // the first one was, and the next pass weighs that route and a second direct one.
 func TestAdvertisementPastTheDirectRouteLeavesTheOrdinaryChoiceAlone(t *testing.T) {
 	s, h, transit := directSpeaker(t)
-	second, other := s.AddDirectPeer(newHeldPeer(t, "second", nil).Peer, h.state.identity), s.AddPeer(newHeldPeer(t, "other", nil).Peer, identity.Identity{})
+	second, other := s.AddDirectPeer(newHeldPeer(t, "second", nil).Peer, h.state.identity, 0), s.AddPeer(newHeldPeer(t, "other", nil).Peer, identity.Identity{})
 	defer second.Close()
 	defer other.Close()
 	for _, n := range []*neighborState{second.state, other.state} {
@@ -1652,7 +1652,7 @@ func TestDirectRefusedHelloCannotProveReadiness(t *testing.T) {
 	s, _, _ := directSpeaker(t)
 	var refusing atomic.Bool
 	peer := refusablePeer(t, "refusing", &refusing)
-	h := s.AddDirectPeer(peer.Peer, directIdentity(1))
+	h := s.AddDirectPeer(peer.Peer, directIdentity(1), 0)
 	defer h.Close()
 	h.Unselect(LinkDown)
 	h.MarkLinkUp()
@@ -1923,7 +1923,7 @@ func TestDirectSeqnoRequestThroughReceive(t *testing.T) {
 	s.SetDirectOwners(directIdentity(0), signedOwners(t, 1))
 	direct := newHeldPeer(t, "direct", nil)
 	other := newHeldPeer(t, "other", nil)
-	h := s.AddDirectPeer(direct.Peer, directIdentity(1))
+	h := s.AddDirectPeer(direct.Peer, directIdentity(1), 0)
 	defer h.Close()
 	q := s.AddPeer(other.Peer, identity.Identity{})
 	defer q.Close()
@@ -2096,7 +2096,7 @@ func TestDirectRecoveryEndsStarvationRetries(t *testing.T) {
 		adv.metric = 0
 		s.routes.update(h.state, key, adv, directInterval, now)
 		if alternative {
-			r := s.addPeer(newHeldPeer(t, "alternative", nil).Peer, h.state.identity, &directLink{})
+			r := s.addPeer(newHeldPeer(t, "alternative", nil).Peer, h.state.identity, &directLink{}, 0)
 			t.Cleanup(r.Close)
 			makeNeighborReachable(r.state)
 			r.state.reportedCost = h.state.reportedCost + 1
@@ -2308,7 +2308,7 @@ func TestDirectIHUExpiryDoesNotStartHold(t *testing.T) {
 
 func TestDirectLimitCountsEveryRefusalAndSpacesEventsByPeer(t *testing.T) {
 	s, h, _ := directSpeaker(t)
-	other := s.AddDirectPeer(newHeldPeer(t, "other", nil).Peer, h.state.identity)
+	other := s.AddDirectPeer(newHeldPeer(t, "other", nil).Peer, h.state.identity, 0)
 	defer other.Close()
 	now := s.clock.now()
 	for _, n := range []*neighborState{h.state, other.state} {
@@ -2560,7 +2560,7 @@ func fullDirectNeighbor(tb testing.TB, flushed bool) *PeerHandle {
 	tb.Helper()
 	s := fillRouteTable(tb, 8, maxRouteKeys-maxDirectRoutes)
 	s.SetDirectOwners(directIdentity(0), signedOwners(tb, 1))
-	h := s.AddDirectPeer(newHeldPeer(tb, "direct", nil).Peer, directIdentity(1))
+	h := s.AddDirectPeer(newHeldPeer(tb, "direct", nil).Peer, directIdentity(1), 0)
 	tb.Cleanup(h.Close)
 	now := s.clock.now()
 	for i := range maxDirectRoutes {
@@ -2635,7 +2635,7 @@ func TestDirectLimitFollowsPeerAcrossSessions(t *testing.T) {
 			h.Close()
 			s.sweepExpiredLocked(now.Add(time.Second))
 		}
-		r := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity)
+		r := s.AddDirectPeer(newHeldPeer(t, h.state.peer.ID, nil).Peer, h.state.identity, 0)
 		t.Cleanup(r.Close)
 		fill(r.state, now.Add(time.Second))
 		directUpdate(s, r.state, clockReadKey(68), 0, now.Add(time.Minute))

@@ -43,7 +43,7 @@ func TestMetricsCountDirectLinkLossAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.speaker.SetDirectOwners(id, index)
-	h := c.speaker.AddDirectPeer(peer, id)
+	h := c.speaker.AddDirectPeer(peer, id, 0)
 	t.Cleanup(h.Close)
 	want := func(series string, count int) {
 		t.Helper()
