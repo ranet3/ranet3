@@ -206,7 +206,7 @@ func TestCanceledDialIsNoFailure(t *testing.T) {
 
 	done := make(chan error, 1)
 	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
-	go func() { done <- c.connectPeer(ctx, d, slog.LevelInfo) }()
+	go func() { done <- c.connectPeer(ctx, d, &dialer{}, slog.LevelInfo) }()
 	waitFor(t, convergeBudget, "the handshake to start", func() bool { return len(recorded(bus, "dial.attempt")) == 1 })
 	cancel()
 	if err := <-done; err == nil {
@@ -406,7 +406,7 @@ func TestDialerSaysItsDialAfterAStandingSessionAtInfo(t *testing.T) {
 
 	// bravo opens the session, and alpha's woken dialer stands down behind it
 	setServingIndex(bravo.client, trusting)
-	go bravo.client.connectPeer(ctx, dialTo(t, bravo.cfg, bravo.client.index(), bravo.cfg.Dial.To[0]), slog.LevelInfo)
+	go bravo.client.connectPeer(ctx, dialTo(t, bravo.cfg, bravo.client.index(), bravo.cfg.Dial.To[0]), &dialer{}, slog.LevelInfo)
 	// bravo asks the trust in force again as it adopts the session it dialed, which can come after alpha holds it
 	waitFor(t, convergeBudget, "bravo's session at both ends", func() bool {
 		return len(alpha.client.sessions.snapshot()) == 1 && len(bravo.client.sessions.snapshot()) == 1
@@ -474,7 +474,9 @@ func TestDialLineBracketsAnIPv6Endpoint(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), slog.LevelInfo) }()
+	go func() {
+		done <- c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), &dialer{}, slog.LevelInfo)
+	}()
 	waitFor(t, convergeBudget, "the handshake to start", func() bool { return len(recorded(bus, "dial.attempt")) == 1 })
 	cancel()
 	<-done

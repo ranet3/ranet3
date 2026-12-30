@@ -52,7 +52,7 @@ func TestEndpointQueryTakesTheNodesPrepare(t *testing.T) {
 	bus := c.events
 	for _, peer := range []identity.Identity{cfg.Dial.To[0], cfg.Dial.To[0].Node()} {
 		before := len(readied)
-		if err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), peer), slog.LevelInfo); err == nil {
+		if err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), peer), &dialer{}, slog.LevelInfo); err == nil {
 			t.Fatalf("dialing %s resolved %s with every query refused", peer, name)
 		}
 		if len(readied) == before {

@@ -102,7 +102,7 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 		if failure.said.IsZero() {
 			level = slog.LevelInfo
 		}
-		err := c.connectPeer(ctx, d, level)
+		err := c.connectPeer(ctx, d, running, level)
 		if ctx.Err() != nil || c.stopping() {
 			return
 		}
@@ -116,8 +116,8 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 		unrouted = c.unroutedDelay(err, unrouted)
 		wait := cmp.Or(unrouted, c.reconnectDelay())
 		switch {
-		case errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet):
-			// the session deleted its IKE SA for a new handshake under the lists in force
+		case errors.Is(err, errRelisted) || errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet):
+			// relist ended the handshake, or the session deleted its IKE SA, for a new handshake under the lists in force
 			// and the new handshake goes out at once
 			slog.Info(fmt.Sprintf("peer %s: %v, dialing again now", d.path, err))
 			continue
@@ -303,8 +303,39 @@ func (c *Client) endpointsChanged() {
 	}
 }
 
-// connectPeer dials d once, saying so at level, and serves the session until it ends
-func (c *Client) connectPeer(ctx context.Context, d dial, level slog.Level) (err error) {
+// errRelisted is why relist ended a handshake
+var errRelisted = errors.New("a reload changed the cap.crypto lists it began under")
+
+// handshaking returns the context of the next handshake of running, which relist can end until over is called
+func (c *Client) handshaking(ctx context.Context, running *dialer) (handshake context.Context, over func()) {
+	handshake, end := context.WithCancelCause(ctx)
+	c.dialersMu.Lock()
+	defer c.dialersMu.Unlock()
+	// read under the lock, so of a reload that stores other lists meanwhile either relist finds this handshake or these are its lists
+	running.offered, running.end = c.suites(), end
+	return handshake, func() {
+		c.dialersMu.Lock()
+		defer c.dialersMu.Unlock()
+		running.end = nil
+		end(nil)
+	}
+}
+
+// relist ends each handshake a dialer began under other cap.crypto lists than those in force, and its dialer dials again at once
+// a peer that refuses the old lists does not end it, since NO_PROPOSAL_CHOSEN in IKE_SA_INIT is not authenticated, so without this it would go on past its last send
+func (c *Client) relist() {
+	c.dialersMu.Lock()
+	defer c.dialersMu.Unlock()
+	lists := c.suites()
+	for _, running := range c.dialers {
+		if running.end != nil && len(running.offered.Changed(lists)) > 0 {
+			running.end(errRelisted)
+		}
+	}
+}
+
+// connectPeer dials d once for running, saying so at level, and serves the session until it ends
+func (c *Client) connectPeer(ctx context.Context, d dial, running *dialer, level slog.Level) (err error) {
 	// events go under the dialer's path until the endpoint resolves and under the session's after
 	path := d.path
 	established := false
@@ -351,8 +382,13 @@ func (c *Client) connectPeer(ctx context.Context, d dial, level slog.Level) (err
 		Events:           c.ikeEvent,
 		InitialContact:   c.sessions.contact,
 	}
-	sess, err := ike.InitiateContext(ctx, ikeCfg)
+	handshake, over := c.handshaking(ctx, running)
+	sess, err := ike.InitiateContext(handshake, ikeCfg)
+	over()
 	if err != nil {
+		if errors.Is(context.Cause(handshake), errRelisted) {
+			err = errRelisted
+		}
 		return fmt.Errorf("handshake: %w", err)
 	}
 	established = true

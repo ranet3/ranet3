@@ -110,6 +110,46 @@ func TestReloadTurningPQRequiredOnCutsOffASessionOfAnotherEntry(t *testing.T) {
 	}
 }
 
+// relisted bounds how soon a dialer whose dial a reload ended dials again, far inside the time an unanswered dial goes on for
+const relisted = 20 * time.Second
+
+// a reload that changes the cap.crypto lists ends a dial that began under the old ones, which the peer refuses in vain, and the dialer dials again at once
+// a reload that leaves them as they are ends none
+func TestReloadEndsOnlyADialThatBeganUnderOtherLists(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	// bravo answers under the new lists alone and never dials
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, writeRequired(t, bravo.configPath, &quiet))
+	// no second dial of alpha's comes of the reconnect delay
+	alpha.client.dialRetry = 10 * convergeBudget
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "bravo refusing alpha's old lists", func() bool {
+		return slices.ContainsFunc(recorded(bravo.events, "ike.handshake.failed"), func(event control.Event) bool {
+			return strings.Contains(event.Attrs["err"], "no acceptable IKE SA proposal")
+		})
+	})
+
+	if err := alpha.client.ReloadFrom(alpha.configPath); err != nil {
+		t.Fatalf("a reload of the file in force was refused: %v", err)
+	}
+	writeRequired(t, alpha.configPath, alpha.cfg)
+	if err := alpha.client.ReloadFrom(alpha.configPath); err != nil {
+		t.Fatalf("a reload turning pq required on was refused: %v", err)
+	}
+	waitFor(t, relisted, "alpha to dial again under its new lists", func() bool { return len(recorded(alpha.events, "dial.attempt")) > 1 })
+	waitFor(t, convergeBudget, "a session of p384+mlkem1024 at both ends", func() bool {
+		a, b := alpha.client.Sessions(), bravo.client.Sessions()
+		return len(a) == 1 && a[0].IKEKex == "p384+mlkem1024" && len(b) == 1 && b[0].IKEKex == "p384+mlkem1024"
+	})
+	if dials := recorded(alpha.events, "dial.attempt"); len(dials) != 2 {
+		t.Errorf("alpha dialed %d times, want once under each of its 2 lists", len(dials))
+	}
+	if failed := recorded(alpha.events, "dial.failed"); len(failed) != 1 || !strings.Contains(failed[0].Attrs["err"], "a reload changed the cap.crypto lists") {
+		t.Errorf("alpha recorded the dial its reload ended as %+v", failed)
+	}
+}
+
 // two nodes under cap.crypto.ike.pq.kex required make their session with p384+mlkem1024 and keep it through rekeys and a reconnect
 // the status reports the policy
 func TestPQRequiredHoldsThroughReloadsRekeysAndReconnects(t *testing.T) {

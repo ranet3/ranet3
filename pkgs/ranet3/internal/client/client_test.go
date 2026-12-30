@@ -1843,7 +1843,7 @@ func TestDialerStandsDownForSessionPeerOpened(t *testing.T) {
 	}
 
 	start := time.Now()
-	err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), slog.LevelInfo)
+	err := c.connectPeer(ctx, dialTo(t, cfg, c.index(), cfg.Dial.To[0]), &dialer{}, slog.LevelInfo)
 	if !errors.Is(err, errSessionEstablished) {
 		t.Fatalf("the dialer reported %v, want the stand-down", err)
 	}
@@ -1879,7 +1879,7 @@ func TestDialerStandsDownBehindAPreferredSessionUntilItEnds(t *testing.T) {
 		t.Fatal("the session the gateway dialed was not adopted")
 	}
 	for range 3 {
-		if err := c.connectPeer(ctx, d, slog.LevelInfo); !errors.Is(err, errSessionEstablished) {
+		if err := c.connectPeer(ctx, d, &dialer{}, slog.LevelInfo); !errors.Is(err, errSessionEstablished) {
 			t.Fatalf("the dialer reported %v behind the preferred session, want the stand-down", err)
 		}
 	}
@@ -1889,7 +1889,7 @@ func TestDialerStandsDownBehindAPreferredSessionUntilItEnds(t *testing.T) {
 	release()
 	dialing, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer stop()
-	if err := c.connectPeer(dialing, d, slog.LevelInfo); errors.Is(err, errSessionEstablished) {
+	if err := c.connectPeer(dialing, d, &dialer{}, slog.LevelInfo); errors.Is(err, errSessionEstablished) {
 		t.Fatal("the dialer stood down once the preferred session ended")
 	}
 	if attempts := recorded(c.events, "dial.attempt"); len(attempts) != 1 {
@@ -2446,7 +2446,7 @@ func TestDialedAddressJoinsTheUnderlayAndWakesTheReconcilerOnce(t *testing.T) {
 			resolved := netip.MustParseAddr(c.resolved)
 			d := dialTo(t, cfg, client.index(), cfg.Dial.To[0])
 			for dial := 1; dial <= 2; dial++ {
-				if err := client.connectPeer(t.Context(), d, slog.LevelInfo); !errors.Is(err, errSessionEstablished) {
+				if err := client.connectPeer(t.Context(), d, &dialer{}, slog.LevelInfo); !errors.Is(err, errSessionEstablished) {
 					t.Fatalf("dial %d reported %v, want the stand-down past the resolution", dial, err)
 				}
 				if !slices.Contains(client.Underlay(), resolved) {

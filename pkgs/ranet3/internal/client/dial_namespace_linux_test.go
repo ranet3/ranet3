@@ -30,7 +30,7 @@ func TestDialerTheHostHasNoRouteForDialsAtOnceWhenWoken(t *testing.T) {
 	c.dialRetry = redialAfter
 	ctx, bus := c.ctx, c.events
 	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
-	if err := c.connectPeer(ctx, d, slog.LevelInfo); c.unroutedDelay(err, 0) == 0 {
+	if err := c.connectPeer(ctx, d, &dialer{}, slog.LevelInfo); c.unroutedDelay(err, 0) == 0 {
 		t.Fatalf("a dial to %s in a namespace that routes nothing ended with %v, which does not read as no route", unrouted, err)
 	}
 

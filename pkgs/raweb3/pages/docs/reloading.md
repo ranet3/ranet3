@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-30
+updated: 2026-12-31
 order: 70
 ---
 
@@ -757,6 +757,18 @@ followed by the kex entry of the Child SA's own key exchanges where it ran any,
 as the `suite` of an `ike.suite.unlisted` does, which the session records once a
 reload left that entry out.
 
+A reload that changes one of these lists ends each dial of a configured peer
+that began under the old ones and has no session yet. Its `dial.failed` event
+says so, and the dialer dials again at once under the new lists, or first waits
+up to [2 seconds](design/limits.md#ike) for the answer to an `IKE_AUTH` it sent.
+A reload that leaves the lists as they are ends no dial. A peer that refuses the
+offer ends none either, since its `NO_PROPOSAL_CHOSEN` to an `IKE_SA_INIT` is
+not authenticated: the dial sends the offer again up to 30 seconds after its
+first send and ends 32 seconds after its last one. Where only the node that
+reloaded first dials, its offer holds the new lists already, and the other node
+takes it at the dialer's next send after its own reload, up to 42 seconds later
+with the reconnect delay between 2 dials.
+
 Each live session then checks its SAs against the new lists. An SA whose cipher
 or kex entry they leave out is rekeyed under them, and the session records an
 `ike.suite.unlisted` with `action=rekey`. The rekey starts after a delay drawn
@@ -806,11 +818,12 @@ Before the reload ends, it tries to send a Delete for each. The log line
 with `reason=reload` name each. The `daemon.reload` event lists
 `cap.crypto.ike.pq.kex` among what it applied when the policy changes. A
 handshake that ends after the sweep is checked again when its session is
-installed. A dialer whose session closed dials again under the new policy. A
-rejected reload keeps the old policy. A failed
-[border readback](#prepublication-failures) can still close the sessions. A
-reload may also turn `required` back to `preferred` and keeps sessions it still
-admits. See [the key exchange policy](configuration-reference.md#capcryptoike).
+installed. A dialer whose session closed dials again under the new policy after
+[the reconnect delay](design/limits.md#ike). A rejected reload keeps the old
+policy. A failed [border readback](#prepublication-failures) can still close the
+sessions. A reload may also turn `required` back to `preferred` and keeps
+sessions it still admits. See
+[the key exchange policy](configuration-reference.md#capcryptoike).
 
 A reload that turns `cap.crypto.ike.pq.sig` to `required` or leaves out of
 `cap.crypto.ike.sig` the algorithm either AUTH of a session was signed under

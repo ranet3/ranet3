@@ -294,6 +294,7 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	c.Mesh.SetTunAddresses(assigned)
 	// A peer that is dropped is off the mesh before the tun takes the new exit, as the sweep has a refused one.
 	awaitDropped := c.resyncPeers(run)
+	c.relist()
 	// A dialer that just started charges its peer by the new cap.babel. The speaker queues what it announces and waits for no peer.
 	c.speaker.SetConfig(cfg.Babel())
 	if !sameOverlay(old, cfg) {

@@ -59,7 +59,7 @@ func TestEndpointQueryFollowsTheOverlayInForceAcrossReloads(t *testing.T) {
 				{"after a reload naming the overlay again", &inside, 0},
 			} {
 				setServingConfig(c, step.cfg)
-				err := c.connectPeer(ctx, d, slog.LevelInfo)
+				err := c.connectPeer(ctx, d, &dialer{}, slog.LevelInfo)
 				queries := nameserver.Take()
 				if len(queries) != len(nameservers) {
 					t.Errorf("dialing %s %s: %d queries reached the %d nameservers, want 1 each: %v, dial %v", peer, step.name, len(queries), len(nameservers), queries, err)

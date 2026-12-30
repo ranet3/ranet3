@@ -1044,6 +1044,10 @@ type dialer struct {
 	cancel context.CancelFunc
 	wake   chan struct{}
 	done   chan struct{}
+	// offered holds the cap.crypto lists in force as the handshake under way began, and end cancels that handshake and is nil between two of them
+	// dialersMu guards both
+	offered ike.Suites
+	end     context.CancelCauseFunc
 }
 
 // stopDialers refuses any further dialer before the wait below begins. It is
