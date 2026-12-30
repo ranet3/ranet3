@@ -383,11 +383,11 @@ of the subclasses that can bring a link, take one away or move its addresses,
 `KEV_ND6_SUBCLASS`, since neither alone reports every change. 250 milliseconds
 after a notification it reads, for each family, the host's own default route,
 its interface and gateway, the global unicast addresses of the interfaces that
-are up, and each link that is up, the loopback among them, with its prefixes and
-point-to-point far ends. An IPv6 address counts once duplicate address detection
-ends, and never where detection found it duplicated. On Linux a far end counts
-as the network the kernel routes by it. On macOS a far end, and an IPv4 address
-on a point-to-point link or the loopback, count as hosts
+are up, and each link that is up, the loopback among them, with its index, its
+prefixes and point-to-point far ends. An IPv6 address counts once duplicate
+address detection ends, and never where detection found it duplicated. On Linux
+a far end counts as the network the kernel routes by it. On macOS a far end, and
+an IPv4 address on a point-to-point link or the loopback, count as hosts
 ([`in_ifinit`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/in.c#L1787)).
 The mesh's own device is left out of all three, so the reconciler's writes to
 its table and to the tun never count. When the default or an address differs

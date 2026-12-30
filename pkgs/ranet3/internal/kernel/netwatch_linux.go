@@ -176,7 +176,7 @@ func upAddresses(replies []netlink.Message, family uint8, up map[uint32]string) 
 		prefixes, far := held[index], peers[index]
 		slices.SortFunc(prefixes, comparePrefixes)
 		slices.SortFunc(far, comparePrefixes)
-		out = append(out, Link{Name: name, Prefixes: slices.Compact(prefixes), Peers: slices.Compact(far)})
+		out = append(out, Link{Name: name, Index: int(index), Prefixes: slices.Compact(prefixes), Peers: slices.Compact(far)})
 	}
 	slices.SortFunc(out, func(a, b Link) int { return strings.Compare(a.Name, b.Name) })
 	return out
