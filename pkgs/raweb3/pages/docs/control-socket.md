@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-28
+updated: 2026-12-30
 order: 80
 ---
 
@@ -112,10 +112,11 @@ distinct `link.tun` and `link.port` can instead run without a control socket. On
 Linux it leaves the kill switch of the first one alone, and its start is refused
 if it asks for one too, as
 [the kill switch's owner](routing.md#the-kill-switchs-owner-on-linux) gives. On
-macOS a start with no `cap.table` or one that comes up
-[down](#taking-a-node-off-the-mesh), and each later try after a failed one,
-deletes any [kill switch](routing.md#the-kill-switch-on-macos) it finds, so that
-of another running daemon is gone until the reconciler there writes it again.
+macOS a daemon deletes any [kill switch](routing.md#the-kill-switch-on-macos) it
+finds where it starts without asking for one or comes up
+[down](#taking-a-node-off-the-mesh), and where its own is withdrawn, as at its
+stop. Each later try after a failed one does so too. That of another running
+daemon is then gone until the reconciler there writes it again.
 
 ## Version
 
@@ -721,8 +722,8 @@ A pass can fail at something no change waits for, as at a lookup that another
 program [takes](coexistence.md#another-programs-rules). The change is `applied`
 all the same, and the answer, `status` and `exit list` name what failed. The
 tun's addresses are no such thing. An exit takes the families they give, so one
-that cannot be written or removed leaves it `pending`. Every change is `pending`
-while they cannot be listed.
+that cannot be written or removed leaves it `pending`. Every change that needs
+them is `pending` while they cannot be listed.
 
 From one exit to another the host's internet traffic is refused until `exit use`
 is in place, with its kill switch where the change asks for one. That takes a
