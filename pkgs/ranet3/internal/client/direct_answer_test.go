@@ -912,14 +912,15 @@ func TestDialOfAnotherNodeMakesNoSession(t *testing.T) {
 	})(t)
 }
 
-// configures has the node take a configured session with peer
-func (n *directNode) configures(t testing.TB, peer *directNode) {
+// configures has the node take a configured session with peer, and returns what the end of that session does
+func (n *directNode) configures(t testing.TB, peer *directNode) (release func()) {
 	t.Helper()
 	path := identity.Path(peer.id.At("1"), n.id.At("1"))
-	_, taken := n.sessions.take(path, &liveSession{session: &ike.Session{}, peer: peer.id.At("1"), local: n.id.At("1"), key: peer.keys[0].Public(), pmtu: testDriver(t, path)}, time.Time{}, nil)
+	release, taken := n.sessions.take(path, &liveSession{session: &ike.Session{}, peer: peer.id.At("1"), local: n.id.At("1"), key: peer.keys[0].Public(), pmtu: testDriver(t, path)}, time.Time{}, nil)
 	if !taken {
 		t.Fatal("the configured session was refused")
 	}
+	return release
 }
 
 // takingTrust runs f under the set's mu as the set asks whether the trust document has the peer of a session
@@ -1012,6 +1013,85 @@ func TestConfiguredSessionEndsWhatIsDirect(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// a configured session that ends the direct one waits for no answer to its Delete, which a dead link never brings, and takes its routes away at once
+// a reload that forbids the direct one and a stop still return only behind that close
+func TestConfiguredSessionWaitsForNoDeleteOfTheDirectOne(t *testing.T) {
+	for name, test := range map[string]struct {
+		then func(n *directNode)
+		took time.Duration
+	}{
+		"a reload that forbids it": {func(n *directNode) { n.excludes("lan") }, 0},
+		"a stop":                   {func(n *directNode) { n.sessions.closeAll() }, deleteGrace},
+	} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			m.wire(t)
+			near, far := m.nodes[0], m.nodes[1]
+			m.runs(t)
+			near.wants(far.in6())
+			at, _ := paired(t, near, far)
+			// past the end of the exchange, so that nothing but the session is left
+			time.Sleep(30 * time.Second)
+			m.within(func() { m.lose = func(message exchangeMessage) bool { return message.link } })
+			start := time.Now()
+			near.configures(t, far)
+			if took, ended := time.Since(start), at.session.Mux().IsClosed(); took != 0 || ended {
+				t.Fatalf("the configured session was taken after %s, want at once, and the direct one had ended by then: %t", took, ended)
+			}
+			if held := near.speaker.neighbors(); len(held) != 0 {
+				t.Errorf("the speaker still has the neighbors %v", held)
+			}
+			test.then(near)
+			if took, ended := time.Since(start), at.session.Mux().IsClosed(); took != test.took || !ended {
+				t.Errorf("it returned after %s, want %s, and the direct session had ended by then: %t", took, test.took, ended)
+			}
+			synctest.Wait()
+			near.left(t)
+		}))
+	}
+}
+
+// a direct session that begins while the Delete of the one before it waits for its answer is another one, and the end of that close takes nothing from it
+func TestDirectSessionBeginsBesideTheCloseOfTheLastOne(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m := newDirectMesh(t, nodeSpecs(2)...)
+		m.wire(t)
+		near, far := m.nodes[0], m.nodes[1]
+		m.runs(t)
+		near.wants(far.in6())
+		last, _ := paired(t, near, far)
+		// past the wait after an exchange at both ends
+		time.Sleep(30 * time.Second)
+		spi := last.session.InitiatorSPI()
+		m.within(func() { m.lose = func(message exchangeMessage) bool { return message.link && message.spi == spi } })
+		near.configures(t, far)()
+		near.wants(far.in6())
+		next, answered := paired(t, near, far)
+		if next == last || last.session.Mux().IsClosed() {
+			t.Fatalf("a new direct session came: %t, and the close of the last one is over: %t, want it to wait", next != last, last.session.Mux().IsClosed())
+		}
+		time.Sleep(deleteGrace + time.Second)
+		synctest.Wait()
+		if !last.session.Mux().IsClosed() {
+			t.Error("the last session has not ended")
+		}
+		if near.directWith(far.id) != next || far.directWith(near.id) != answered || next.session.Mux().IsClosed() {
+			t.Error("the new session went with the last one")
+		}
+		if held := near.speaker.neighbors(); !slices.Equal(held, []string{directPath(far.id, near.id)}) {
+			t.Errorf("the speaker has the neighbors %v, want the new session", held)
+		}
+		near.sessions.mu.Lock()
+		if closing := len(near.sessions.closing); closing != 0 {
+			t.Errorf("%d sessions are still closing", closing)
+		}
+		near.sessions.mu.Unlock()
+		for _, n := range m.nodes {
+			n.left(t)
+		}
+	})(t)
 }
 
 // what the trust document says as the set takes a session decides, though both ends signed under the one before
