@@ -70,6 +70,7 @@ func TestDevicePlanDirect(t *testing.T) {
 	saveThree := &exitchoice.Choice{Kind: "list", SIDs: slices.Clone(three.path)}
 	auto := &exitchoice.Choice{Kind: "auto"}
 	cleared := &exitchoice.Choice{Kind: "clear"}
+	lost := &exitchoice.Choice{Kind: "path", Name: "removed"}
 
 	link := devicePlanDirectConfig(nil).Link.SessionMTU()
 	mtu1 := link - srv6.Overhead(1)
@@ -101,9 +102,12 @@ func TestDevicePlanDirect(t *testing.T) {
 		{"exit removed", two, remove, nil, absent, mtu2, link, true},
 		{"SID order alone", reordered, nil, saveThree, three, mtu3, mtu3, true},
 		{"source alone", otherSource, nil, saveTwo, two, mtu2, mtu2, true},
-		{"refusal replaces absence", absent, nil, cleared, refusal, link, link, true},
+		{"refusal replaces absence", absent, nil, lost, refusal, link, link, true},
 		{"absence replaces refusal", refusal, nil, auto, absent, link, link, true},
-		{"unchanged refusal", refusal, nil, cleared, refusal, link, link, false},
+		{"unchanged refusal", refusal, nil, lost, refusal, link, link, false},
+		{"no exit chosen replaces refusal", refusal, nil, cleared, absent, link, link, true},
+		{"no exit chosen replaces path", two, nil, cleared, absent, mtu2, link, true},
+		{"no exit chosen over absence", absent, nil, cleared, absent, link, link, false},
 		{"unchanged absence", absent, nil, auto, absent, link, link, false},
 		{"unchanged path", two, nil, saveTwo, two, mtu2, mtu2, false},
 		{"unused exit added", two, addUnused, saveTwo, two, mtu2, mtu2, false},

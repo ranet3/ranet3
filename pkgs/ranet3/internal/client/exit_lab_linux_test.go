@@ -173,22 +173,6 @@ type exitDaemon struct {
 	announced []netip.Prefix
 }
 
-// followsExit runs the loop that has c's tun follow the exit asked for, for a lab that runs no more of the client. A start with cap.exit, or
-// one that finds what an earlier exit can have left, refuses a default until that loop has read the first pass, or has found no reconciler that takes tables
-func followsExit(t *testing.T, c *Client) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.followExit(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-}
-
 // startExitDaemon starts the rules lab's node in the leaf's namespace and its reconciler in mode off, a session counting as live throughout
 func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	t.Helper()

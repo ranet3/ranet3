@@ -106,7 +106,8 @@ func TestExitModeRefusesWhatThisBuildLacksAtTheStartAndAtReload(t *testing.T) {
 	}
 }
 
-// A written path needs a selection. An unselected block still declines learned defaults.
+// A written path needs a selection. An unselected block asks for the table of a file without the block, so a reload from such a file hands
+// none over.
 func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 	auto, east := "auto", "east"
 	none, uplink := "none", "uplink"
@@ -143,7 +144,7 @@ func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 			if c.resolution.State == "path" {
 				source = cfg.ExitSource()
 			}
-			want := cfg.WrittenTable().WithExit(c.mode, source, c.resolution.SIDs, c.resolution.State == "none", 1)
+			want := cfg.WrittenTable().WithExit(c.mode, source, c.resolution.SIDs, false, 1)
 			if !reflect.DeepEqual(got.table, &want) {
 				t.Errorf("prepareExit returned table %+v, want %+v", got.table, want)
 			}
@@ -161,6 +162,15 @@ func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 			writeConfig(t, path, &next)
 			if err := node.ReloadFrom(path); err != nil {
 				t.Errorf("a reload to %+v was refused: %v", c.file, err)
+				return
+			}
+			if !reflect.DeepEqual(node.requested.resolution, c.resolution) {
+				t.Errorf("a reload to %+v asks for %+v, want %+v", c.file, node.requested.resolution, c.resolution)
+			}
+			if c.mode == nil {
+				if len(reconciler.tables) != 0 {
+					t.Errorf("a reload to %+v handed the reconciler %+v, want no table, since it asks for what the file without the block did", c.file, reconciler.tables)
+				}
 				return
 			}
 			if len(reconciler.tables) != 1 || !reflect.DeepEqual(reconciler.tables[0].Normalized().Mode(), c.mode) {

@@ -110,7 +110,6 @@ func TestReloadFromModeOffRefusesADefaultBeforeTheHandOver(t *testing.T) {
 		{"a longer path", publishFar, publishWant{sids: publishRefuses, mtu: 1320, owed: true}, publishWant{sids: 2, mtu: 1320}},
 		{"a path without the kill switch", block(new("near"), "uplink"), aheadWaits, publishWant{sids: 1, mtu: 1336}},
 		{"the mesh's own choice", block(new("auto"), "none"), publishWant{sids: publishRefuses, mtu: 1400, owed: true}, aheadFollows},
-		{"direct egress", block(nil, "uplink"), publishWant{sids: publishRefuses, mtu: 1400, owed: true}, publishWant{sids: publishRefuses, mtu: 1400}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := aheadOf(t)

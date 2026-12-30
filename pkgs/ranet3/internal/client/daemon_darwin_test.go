@@ -149,6 +149,12 @@ func startDaemon(t *testing.T, exit bool, host *recordedKernel) *daemon {
 // this test being wrong about the tree and ends it.
 func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon, error) {
 	t.Helper()
+	return tryDaemonFrom(t, cfg, "", host)
+}
+
+// tryDaemonFrom is tryDaemon with the exit choice saved in the state directory choices, none where it is empty
+func tryDaemonFrom(t *testing.T, cfg *config.Config, choices string, host *recordedKernel) (*daemon, error) {
+	t.Helper()
 	privateKey := daemonIdentity(t, cfg)
 	dir := filepath.Dir(cfg.Auth.Trust)
 	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
@@ -157,7 +163,7 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 	if err != nil || !loaded.Applies {
 		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
 	}
-	requested, _, err := prepareStartup(cfg, "")
+	requested, record, err := prepareStartup(cfg, choices)
 	if err != nil {
 		t.Fatalf("could not prepare the recorded daemon's exit selection: %v", err)
 	}
@@ -176,6 +182,8 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 		return nil, err
 	}
 	setSignedServing(node, cfg, dir, loaded)
+	node.record = record
+	node.noteExit()
 	t.Cleanup(func() { node.Close() })
 	// A session counts as live only when the set says so, and standing up two
 	// real SAs measures something else.
@@ -697,11 +705,17 @@ func TestOneWatcherServesTheSelectionAndTheNetworkWatch(t *testing.T) {
 // startDaemonWith is startDaemon under cap.exit written as exit
 func startDaemonWith(t *testing.T, exit string, host *recordedKernel) *daemon {
 	t.Helper()
+	return startDaemonFrom(t, exit, "", host)
+}
+
+// startDaemonFrom is startDaemonWith with the exit choice saved in the state directory choices, without cap.exit where exit is empty
+func startDaemonFrom(t *testing.T, exit, choices string, host *recordedKernel) *daemon {
+	t.Helper()
 	var d *daemon
 	retryPort(t, "bind", func() (err error) {
 		file := newDaemonFile(t)
 		file.exit = exit
-		if d, err = tryDaemon(t, file.load(t, true), host); d != nil {
+		if d, err = tryDaemonFrom(t, file.load(t, exit != ""), choices, host); d != nil {
 			d.file = file
 		}
 		return err

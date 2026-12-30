@@ -68,8 +68,9 @@ type exitRead struct {
 	// it had written. No outdated report says either.
 	settles bool
 	emptied bool
-	// ruled says that the change asks for no exit and that no rule of one is left,
-	// nor anything of a refused table, whatever became of the routes
+	// ruled says that the change is of a node without cap.exit and that no rule of
+	// an exit is left, nor anything of a refused table, whatever became of the
+	// routes. With the block a change to no exit waits for its routes as well.
 	ruled    bool
 	replaced <-chan struct{}
 	changed  <-chan struct{}
@@ -105,7 +106,7 @@ func (c *Client) readExit() exitRead {
 	}
 	switched := c.requested.switched()
 	read.settles = read.report.Settles(change, switched)
-	read.ruled = exitsByRule && c.requested.unasked() && read.report.Ruled(change) && read.report.Left == ""
+	read.ruled = exitsByRule && c.requested.off() && read.report.Ruled(change) && read.report.Left == ""
 	read.emptied = read.report.Stopped && read.report.Change == change && read.report.OtherError == ""
 	read.verified = read.applied && read.report.Verified(change, switched)
 	return read

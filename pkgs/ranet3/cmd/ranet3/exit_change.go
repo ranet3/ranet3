@@ -41,7 +41,9 @@ From direct egress, as on a first choice where cap.exit writes no default,
 nothing is refused at first. The host's own uplink carries the traffic, in
 each family, until a pass puts in the new exit's default or its kill
 switch, and for as long as passes fail before that. On Linux a pass that
-cannot write the switch's chains refuses the traffic all the same.
+cannot write the switch's chains refuses the traffic all the same. What
+the host sends from one of its overlay addresses is refused until the
+change is in place.
 
 The command waits until %s after it was asked, for its turn behind other
 commands and a reload as well. While a reload is under way a refusal can
@@ -82,6 +84,11 @@ func (r *reader) exitClearCommand() *cobra.Command {
 		Long: verbHelp(`This leaves the exit and removes the kill switch. Direct egress is saved
 as the choice and outranks cap.exit default. ranet3 exit use default
 returns to that default.
+
+What the host sends from one of its overlay addresses is then routed as
+without cap.exit, so it can leave by the exit the mesh selects, and an
+open connection from such an address goes on by that one. ranet3 exit
+list names it.
 
 The exit in force carries until the reconciler has applied the change. If
 another change is still pending, the traffic is refused until then. Where

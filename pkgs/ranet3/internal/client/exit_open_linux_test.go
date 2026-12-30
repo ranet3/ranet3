@@ -175,7 +175,8 @@ func TestRefusedReloadWithoutAnExitLeavesTheTunOpen(t *testing.T) {
 	unrestored := fmt.Errorf("%w: a route stayed", kernel.ErrUnrestored)
 	for name, change := range map[string]func(*config.Config){
 		"another table": publishEqual,
-		"direct egress": func(next *config.Config) {
+		"another table and no exit chosen": func(next *config.Config) {
+			publishEqual(next)
 			next.Cap.Exit = publishExitOf("near", "uplink", "near", "far")
 			next.Cap.Exit.Default = nil
 		},

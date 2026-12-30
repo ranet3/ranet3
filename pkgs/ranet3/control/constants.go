@@ -119,7 +119,7 @@ const (
 const (
 	// ExitKindOff is a node whose file writes no cap.exit
 	ExitKindOff = "off"
-	// ExitKindNone is direct egress, by exit clear or for want of a default
+	// ExitKindNone is no exit, by exit clear or for want of a default. The node then routes as without cap.exit
 	ExitKindNone = "none"
 	// ExitKindAuto is the exit the mesh selects
 	ExitKindAuto = "auto"

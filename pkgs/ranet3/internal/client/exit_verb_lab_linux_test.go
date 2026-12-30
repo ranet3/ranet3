@@ -67,7 +67,11 @@ func TestTUNExitCommandsMoveTheHostsTraffic(t *testing.T) {
 				t.Errorf("the switch reads %s once the command answered, want %s", state, step.state)
 			}
 			forwarded := waypoint.Mesh.SegmentCounters().Forwarded
-			lab.expect(t, &next, step.leaves)
+			if step.leaves == leafUplink {
+				lab.leaves(t, "behind "+step.name, &next)
+			} else {
+				lab.expect(t, &next, step.leaves)
+			}
 			if step.waypoint {
 				labCounted(t, func() uint64 { return waypoint.Mesh.SegmentCounters().Forwarded }, forwarded, "the waypoint counted %d forwarded, as before the probes")
 			}
@@ -169,11 +173,16 @@ func TestTUNExitCommandsAreAppliedBesideATakenLookup(t *testing.T) {
 		if strings.Contains(result.Detail, fault) != taken || !exit.Verified || strings.Contains(exit.Fault, " is taken by table 300 dev ua") != taken {
 			t.Errorf("%s: the command says %q and the status %+v, want both to name the lookup taken = %t", name, result.Detail, exit, taken)
 		}
-		lab.expect(t, &next, leaves)
+		if leaves == leafUplink {
+			lab.leaves(t, "behind "+name, &next)
+		} else {
+			lab.expect(t, &next, leaves)
+		}
 	}
 	use := func(name string, sids ...netip.Addr) func(context.Context) (control.Result, error) {
 		return func(ctx context.Context) (control.Result, error) { return c.UseExit(ctx, exitNamed(name, sids...)) }
 	}
+	lab.awaitDefault(t)
 	take("add")
 	step("use", use("", pathSIDB), "takes the segments "+pathSIDB.String()+", ", "b", true)
 	step("clear", c.ClearExit, "sends its internet traffic by its own uplink, ", "the leaf", true)
@@ -197,7 +206,7 @@ func TestTUNExitMovesByCommand(t *testing.T) {
 		exitState{name: "a", saved: exitAsked("a"), unbound: "a", bound: "a", needs: true},
 		exitState{name: "b", saved: exitAsked("b"), unbound: "b", bound: "b", needs: true},
 		exitState{name: "list", saved: exitAsked("", pathSIDW, pathSIDA), unbound: "a", bound: "a", needs: true},
-		exitState{name: "clear", saved: &exitchoice.Choice{Kind: "clear"}, unbound: "the leaf", bound: "the leaf"},
+		exitState{name: "clear", saved: &exitchoice.Choice{Kind: "clear"}, unbound: "the leaf", bound: "b", bare: "the leaf"},
 	)
 	lab := startPathLab(t, pathSIDA)
 	leaf := lab.nodes[pathLeaf]

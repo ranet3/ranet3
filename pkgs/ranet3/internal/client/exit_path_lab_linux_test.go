@@ -96,8 +96,10 @@ var (
 // pathLab is the two-exit lab: the four nodes, the far host on each uplink with a capture of it, the leaf's two neighbors,
 // the leaf's reconciler, each node's antispoof filter, and each exit's translator
 type pathLab struct {
-	nodes      []*labNode
-	captures   map[int]int
+	nodes    []*labNode
+	captures map[int]int
+	// far is the host at the far end of each uplink
+	far        map[int]*netnstest.Thread
 	neighbors  map[string]*netnstest.Thread
 	routes     *kernel.Reconciler
 	reports    lateReports
@@ -181,7 +183,7 @@ func startPathLab(t *testing.T, via ...netip.Addr) *pathLab {
 // which startRoutes runs. A lab with more than the four nodes joins the others by links
 func newPathLab(t *testing.T, specs []labSpec, links ...labLink) *pathLab {
 	t.Helper()
-	lab := &pathLab{captures: map[int]int{}, neighbors: map[string]*netnstest.Thread{}, borders: map[int]*kernelexit.BorderFilter{}, exits: map[int]*kernelexit.Translator{}}
+	lab := &pathLab{captures: map[int]int{}, far: map[int]*netnstest.Thread{}, neighbors: map[string]*netnstest.Thread{}, borders: map[int]*kernelexit.BorderFilter{}, exits: map[int]*kernelexit.Translator{}}
 	lab.nodes = startLab(t, specs, slices.Concat(pathLinks, links))
 	leaf := lab.nodes[pathLeaf]
 	table, err := labStartupTable(leaf.client)
@@ -202,7 +204,7 @@ func newPathLab(t *testing.T, specs []labSpec, links ...labLink) *pathLab {
 		t.Fatalf("turn reverse path filtering off at the leaf: %v", err)
 	}
 	for _, place := range []int{pathExitA, pathExitB, pathLeaf} {
-		lab.captures[place] = pathUplink(t, lab.nodes[place], pathUplinks[place])
+		lab.captures[place], lab.far[place] = pathUplink(t, lab.nodes[place], pathUplinks[place])
 	}
 	for _, name := range []string{pathForwarded, pathUnforwarded, pathLAN} {
 		lab.neighbors[name] = pathNeighbor(t, leaf, name, pathNeighbors[name])
@@ -283,9 +285,9 @@ func (lab *pathLab) settle(t *testing.T, up bool) {
 }
 
 // pathUplink joins node to a far host of its own over a veth pair whose ends ends gives, routes node's defaults of each family through the far host,
-// and returns a capture of the far host's end, where whatever node sends out of its uplink arrives. The node knows the far host's hardware
-// address for good, since one lost request for it would hold back what a lab counts for a second
-func pathUplink(t *testing.T, node *labNode, ends [2][2]netip.Prefix) int {
+// and returns a capture of the far host's end, where whatever node sends out of its uplink arrives, and the far host. The node knows the far
+// host's hardware address for good, since one lost request for it would hold back what a lab counts for a second
+func pathUplink(t *testing.T, node *labNode, ends [2][2]netip.Prefix) (int, *netnstest.Thread) {
 	t.Helper()
 	near, far := fmt.Sprintf("u%c", 'a'+pathPlace(node)), fmt.Sprintf("f%c", 'a'+pathPlace(node))
 	host := vethHost(t, node.ns, near, far, ends)
@@ -315,7 +317,7 @@ func pathUplink(t *testing.T, node *labNode, ends [2][2]netip.Prefix) int {
 		}
 	}
 	t.Cleanup(func() { _ = unix.Close(capture) })
-	return capture
+	return capture, host
 }
 
 // pathNeighbor joins the leaf to a neighbor of its own over a veth pair, its end on the leaf named name, the neighbor's defaults through the leaf

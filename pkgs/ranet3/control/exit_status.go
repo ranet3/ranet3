@@ -25,10 +25,10 @@ type ExitChoice struct {
 // node runs of it
 type ExitStatus struct {
 	Requested ExitChoice `json:"requested"`
-	// Applied is the exit the tun steers to now, none while it refuses. It
-	// follows Requested once a pass has put in the routes, the rules and the kill
-	// switch where Requested needs one, or while Stopped is set once all is
-	// withdrawn. An exit left for direct egress stays until then.
+	// Applied is the exit the tun steers to now, none while it refuses and where no
+	// exit is chosen. It follows Requested once a pass has put in the routes, the
+	// rules and the kill switch where Requested needs one, or while Stopped is set
+	// once all is withdrawn. An exit left for direct egress stays until then.
 	Applied ExitChoice `json:"applied"`
 	// Traffic is where the host's internet traffic goes, exit where Applied
 	// carries at least one family, refused or uplink. It is empty where the
@@ -37,6 +37,10 @@ type ExitStatus struct {
 	Traffic string `json:"traffic,omitempty"`
 	// LeftOut is the family Applied does not carry beside the one it does
 	LeftOut *ExitLeftOut `json:"left_out,omitempty"`
+	// MeshExits holds the exit the mesh selects, in each family this node has an
+	// overlay address of, for what the host sends from that address. It is set only
+	// while Requested is none and Verified, with no kill switch left.
+	MeshExits []ExitMesh `json:"mesh_exits,omitempty"`
 	// Verified is set while the reconciler's latest report shows Requested in
 	// place, its routes, its rules and the kill switch as asked, and the tun
 	// steers to it. A Fault does not clear it.
@@ -86,6 +90,14 @@ type ExitLeftOut struct {
 	Family  string `json:"family"`
 	Traffic string `json:"traffic,omitempty"`
 	Reason  string `json:"reason"`
+}
+
+// ExitMesh is the exit the mesh selects in a family by its own metric, with its
+// router ID and the neighbor that leads to it, both empty where it selects none
+type ExitMesh struct {
+	Family   string `json:"family"`
+	RouterID string `json:"router_id,omitempty"`
+	Via      string `json:"via,omitempty"`
 }
 
 // ExitPending is the step a requested exit waits for and its last error, empty
@@ -312,7 +324,11 @@ func (e ExitStatus) asked() string {
 // asked for and what stands between the two, one sentence or two an entry
 func ExitText(e ExitStatus) []string {
 	var lines []string
-	add := func(line string) { lines = append(lines, line) }
+	add := func(line string) {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
 	switch {
 	case !e.inPlace():
 		line := "This node " + e.now() + ". It " + e.asked() + "."
@@ -331,16 +347,11 @@ func ExitText(e ExitStatus) []string {
 		add("This node writes no cap.exit, so it chooses no exit. Its host traffic leaves by its uplink. " +
 			"Traffic from its own prefixes takes the mesh's default where the mesh has one and this node is no exit itself.")
 	case e.unchosen():
-		add("This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.")
-		switch {
-		case e.Fallback == "uplink":
-		case e.Sourced:
-			add("The fallback holds nothing until cap.exit default names an exit, since no command changes the exit under cap.table.sourced.")
-		default:
-			add("The fallback holds nothing until ranet3 exit use chooses an exit. Run ranet3 exit clear to keep direct egress.")
-		}
+		add("This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen." + e.meshText())
+		add(e.idleText())
 	case e.Requested.Kind == ExitKindNone:
-		add("This node sends its internet traffic by its own uplink, " + e.chosen() + ".")
+		add("This node sends its internet traffic by its own uplink, " + e.chosen() + "." + e.meshText())
+		add(e.idleText())
 	default:
 		add("This node takes " + e.Requested.text() + ", " + e.chosen() + "." + e.switchText())
 	}
@@ -359,6 +370,48 @@ func ExitText(e ExitStatus) []string {
 		add(e.recordText() + ".")
 	}
 	return lines
+}
+
+// meshText names the exit the mesh selects for what the host sends from an
+// overlay address, with a space ahead of it, and is empty without MeshExits
+func (e ExitStatus) meshText() string {
+	const sent = " What it sends from an overlay address can leave by the exit the mesh selects, "
+	if len(e.MeshExits) == 0 {
+		return ""
+	}
+	if !slices.ContainsFunc(e.MeshExits, func(exit ExitMesh) bool { return exit.Via != "" }) {
+		return sent + "which is none now."
+	}
+	if first := e.MeshExits[0]; !slices.ContainsFunc(e.MeshExits, func(exit ExitMesh) bool { return exit.RouterID != first.RouterID || exit.Via != first.Via }) {
+		return sent + "now " + first.text() + "."
+	}
+	each := make([]string, len(e.MeshExits))
+	for i, exit := range e.MeshExits {
+		each[i] = exit.text() + " for " + familyLabel(exit.Family)
+	}
+	return sent + "now " + strings.Join(each, " and ") + "."
+}
+
+func (e ExitMesh) text() string {
+	if e.Via == "" {
+		return "none"
+	}
+	return "router ID " + e.RouterID + " via " + e.Via
+}
+
+// idleText says that a fallback which is not the uplink holds nothing while no
+// exit is chosen, and what chooses one
+func (e ExitStatus) idleText() string {
+	switch {
+	case e.Fallback == "uplink":
+		return ""
+	case e.Sourced && e.By == ExitByChoice:
+		return "The fallback holds nothing until an exit is chosen. The saved choice outranks cap.exit default, and under cap.table.sourced no command changes that. " +
+			"A reload of a file without cap.exit ends the choice, and the next one can write the block with the default to take."
+	case e.Sourced:
+		return "The fallback holds nothing until cap.exit default names an exit, since no command changes the exit under cap.table.sourced."
+	}
+	return "The fallback holds nothing until ranet3 exit use chooses an exit."
 }
 
 func (e ExitStatus) faultText() string {
@@ -460,6 +513,9 @@ func exitNotes(e ExitStatus) []string {
 		add("no exit is chosen, so host traffic leaves by the uplink and fallback holds nothing")
 	case e.By == ExitByChoice:
 		add(e.Requested.text() + ", " + e.chosen())
+	}
+	if text := strings.TrimSuffix(strings.TrimSpace(e.meshText()), "."); text != "" && e.inPlace() {
+		add(lower(text))
 	}
 	if e.unswitched() {
 		add("no kill switch, since the fallback is the uplink")

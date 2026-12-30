@@ -326,6 +326,12 @@ cap:
 		t.Fatalf("the reconciler this node described was refused: %v", err)
 	}
 	node.SetReconciler(Reconciler{Enable: routes.SetEnabled, Table: routes.SetTable})
+	return runUTUN(t, node, routes)
+}
+
+// runUTUN runs node and its reconciler routes until the test ends
+func runUTUN(t *testing.T, node *Client, routes *kernel.Reconciler) *utunNode {
+	t.Helper()
 	routesCtx, stopRoutes := context.WithCancel(context.Background())
 	meshCtx, stopMesh := context.WithCancel(context.Background())
 	withdrawn, left := make(chan error, 1), make(chan struct{})
