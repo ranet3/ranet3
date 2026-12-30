@@ -1968,6 +1968,7 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 	bare := &ExitMode{}
 	uplinkMode := &ExitMode{Fallback: FallbackUplink}
 	path := exitPath{source: source.Addr(), sids: []netip.Addr{netip.MustParseAddr("3fff:0:0:e::46")}}
+	list := exitPath{source: source.Addr(), sids: []netip.Addr{netip.MustParseAddr("3fff:7::1"), netip.MustParseAddr("3fff:8::46")}}
 	rt.Overlay = exitPassOverlay
 	rt.Sessions = func() int { return 1 }
 	rt.Network = func() NetworkState {
@@ -2017,8 +2018,8 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 		{name: "direct none", decline: true},
 		{name: "held with omitted fallback", mode: bare, decline: true, open: true, held: true},
 		{name: "held with explicit uplink", mode: uplinkMode, decline: true},
-		{name: "list with omitted fallback", mode: bare, path: path, open: true, held: true},
-		{name: "list with explicit uplink", mode: uplinkMode, path: path},
+		{name: "list with omitted fallback", mode: bare, path: list, open: true, held: true},
+		{name: "list with explicit uplink", mode: uplinkMode, path: list},
 		{name: "path with omitted fallback", mode: bare, path: path, open: true, held: true},
 		{name: "explicit uplink after path", mode: uplinkMode},
 		{name: "path with omitted fallback again", mode: bare, path: path, open: true, held: true},
@@ -2056,8 +2057,8 @@ func TestNetlinkFallbackWatchIsOpenOnlyWhileTheModeWritesTheTable(t *testing.T) 
 			status := r.Stats().Path
 			if want := len(step.path.sids) != 0; (status != nil) != want {
 				t.Errorf("%s reports a path %t, want %t", step.name, status != nil, want)
-			} else if status != nil && (status.Source != path.source || !slices.Equal(status.SIDs, path.sids) || status.Down != path.sids[0]) {
-				t.Errorf("%s reports %+v, want source %s and sole SID %s down", step.name, status, path.source, path.sids[0])
+			} else if status != nil && (status.Source != step.path.source || !slices.Equal(status.SIDs, step.path.sids) || status.Down != step.path.sids[0]) {
+				t.Errorf("%s reports %+v, want source %s and the segments %s with the first one down", step.name, status, step.path.source, step.path.sids)
 			}
 		}
 		if step.stop {
@@ -2134,6 +2135,13 @@ func TestWithoutNFTablesTakesTwoAnswers(t *testing.T) {
 		"EPROTONOSUPPORT on open socket": {nftables.Dial, answer(unix.EPROTONOSUPPORT), false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if c.generation != nil {
+				conn, err := nftables.Dial()
+				if err != nil {
+					t.Skipf("no netfilter netlink socket opens here, so none can be asked: %v", err)
+				}
+				_ = conn.Close()
+			}
 			if got := withoutNFTables(c.dial, c.generation); got != c.want {
 				t.Errorf("the answers read as a kernel without nf_tables %t, want %t", got, c.want)
 			}
