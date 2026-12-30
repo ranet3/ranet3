@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-28
+updated: 2026-12-30
 order: 100
 ---
 
@@ -452,11 +452,12 @@ replies do. An IPv4 socket binds to that interface with `SO_BINDTOIFINDEX`,
 which Linux has from 5.1 and allows a process without `CAP_NET_RAW` from 5.7.
 Where the kernel refuses the bind, such a session stays on the shared socket. An
 IPv6 socket names the interface with `IPV6_UNICAST_IF`, which like the reply's
-own choice prefers that interface only among the routes of the lowest metric. A
-link-local address binds on that interface alone. On macOS the socket of a
-session the peer opened binds the address the peer's latest followed request or
-answer reached, and an IPv6 link-local one also its arrival interface. Only a
-socket whose sends leave the source to the kernel binds on the interface
+own choice prefers that interface only among the best routes to the peer, those
+of the longest prefix and then of the lowest metric. A link-local address binds
+on that interface alone. On macOS the socket of a session the peer opened binds
+the address the peer's latest followed request or answer reached, and an IPv6
+link-local one also its arrival interface. Only a socket whose sends leave the
+source to the kernel binds on the interface
 [the selection](routing.md#the-underlays-interface-on-macos) names for the peer,
 from the source the route scoped to that interface picks, and moves with it.
 

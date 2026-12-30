@@ -341,7 +341,7 @@ goes on, so a copy of the request that comes in on another interface still meets
 it. Once a session on a permitted interface stands, its packets are taken from
 any. On Linux a handshake that began on a permitted interface also goes on if
 its path moves to one that is left out, and an IPv6 session can send over one
-that has a route of a lower metric to the same network, as
+that has a better route to the other address, as
 [the limits](design/limits.md#direct-sessions) say of each direct session.
 
 The list is about direct sessions alone. Configured sessions, the mesh traffic
