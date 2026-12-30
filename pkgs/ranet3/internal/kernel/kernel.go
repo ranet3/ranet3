@@ -1018,10 +1018,14 @@ type Reconciler struct {
 	// this one let its own go and claims none, so no line of this one calls it
 	// its own and no pass changes its rules, the pass's goroutine's
 	switchElsewhere bool
-	// switchUnread says the claim ahead of the pass's listing of the rules failed,
-	// so that listing can lack rules of the switch that stand (enterSwitch), the
-	// pass's goroutine's
-	switchUnread bool
+	// switchUnread is why the claim ahead of the pass's listing of the rules
+	// failed, nil where it did not, so that listing can lack rules of the switch
+	// that stand (enterSwitch), unreadPasses counts the passes in a row that left
+	// the switch for it, and unreadTold is the reason the log has warned of
+	// (tellUnread), each the pass's goroutine's
+	switchUnread error
+	unreadPasses int
+	unreadTold   string
 	// sourcesLeft says a pass in mode off has found 5405 or 5435 beside rules
 	// of a switch it leaves alone, and leaves them too to its end
 	sourcesLeft bool
@@ -2330,8 +2334,13 @@ func (r *Reconciler) settleSwitch(report *ExitReport) {
 	}
 	// A pass that came to no rule, failed to write one or could not claim the switch ahead of its listing keeps the chains beside a rule
 	// of the switch that stands, since without them no later start knows that rule for this version's and it stays.
-	if (!report.RulesJudged || report.RuleError != "" || r.switchUnread) && r.mayLeaveSwitchRules() {
-		return
+	if !report.RulesJudged || report.RuleError != "" || r.switchUnread != nil {
+		if fix, left := r.mayLeaveSwitchRules(); left {
+			if r.switchUnread != nil {
+				report.SwitchError = r.tellUnread(fix)
+			}
+			return
+		}
 	}
 	report.Switch, report.SwitchError = r.guardedClear()
 

@@ -786,7 +786,7 @@ type switchManager interface {
 // chains a process that still manages the switch claims it all the same, since a
 // rule of it may stand yet, or an older version may have written chains since.
 func (r *Reconciler) enterSwitch(asked bool) error {
-	r.sourcesLeft, r.switchUnread = false, false
+	r.sourcesLeft, r.switchUnread = false, nil
 	manager, ok := r.sw.(switchManager)
 	if !ok {
 		return nil
@@ -797,7 +797,10 @@ func (r *Reconciler) enterSwitch(asked bool) error {
 		return nil
 	}
 	managed, err := manager.claimSwitch(asked)
-	r.switchElsewhere, r.switchUnread = !managed && err == nil, err != nil
+	r.switchElsewhere, r.switchUnread = !managed && err == nil, err
+	if err == nil {
+		r.unreadPasses, r.unreadTold = 0, ""
+	}
 	if !managed {
 		// the listing lacks these for that reason, not since another writer deleted them
 		r.standing = slices.DeleteFunc(slices.Clone(r.standing), isSwitchRule)
@@ -892,15 +895,32 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 
 // mayLeaveSwitchRules is whether a rule of the switch this process manages, or
 // could not tell whether it does (switchUnread), stands, or may since none could
-// be listed. A kernel without policy rules refuses the listing with EOPNOTSUPP
-// and holds none.
-func (r *Reconciler) mayLeaveSwitchRules() bool {
+// be listed, with the way to delete it. A kernel without policy rules refuses the
+// listing with EOPNOTSUPP and holds none.
+func (r *Reconciler) mayLeaveSwitchRules() (fix string, left bool) {
 	manager, ok := r.sw.(switchManager)
-	if !ok || !manager.managesSwitch() && !r.switchUnread {
-		return false
+	if !ok || !manager.managesSwitch() && r.switchUnread == nil {
+		return "", false
 	}
-	rules, _, err := manager.standingSwitchRules()
-	return rules != "" || err != nil && !errors.Is(err, syscall.EOPNOTSUPP)
+	rules, fix, err := manager.standingSwitchRules()
+	if err != nil {
+		return unlistedRules(r.table.Proto), !errors.Is(err, syscall.EOPNOTSUPP)
+	}
+	return fix, rules != ""
+}
+
+// tellUnread is why a pass that leaves the switch could not claim it (switchUnread). From the second such pass in a row on, since the next
+// pass mends a claim that failed once, it warns of the same reason once, until a claim comes good, with the commands for the rules by fix
+// ahead of those for the chains. A later start takes marked chains without a rule and leaves rules without a chain, so whoever runs the
+// first commands alone still has the next start open the host.
+func (r *Reconciler) tellUnread(fix string) string {
+	form, cause := r.switchForm(), exitFailure(r.switchUnread)
+	if r.unreadPasses++; r.unreadPasses > 1 && cause != r.unreadTold {
+		r.unreadTold = cause
+		const both = "once no other instance runs, delete its rules and only then its chains, since each refuses the host's traffic without the other and no later start takes the rules away once the chains are gone: "
+		warnFallbackLeft(fallbackForm{where: form.where, fix: both + fix + ", and then " + form.fix}, r.switchUnread)
+	}
+	return fmt.Sprintf("find who manages the kill switch, %s: %s", form.where, cause)
 }
 
 // letSwitchGo lets the switch go behind a pass or a withdrawal under a
