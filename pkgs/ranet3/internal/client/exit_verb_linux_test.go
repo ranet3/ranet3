@@ -842,11 +842,11 @@ func TestExitCommandOnAStoppedReconcilerSavesTheChoice(t *testing.T) {
 		stop         func(*Client) error
 		says, direct string
 	}{
-		"down": {func(c *Client) error { _, err := c.Down(context.Background()); return err }, "This node takes no exit until ranet3 up, since it is down. ", "It is down"},
+		"down": {func(c *Client) error { _, err := c.Down(context.Background()); return err }, "This node takes no exit until ranet3 up, since it is down, and its internet traffic leaves by its own uplink. ", "It is down"},
 		"disable": {func(c *Client) error {
 			_, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false)
 			return err
-		}, "This node takes no exit until ranet3 enable reconciler, since its reconciler is disabled. ", "Its reconciler is disabled"},
+		}, "This node takes no exit until ranet3 enable reconciler, since its reconciler is disabled, and its internet traffic leaves by its own uplink. ", "Its reconciler is disabled"},
 	}
 	for name, tc := range stops {
 		t.Run(name+" before", func(t *testing.T) {

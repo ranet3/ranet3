@@ -24,13 +24,13 @@ Change     4, 4 applied last
 TUN        MTU 1320
 Report     change 4 judged, kill switch passing, host traffic led into the tun, other: kernel: lookup of 192.0.2.0 is taken by table 300 kernel: lookup of 2001:db8:: is taken by table 300
 ==
-This node takes no exit until ranet3 up, since it is down. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node takes no exit until ranet3 up, since it is down, and its internet traffic leaves by its own uplink. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
 The kernel holds no exit and no kill switch.
 Requested  path west 2001:db8:b:106::2 2001:db8:b:306::3
 Applied    none
 Change     4, 3 applied last
 TUN        MTU 1320
-Report     change 4 stopped
+Report     change 4 stopped, kill switch not attempted
 ==
 This node takes no exit, and its internet traffic is refused. It was asked for east, the file's default.
 It is down and has yet to withdraw the exit and its kill switch.

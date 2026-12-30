@@ -102,7 +102,7 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == down
-This node takes no exit until ranet3 up, since it is down. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node takes no exit until ranet3 up, since it is down, and its internet traffic leaves by its own uplink. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
 The kernel holds no exit and no kill switch.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default
@@ -111,7 +111,7 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == down beside a rule of another run
-This node takes no exit until ranet3 up, since it is down. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node takes no exit until ranet3 up, since it is down, and a kill switch may still refuse its internet traffic. It was asked for west, chosen with ranet3 exit use at 2026-12-14 23:32:00 UTC, over the file's default east.
 It is down, waiting for the kill switch: the host's traffic is refused where no rule ahead takes it, by priority 5450 iif lo family ipv4 unreachable protocol 156.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default

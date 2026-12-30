@@ -394,7 +394,7 @@ func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
 					withdrawn := "takes no exit" + uplink + ". It "
 					switch {
 					case request.exits:
-						withdrawn = "takes no exit until " + ends + ", since " + state + "."
+						withdrawn = "takes no exit until " + ends + ", since " + state + uplink + "."
 					case request.needs:
 						withdrawn = "takes no exit" + uplink + " until " + ends + " has it refused again. It holds west, "
 					case request.file == nil && tun.name == "mesh":
@@ -528,7 +528,7 @@ func TestExitStatusOfAStoppedNodeBesideARuleOfAnotherRun(t *testing.T) {
 							failed, status.Traffic, status.Pending, waits)
 					}
 					for _, text := range []string{strings.Join(control.ExitText(status), " "), statusExit(status)} {
-						for says, want := range map[string]bool{waits.Error: true, "own uplink": false, "holds no exit": false} {
+						for says, want := range map[string]bool{waits.Error: true, ", and a kill switch may still refuse its internet traffic": true, "own uplink": false, "holds no exit": false} {
 							if strings.Contains(text, says) != want {
 								t.Errorf("with the withdrawal failed at %q the answer or the status says %q, want %q in it %t", failed, text, says, want)
 							}

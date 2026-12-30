@@ -45,7 +45,7 @@ func exitFixtures() map[string]ExitStatus {
 		e.Verified, e.Pending = false, &ExitPending{Step: step, Error: cause}
 	}
 	stops := func(e *ExitStatus, stopped string) {
-		without(e, ExitTrafficUplink, "")
+		without(e, ExitTrafficUplink, "not attempted")
 		e.Verified, e.Stopped = false, stopped
 	}
 	none, off, north := ExitChoice{Kind: ExitKindNone}, ExitChoice{Kind: ExitKindOff}, ExitChoice{Kind: ExitKindPath, Name: "north"}
@@ -259,7 +259,7 @@ func exitFixtures() map[string]ExitStatus {
 			e.Traffic, e.Switch = "", "deletion failed"
 			waits(e, "kill switch", unlisted)
 		}),
-		"down without the block": {Requested: off, Applied: none, Traffic: ExitTrafficUplink, Stopped: ExitStoppedDown},
+		"down without the block": {Requested: off, Applied: none, Traffic: ExitTrafficUplink, Stopped: ExitStoppedDown, Switch: "not attempted"},
 		"down without the block and with an exit left": {Requested: off, Applied: none, Stopped: ExitStoppedDown, Switch: "not attempted",
 			Pending: &ExitPending{Step: "withdrawal", Error: "delete route 0.0.0.0/1: " + busy + "\ndelete route 128.0.0.0/1: " + busy}},
 		"down without the block and with a kill switch left": {Requested: off, Applied: off, Stopped: ExitStoppedDown, Switch: "deletion failed",
@@ -383,7 +383,7 @@ func TestExitDebugRendersAsTheGoldenFiles(t *testing.T) {
 	RenderExitDebug(&out, ExitDebug{Exit: exit, Change: 4, Applied: 4, MTU: 1320, Report: &ExitReport{Change: 4, Judged: true, Asked: true, Switch: "passing",
 		Leads: ExitLeads{IPv4: leadTUN, IPv6: leadTUN}, OtherError: exit.Fault}})
 	out.WriteString("==\n")
-	RenderExitDebug(&out, ExitDebug{Exit: exits["down"], Change: 4, Applied: 3, MTU: 1320, Report: &ExitReport{Change: 4, Stopped: true}})
+	RenderExitDebug(&out, ExitDebug{Exit: exits["down"], Change: 4, Applied: 3, MTU: 1320, Report: &ExitReport{Change: 4, Stopped: true, Switch: "not attempted"}})
 	out.WriteString("==\n")
 	RenderExitDebug(&out, ExitDebug{Exit: exits["down withdrawing"], Change: 4, Applied: 4, Owed: true, MTU: 1320, Report: &ExitReport{Change: 4, Outdated: true, Judged: true, Asked: true, Switch: "passing", Leads: ExitLeads{IPv4: leadTUN, IPv6: leadTUN}}})
 	out.WriteString("==\n")

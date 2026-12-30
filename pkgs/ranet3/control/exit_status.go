@@ -250,7 +250,7 @@ func (e ExitStatus) now() string {
 	state, ends := e.stoppedBy()
 	switch {
 	case e.awaits():
-		return "takes no exit until " + ends + ", since " + state
+		return "takes no exit until " + ends + ", since " + state + e.without()
 	case e.withdrawn() && e.Pending == nil && e.Held != "" && e.Fallback != "uplink":
 		return "takes no exit" + e.without() + " until " + ends + " has it refused again"
 	case e.withdrawn(), !e.Applied.exits():
