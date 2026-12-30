@@ -66,6 +66,11 @@ func (s exitState) asksSwitch() bool {
 // mesh says that s asks for no exit, so what the overlay address sends leaves by the mesh's own default
 func (s exitState) mesh() bool { return !s.needs && s.bound == "b" }
 
+// chosenByMesh says that what kind sends leaves by the exit the mesh prefers at that time, as it does for auto too
+func (s exitState) chosenByMesh(kind exitKind) bool {
+	return s.name == "auto" && !kind.uplink || s.mesh() && kind.bound
+}
+
 // leavesFor says that a settled s carries on until to is settled, which the kernel routes to the uplink past the tun
 func (s exitState) leavesFor(to exitState) bool { return s.needs && to.unbound == leafUplink }
 
@@ -562,12 +567,49 @@ func (c exitChain) String() string {
 // while it is left for the uplink, between once its report can be read, and want once nothing was in its way
 // two requests for no exit in a row ask for the same, so the second is no move, and was carries on through it unless a pass failed
 // one of the two that asks for no exit has the tun send by the mesh's own default from follows on, between until want was asked for
-// that default is b but while the mesh has none of b's, and what left by a then left while the mesh had its own lead there
+// that default is b but while the mesh has none of b's, and what left by a then left while the mesh had its own lead there, for auto as well
+// an entry of that record is stamped behind the write of its route, by eventLag at most, so a passes from eventLag ahead of a's entry on. Behind
+// b's entry nothing is added: b's route was written by then, so what left by a was sent no later than that, however late it reached the uplink
+// from auto to a or to the list, what left by a ahead of its turn passes while auto still sends and that record is at a, as auto leaves by a too
 // past the tun it left only where the kernel stood on a table that says so, the first request's until a pass had run on the second's
 // what the overlay address sent may do that until the end, as the family can have no default in the mesh's table meanwhile
-func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) {
+func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) byRecord {
 	t.Helper()
-	wrong, own := map[string]int{}, map[string]int{}
+	wrong, own, passed := c.judge(traffic, seen)
+	for _, line := range slices.Sorted(maps.Keys(own)) {
+		t.Logf("%s: %d datagrams left %s", c, own[line], line)
+	}
+	for _, line := range slices.Sorted(maps.Keys(wrong)) {
+		t.Errorf("%s: %d datagrams left %s", c, wrong[line], line)
+	}
+	return passed
+}
+
+// byRecord counts the datagrams sent while the tun could follow the mesh, and those of them that left by a as the mesh's recorded default alone allows
+type byRecord struct {
+	// followed is each of the first, by whatever uplink it left
+	followed int
+	// atSend were sent while that default led to a. onWay were sent ahead of that and met it on their way, which took longest at most. That time
+	// hangs on the load of the host alone, so it is told and has no bound
+	atSend, onWay int
+	longest       time.Duration
+}
+
+// recordShare is the one in how many of followed that may do so at most, set ahead of the runs it judges
+const recordShare = 10
+
+func (r byRecord) alone() int { return r.atSend + r.onWay }
+
+// exceeds says that so many did that the lab decides nothing of what follows the mesh, and is to run again
+func (r byRecord) exceeds() bool { return r.alone()*recordShare > r.followed }
+
+func (r byRecord) plus(more byRecord) byRecord {
+	return byRecord{r.followed + more.followed, r.atSend + more.atSend, r.onWay + more.onWay, max(r.longest, more.longest)}
+}
+
+// judge counts by its line what check holds against c, and apart from that what left by a for one that follows the mesh, and what of that passes
+func (c exitChain) judge(traffic *exitTraffic, seen []exitSeen) (wrong, own map[string]int, passed byRecord) {
+	wrong, own = map[string]int{}, map[string]int{}
 	for _, s := range seen {
 		var kernel, tun []exitState
 		when := ""
@@ -602,10 +644,21 @@ func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) {
 			tun = append(tun, c.want)
 		}
 		allowed := leavesBy(s.exitKind, kernel, tun)
-		chosen := traffic.chose(s.family, s.sent, s.read)
-		if s.bound && s.place == "a" && !slices.Contains(allowed, "a") && slices.ContainsFunc(tun, exitState.mesh) {
-			if slices.ContainsFunc(chosen, func(d exitDefault) bool { return d.by == "a" }) {
+		chosen := traffic.chose(s.family, s.sent, s.captured)
+		byMesh := func(state exitState) bool { return state.chosenByMesh(s.exitKind) }
+		follows := slices.ContainsFunc(tun, byMesh)
+		if follows {
+			passed.followed++
+		}
+		if s.place == "a" && !slices.Contains(allowed, "a") && follows {
+			toA := func(d exitDefault) bool { return d.by == "a" }
+			if slices.ContainsFunc(chosen, toA) {
 				allowed = append(allowed, "a")
+				if slices.ContainsFunc(traffic.chose(s.family, s.sent, s.sent), toA) {
+					passed.atSend++
+				} else {
+					passed.onWay, passed.longest = passed.onWay+1, max(passed.longest, s.captured-s.sent)
+				}
 			}
 			own[fmt.Sprintf("%s by a %s, the mesh's own default being %v", s.exitKind, when, chosen)]++
 		}
@@ -621,11 +674,73 @@ func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) {
 			wrong[fmt.Sprintf("%s by %s %s, want %q, the mesh's own default being %v", s.exitKind, s.place, when, slices.Compact(allowed), chosen)]++
 		}
 	}
-	for _, line := range slices.Sorted(maps.Keys(own)) {
-		t.Logf("%s: %d datagrams left %s", c, own[line], line)
+	return wrong, own, passed
+}
+
+// What follows the mesh may leave by a only while the mesh's recorded default led there. Without a record, or with one that tells of a at another
+// time, each such datagram is wrong, and so is one sent ahead of auto's turn, one that still leaves by a once the default is b's again, and one of
+// a path chosen by name. This holds the judge, and no real tun that stays at a
+func TestExitChainIsJudgedByTheRecordedDefault(t *testing.T) {
+	states := map[string]exitState{}
+	for _, state := range exitStates() {
+		states[state.name] = state
 	}
-	for _, line := range slices.Sorted(maps.Keys(wrong)) {
-		t.Errorf("%s: %d datagrams left %s", c, wrong[line], line)
+	// the mesh's own default of each family is b's but from a until b
+	record := func(a, b time.Duration) (out []exitDefault) {
+		for _, family := range []int{4, 6} {
+			out = append(out, exitDefault{family, 0, "b"}, exitDefault{family, a, "a"}, exitDefault{family, b, "b"})
+		}
+		return out
+	}
+	const ms = time.Millisecond
+	const turned, released, published = 2400 * ms, 2600 * ms, 2700 * ms
+	// lag is eventLag by its number, so a higher one is red here
+	const toA, toB, lag = 10 * time.Second, 12 * time.Second, 20 * ms
+	const atSend, onWay = "as it was sent", "on its way"
+	told := record(toA, toB)
+	for _, c := range []struct {
+		name           string
+		defaults       []exitDefault
+		want           string
+		sent, captured time.Duration
+		// passes names the moment whose default lets each pass, empty where each is wrong, and follows says that the tun could follow the mesh
+		passes  string
+		follows bool
+	}{
+		{"the record as it was", told, "auto", 11 * time.Second, 11*time.Second + ms, atSend, true},
+		{"no record", nil, "auto", 11 * time.Second, 11*time.Second + ms, "", true},
+		{"the record late by its own span", record(toB, toB+toB-toA), "auto", 11 * time.Second, 11*time.Second + ms, "", true},
+		{"the record early by its own span", record(toA-(toB-toA), toA), "auto", 11 * time.Second, 11*time.Second + ms, "", true},
+		{"auto still at a", told, "auto", 13 * time.Second, 13*time.Second + ms, "", true},
+		{"captured 20 ms ahead of a's entry", told, "auto", toA - lag - ms, toA - lag, onWay, true},
+		{"captured ahead of that", told, "auto", toA - lag - 2*ms, toA - lag - ms, "", true},
+		{"sent as b's entry begins and captured long behind it", told, "auto", toB, toB + time.Second, atSend, true},
+		{"sent behind that", told, "auto", toB + ms, toB + 2*ms, "", true},
+		{"ahead of auto's turn", record(time.Second, toB), "auto", (turned + released) / 2, (turned+released)/2 + ms, "", false},
+		{"a path by name", told, "b", 11 * time.Second, 11*time.Second + ms, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := exitChain{was: states["held"], between: states["off"], want: states[c.want], how: "unread", prior: states["held"],
+				asked: 2000 * ms, first: 2100 * ms, shown: 2200 * ms, second: 2300 * ms, turned: turned, taken: 2550 * ms,
+				released: released, published: published, over: 20 * time.Second, follows: [2]time.Duration{never, never}}
+			var seen []exitSeen
+			for _, kind := range exitKinds {
+				seen = append(seen, exitSeen{exitKind: kind, sent: c.sent, captured: c.captured, place: "a"})
+			}
+			wrong, _, passed := m.judge(&exitTraffic{defaults: c.defaults}, seen)
+			got := map[string]int{atSend: passed.atSend, onWay: passed.onWay, "": 0}
+			for _, n := range wrong {
+				got[""] += n
+			}
+			want := map[string]int{atSend: 0, onWay: 0, "": 0}
+			want[c.passes] = len(seen)
+			if c.follows != (passed.followed == len(seen)) || !c.follows && passed.followed != 0 {
+				t.Errorf("%d of %d datagrams count as sent while the tun could follow the mesh, want each: %t", passed.followed, len(seen), c.follows)
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("the datagrams by a count %v, want %v, those told as wrong under no name: %v", got, want, wrong)
+			}
+		})
 	}
 }
 
@@ -712,8 +827,70 @@ func checkChains(t *testing.T, traffic *exitTraffic, chains []exitChain) {
 	traffic.finish()
 	seen := traffic.all()
 	t.Logf("%d chains, the kernel took %d sends and refused %d, and %d reached an uplink", len(chains), traffic.taken.Load(), traffic.refused.Load(), len(seen))
+	var passed byRecord
 	for _, m := range chains {
-		m.check(t, traffic, seen)
+		passed = passed.plus(m.check(t, traffic, seen))
+	}
+	if passed.followed == 0 {
+		t.Logf("none of %d datagrams was sent while the tun could follow the mesh, so this is no proof for auto", len(seen))
+		return
+	}
+	of := func(all int) float64 { return 100 * float64(passed.alone()) / float64(all) }
+	t.Logf("%d datagrams left by a as the mesh's recorded default alone allows, %.2f%% of the %d sent while the tun could follow the mesh and %.2f%% of all %d: "+
+		"%d were sent while it led there, and %d met that on their way, which took %v at most. It led to a for %v of IPv4 and %v of IPv6",
+		passed.alone(), of(passed.followed), passed.followed, of(len(seen)), len(seen), passed.atSend, passed.onWay, passed.longest, traffic.atA(4), traffic.atA(6))
+	if passed.exceeds() {
+		t.Errorf("NOT DECIDED, run it again: more than one in %d datagrams sent while the tun could follow the mesh left by a as its recorded default alone allows", recordShare)
+	}
+}
+
+// The bound is one in 10 of what follows the mesh, whatever else left, and one datagram more is above it
+func TestRecordedDefaultLetsNoMoreThanAShareLeave(t *testing.T) {
+	for _, c := range []struct {
+		passed byRecord
+		want   bool
+	}{
+		{byRecord{}, false},
+		{byRecord{followed: 100}, false},
+		{byRecord{followed: 100, atSend: 6, onWay: 4}, false},
+		{byRecord{followed: 100, atSend: 7, onWay: 4}, true},
+		{byRecord{followed: 100, atSend: 6, onWay: 5}, true},
+	} {
+		if got := c.passed.exceeds(); got != c.want {
+			t.Errorf("%+v exceeds the share: %t, want %t", c.passed, got, c.want)
+		}
+	}
+
+	// 11 of 100 that follow auto leave by a, beside 9900 of a path by name, so the share of all is 11 in 10000
+	states := map[string]exitState{}
+	for _, state := range exitStates() {
+		states[state.name] = state
+	}
+	kind := exitKind{family: 4}
+	record := []exitDefault{{4, 0, "a"}, {4, 500 * time.Millisecond, "b"}}
+	chain := func(want string, from time.Duration) exitChain {
+		return exitChain{was: states["held"], between: states["off"], want: states[want], how: "unread", prior: states["held"], asked: from,
+			over: from + time.Second, follows: [2]time.Duration{never, never}}
+	}
+	var seen []exitSeen
+	sent := func(n int, at time.Duration, place string) {
+		for range n {
+			seen = append(seen, exitSeen{exitKind: kind, sent: at, captured: at, place: place})
+		}
+	}
+	sent(11, 400*time.Millisecond, "a")
+	sent(89, 600*time.Millisecond, "b")
+	sent(9900, 1500*time.Millisecond, "b")
+	var passed byRecord
+	for _, c := range []exitChain{chain("auto", time.Millisecond), chain("b", time.Second+time.Millisecond)} {
+		wrong, _, more := c.judge(&exitTraffic{defaults: record}, seen)
+		if len(wrong) != 0 {
+			t.Errorf("%s: told as wrong: %v", c, wrong)
+		}
+		passed = passed.plus(more)
+	}
+	if want := (byRecord{followed: 100, atSend: 11}); passed != want || !passed.exceeds() {
+		t.Errorf("of %d datagrams the judge counts %+v, above the share %t, want %+v and above it", len(seen), passed, passed.exceeds(), want)
 	}
 }
 

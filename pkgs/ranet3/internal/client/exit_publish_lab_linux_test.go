@@ -22,7 +22,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
@@ -123,11 +125,11 @@ func TestTUNExitChangeBesideAnotherProgramsRoute(t *testing.T) {
 // exitMark opens the payload of each of the sender's datagrams, which goes on with its socket and when it was sent
 var exitMark = []byte("exit")
 
-// exitSeen is one of the sender's datagrams on the far end of an uplink, sent and read there that long after the sender's start
+// exitSeen is one of the sender's datagrams on the far end of an uplink, sent and captured there that long after the sender's start
 type exitSeen struct {
 	exitKind
-	sent, read time.Duration
-	place      string
+	sent, captured time.Duration
+	place          string
 }
 
 // exitDefault is the exit the leaf's mesh had its own default of family lead to from since on, empty where it had none
@@ -243,6 +245,23 @@ func (e *exitTraffic) chose(family int, from, to time.Duration) (chosen []exitDe
 	return chosen
 }
 
+// atA is how long the leaf's mesh had its own default of family lead to a, up to now while it still does
+func (e *exitTraffic) atA(family int) (all time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	until := time.Since(e.start)
+	for _, d := range slices.Backward(e.defaults) {
+		if d.family != family {
+			continue
+		}
+		if d.by == "a" {
+			all += until - d.since
+		}
+		until = d.since
+	}
+	return all
+}
+
 // followDefaults keeps each choice the leaf's mesh makes for its own default until the function it returns is called. It leads to b
 // by b's own session, and to a by the waypoint's, which has no other exit
 func (lab *pathLab) followDefaults(t *testing.T, e *exitTraffic) func() {
@@ -269,24 +288,89 @@ func (lab *pathLab) followDefaults(t *testing.T, e *exitTraffic) func() {
 			keep(route, peer, 0)
 		}
 	}
+	return keepEvents(t.Errorf, choices, func(told control.Event) { keep(told.Attrs["route"], told.Peer, told.At.Sub(e.start)) })
+}
+
+// keepEvents hands each event of choices to keep until the function it returns is called. Each run of events the queue refused is a failure, also
+// one behind the last event told, since a record that misses the end of a default has it stand for good
+func keepEvents(fails func(format string, args ...any), choices *events.Subscription, keep func(control.Event)) (stop func()) {
+	const untold = "%d changes of the mesh's default went untold"
 	var following sync.WaitGroup
 	following.Go(func() {
 		for told := range choices.C() {
 			if told.Dropped != 0 {
-				t.Errorf("%d changes of the mesh's default went untold", told.Dropped)
+				fails(untold, told.Dropped)
 			}
-			keep(told.Event.Attrs["route"], told.Event.Peer, told.Event.At.Sub(e.start))
+			keep(told.Event)
 		}
 	})
 	return func() {
 		choices.Close()
 		following.Wait()
+		if dropped := choices.Dropped(); dropped != 0 {
+			fails(untold+", behind the last one told", dropped)
+		}
 	}
+}
+
+// A hole in the record of the mesh's default fails the test that reads it, ahead of a later event and behind the last one
+func TestRecordOfTheDefaultTellsOfEachHole(t *testing.T) {
+	const lost = 3
+	for name, later := range map[string]bool{"ahead of a later event": true, "behind the last one": false} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.New()
+			_, choices := bus.Subscribe(func(string, string, []slog.Attr) bool { return true }, 0)
+			var told []string
+			kept, held := 0, make(chan struct{})
+			stop := keepEvents(func(format string, args ...any) { told = append(told, fmt.Sprintf(format, args...)) }, choices,
+				func(control.Event) { <-held; kept++ })
+			taken := func() bool { return len(choices.C()) == 0 }
+			emit := func(n int) {
+				for range n {
+					bus.Emit("babel.route.selected", "")
+				}
+			}
+			emit(1)
+			waitFor(t, convergeBudget, "the first event to be taken", taken)
+			emit(cap(choices.C()) + lost)
+			close(held)
+			want := 1 + cap(choices.C())
+			if later {
+				waitFor(t, convergeBudget, "the queue to be read", taken)
+				emit(1)
+				want++
+			}
+			stop()
+			if kept != want || len(told) != 1 || !strings.HasPrefix(told[0], fmt.Sprintf("%d changes ", lost)) {
+				t.Errorf("%d events were kept and the record told of %q, want %d and one hole of %d", kept, told, want, lost)
+			}
+		})
+	}
+}
+
+// capturedAt is when the kernel took a datagram for a capture with SO_TIMESTAMPNS, by the control message beside it
+func capturedAt(oob []byte) (time.Time, error) {
+	messages, err := unix.ParseSocketControlMessage(oob)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, m := range messages {
+		if m.Header.Level == unix.SOL_SOCKET && m.Header.Type == unix.SCM_TIMESTAMPNS && len(m.Data) >= 16 {
+			return time.Unix(int64(binary.NativeEndian.Uint64(m.Data)), int64(binary.NativeEndian.Uint64(m.Data[8:]))), nil
+		}
+	}
+	return time.Time{}, errors.New("no time stands beside a datagram")
 }
 
 // traffic runs send in the leaf's namespace until the test ends or finish is called, and reads the capture of each uplink meanwhile
 func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic.Bool) error) *exitTraffic {
 	t.Helper()
+	places := map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf}
+	for name, place := range places {
+		if err := unix.SetsockoptInt(lab.captures[place], unix.SOL_SOCKET, unix.SO_TIMESTAMPNS, 1); err != nil {
+			t.Fatalf("have the capture of %s give times: %v", name, err)
+		}
+	}
 	leaf := lab.nodes[pathLeaf].client
 	e := &exitTraffic{start: time.Now(), leaf: leaf}
 	leaf.reloadMu.Lock()
@@ -299,11 +383,11 @@ func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic
 	stopFollowing := lab.followDefaults(t, e)
 	var stopSending, stopReading atomic.Bool
 	var sending, reading sync.WaitGroup
-	for name, place := range map[string]int{"a": pathExitA, "b": pathExitB, "the leaf": pathLeaf} {
+	for name, place := range places {
 		reading.Go(func() {
-			buf := make([]byte, 1<<16)
+			buf, oob := make([]byte, 1<<16), make([]byte, 128)
 			for {
-				n, _, err := unix.Recvfrom(lab.captures[place], buf, 0)
+				n, beside, _, _, err := unix.Recvmsg(lab.captures[place], buf, oob, 0)
 				switch {
 				case errors.Is(err, unix.EINTR):
 				case errors.Is(err, unix.EAGAIN):
@@ -315,7 +399,15 @@ func (lab *pathLab) traffic(t *testing.T, send func(e *exitTraffic, stop *atomic
 					return
 				default:
 					if seen, ok := exitSentAt(buf[:n]); ok {
-						seen.place, seen.read = name, time.Since(e.start)
+						at, err := capturedAt(oob[:beside])
+						now := time.Now()
+						// how long it lay in the capture until this reader came to it, by the wall clock of the kernel's stamp
+						lay := now.Sub(at)
+						if err != nil || lay < 0 {
+							t.Errorf("a datagram of %s was captured %v before it was read: %v", name, lay, err)
+							return
+						}
+						seen.place, seen.captured = name, now.Sub(e.start)-lay
 						e.mu.Lock()
 						e.seen = append(e.seen, seen)
 						e.mu.Unlock()
