@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# asks a service at an overlay address of a Mac with no exit chosen for a real answer over IPv4 and IPv6, as root on a real
+# utun, which the checks of ci.yaml skip. The client, the exit that the mesh selects and the service are all on the runner.
+# The second job runs the same test on the client's code of before the change, where it has to fail as named. A push to a
+# branch test-macos-exit* starts it, and ci.yaml leaves such a branch out
+name: Exit
+
+on:
+  push:
+    branches: ["test-macos-exit*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+env:
+  # a commit ahead of the change, with the client's code that the change stands on
+  BEFORE: 81a2cd371a37349fbf4a65a8404d56e10600b696
+
+jobs:
+  Service:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [change, before]
+    runs-on: macos-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        timeout-minutes: 2
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Nix
+        timeout-minutes: 4
+        uses: nixos/nix-installer-action@v1.1.1
+      # before takes the four files that decide what the tun and the reconciler are asked for from the commit before the change
+      - name: Build
+        timeout-minutes: 13
+        run: |
+          mkdir "$RUNNER_TEMP/before"
+          echo '{"Replace": {' > "$RUNNER_TEMP/overlay.json"
+          if [ "${{ matrix.code }}" = before ]; then
+            comma=
+            for file in client exit_change exit_publish exit_selection; do
+              git show "$BEFORE:pkgs/ranet3/internal/client/$file.go" > "$RUNNER_TEMP/before/$file.txt"
+              ! cmp -s "$RUNNER_TEMP/before/$file.txt" "pkgs/ranet3/internal/client/$file.go" || { echo "::error::$file.go is the same before the change" && exit 1; }
+              echo "$comma\"$PWD/pkgs/ranet3/internal/client/$file.go\": \"$RUNNER_TEMP/before/$file.txt\"" >> "$RUNNER_TEMP/overlay.json"
+              comma=,
+            done
+          fi
+          echo '}}' >> "$RUNNER_TEMP/overlay.json"
+          nix develop .#ranet3 --accept-flake-config --command \
+            go test -C pkgs/ranet3 -race -c -overlay "$RUNNER_TEMP/overlay.json" -o "$RUNNER_TEMP/client.test" ./internal/client
+      # one look right ahead of the first test and one behind the last, at the interfaces, their addresses, the routes a
+      # program added, the rejects and forwarding
+      - name: State
+        id: state
+        timeout-minutes: 1
+        run: |
+          cat > "$RUNNER_TEMP/state" <<'END'
+          set -eo pipefail
+          {
+            ifconfig | awk '/^[^ \t]/ { name = $1; print name } $1 == "inet" || $1 == "inet6" { print name, $2 }'
+            netstat -rn | awk '$3 ~ /[RS]/ { print "route", $1, $2, $4 }'
+            sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding
+          } | LC_ALL=C sort -u
+          END
+          sudo bash "$RUNNER_TEMP/state" | tee "$RUNNER_TEMP/first"
+      - name: Run
+        timeout-minutes: 7
+        working-directory: pkgs/ranet3/internal/client
+        run: |
+          log=$RUNNER_TEMP/client.log red=0
+          service=TestServiceOnARealUTUNAnswersWithNoExitChosen
+          others=(TestDownTakesItsAddressAndRouteOffARealUTUN TestNodeOnARealUTUNReachesItsOwnAddress TestNodeStartingDownLeavesARealUTUNBare
+            TestNoExitChosenRoutesAsWithoutTheBlockOnTheRecordedHost TestStartWithNoExitChosenTakesTheRejectsOfAFailedRun)
+          asks() {
+            sudo env PATH=/usr/bin:/bin:/usr/sbin:/sbin RANET3_DARWIN_NETTEST=1 "$RUNNER_TEMP/client.test" -test.v -test.timeout=5m -test.run "^($1)\$" 2>&1 | tee "$log"
+          }
+          if [ "${{ matrix.code }}" = change ]; then
+            asks "$(IFS='|' && echo "$service|${others[*]}")" || { echo "::error::the tests ended red" && red=1; }
+            for name in "$service" "${others[@]}"; do
+              grep -q "^--- PASS: $name " "$log" || { echo "::error::$name did not pass" && red=1; }
+            done
+          else
+            # the service answers without the block, and in none of the three states with no exit chosen, over neither family
+            if asks "$service"; then echo "::error::the test passes on the code before the change" && red=1; fi
+            for when in "an empty block" "a clear that leaves an exit" "a reload that keeps the clear"; do
+              silent=$(grep -c "$when: the service at .* does not answer" "$log" || true)
+              [ "$silent" = 2 ] || { echo "::error::$when: $silent of 2 families without an answer before the change" && red=1; }
+            done
+            grep -q "^--- FAIL: $service " "$log" || { echo "::error::$service has no result" && red=1; }
+            if grep "without cap.exit: the service at .* does not answer" "$log"; then echo "::error::no answer without the block either, so this proves nothing" && red=1; fi
+            if grep "under a choice held" "$log"; then echo "::error::a choice held is not as it was" && red=1; fi
+          fi
+          {
+            echo "${{ matrix.code }}:"
+            grep -E '^ *--- (PASS|SKIP|FAIL): |the service at ' "$log" || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$red"
+      - name: Left
+        if: ${{ always() && steps.state.outcome == 'success' }}
+        timeout-minutes: 1
+        run: |
+          if sudo pkill -KILL -x client.test; then echo "a process of the tests was still there" && sleep 2; fi
+          sudo bash "$RUNNER_TEMP/state" | tee "$RUNNER_TEMP/last"
+          if diff "$RUNNER_TEMP/first" "$RUNNER_TEMP/last"; then
+            echo "the $(wc -l < "$RUNNER_TEMP/last") lines of the first look, and no other"
+            exit 0
+          fi
+          echo "::error::the host differs from what it held before the tests"
+          # a reject left on lo0 keeps the runner from sending this log
+          LC_ALL=C comm -13 "$RUNNER_TEMP/first" "$RUNNER_TEMP/last" | awk '$1 == "route" && $4 == "lo0" { print $2 }' | while read -r net; do
+            case $net in *:*) family=-inet6 ;; *) family=-inet ;; esac
+            sudo route -n delete "$family" -net "$net" || true
+          done
+          exit 1
