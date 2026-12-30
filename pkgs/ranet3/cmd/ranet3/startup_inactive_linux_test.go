@@ -6,6 +6,7 @@
 package main
 
 import (
+	"log/slog"
 	"net/netip"
 	"reflect"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/logtest"
 )
 
 // The whole test process must start in an empty network namespace under unshare -rn.
@@ -28,7 +30,8 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 	f := writeDaemon(t, `
   exit: {}
 `)
-	logged := warnLog(t)
+	logged := &lockedLog{}
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(logged, nil)))
 	var bus atomic.Pointer[events.Bus]
 	s, asked, release := held(t, &bus)
 
@@ -65,7 +68,7 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 			}
 		}
 		if n := strings.Count(logged.String(), "no exit is chosen"); n != 1 {
-			t.Errorf("the inactive daemon logged %d direct egress warnings, want one", n)
+			t.Errorf("the inactive daemon logged %d times that no exit is chosen, want once", n)
 		}
 	})
 	defer func() {
@@ -103,15 +106,15 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 	if node == nil || routes == nil {
 		t.Fatal("the inactive start needs both the node and its reconciler")
 	}
-	want := loaded.Cap.Table.WithExit(nil, netip.Addr{}, nil, true, 1)
+	want := loaded.Cap.Table.WithExit(nil, netip.Addr{}, nil, false, 1)
 	if reflect.DeepEqual(input, *loaded.Cap.Table) {
 		t.Error("the inactive reconciler received the written table unchanged")
 	} else if !reflect.DeepEqual(input, want) {
-		t.Error("the inactive reconciler needs change 1 declining defaults without a mode or path")
+		t.Error("the inactive reconciler needs change 1 with no mode, no path and the mesh's defaults, as without cap.exit")
 	}
-	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`
-	if !strings.Contains(logged.String(), " level=WARN msg="+strconv.Quote(warning)+"\n") {
-		t.Error("the exact direct egress warning without fields was missing at startup")
+	const idle = `no exit is chosen, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose one)`
+	if !strings.Contains(logged.String(), " level=INFO msg="+strconv.Quote(idle)+"\n") {
+		t.Error("the exact line that no exit is chosen was missing at startup")
 	}
 
 	first := routes.FirstPass()
@@ -134,8 +137,8 @@ func TestDaemonStartsWithTheFirstPassHeldWhenNoExitIsChosen(t *testing.T) {
 
 	check := func(when string) {
 		t.Helper()
-		if steering := node.Mesh.Steering(); !steering.RefusesDefault() || steering.Default() != nil {
-			t.Errorf("the tun lacks its default refusal %s", when)
+		if steering := node.Mesh.Steering(); steering.RefusesDefault() || steering.Default() != nil {
+			t.Errorf("the tun does not follow the mesh %s", when)
 		}
 		if table := routes.Table(); table.Sourced != nil || table.Mode() != nil {
 			t.Errorf("the inactive reconciler has sourced routing or an exit mode %s", when)

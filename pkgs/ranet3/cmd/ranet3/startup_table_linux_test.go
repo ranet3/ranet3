@@ -128,7 +128,6 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
     lan: ["%s"]
 `, first, last, lan)
 	off := written.WithExit(nil, netip.Addr{}, nil, false, 1)
-	none := written.WithExit(nil, netip.Addr{}, nil, true, 1)
 	path := written.WithExit(&kernel.ExitMode{
 		Fallback: kernel.FallbackNone,
 		Forward:  []string{"docker*", "br-*"},
@@ -137,8 +136,8 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 	}, source, []netip.Addr{first, last}, false, 1)
 	auto := written.WithExit(&kernel.ExitMode{Fallback: kernel.FallbackNone}, netip.Addr{}, nil, false, 1)
 	uplink := written.WithExit(&kernel.ExitMode{Fallback: kernel.FallbackUplink}, netip.Addr{}, nil, false, 1)
-	if reflect.DeepEqual(off, written) || reflect.DeepEqual(none, off) {
-		t.Fatal("the written, stamped and declining tables must be distinct")
+	if reflect.DeepEqual(off, written) {
+		t.Fatal("the written and the stamped table must be distinct")
 	}
 
 	for _, tc := range []struct {
@@ -150,8 +149,9 @@ func TestDaemonHandsKernelTheStartupTable(t *testing.T) {
 	}{
 		{name: "no table"},
 		{name: "off", want: &off},
-		{name: "inactive", caps: "  exit: {}\n", want: &none},
-		{name: "inactive uplink", caps: "  exit:\n    fallback: uplink\n", want: &none},
+		// no exit chosen starts on the table of a node without cap.exit
+		{name: "inactive", caps: "  exit: {}\n", want: &off},
+		{name: "inactive uplink", caps: "  exit:\n    fallback: uplink\n", want: &off},
 		{name: "named", caps: named, want: &path, withEgress: true, refuses: true},
 		{name: "auto", caps: "  exit:\n    default: auto\n    fallback: none\n", want: &auto, refuses: true},
 		{name: "auto uplink", caps: "  exit:\n    default: auto\n    fallback: uplink\n", want: &uplink},

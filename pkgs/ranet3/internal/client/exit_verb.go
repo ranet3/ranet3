@@ -25,7 +25,7 @@ func (c *Client) UseExit(ctx context.Context, choice *control.ExitChoice) (contr
 	return c.chooseExit(ctx, "exit use", (*exitchoice.Choice)(choice), time.Now())
 }
 
-// ClearExit moves the node to direct egress, which outranks the file's default.
+// ClearExit moves the node to no exit chosen, which outranks the file's default.
 func (c *Client) ClearExit(ctx context.Context) (control.Result, error) {
 	return c.chooseExit(ctx, "exit clear", &exitchoice.Choice{Kind: "clear"}, time.Now())
 }
@@ -176,6 +176,10 @@ func mtuLeft(err, backErr error) error {
 	return fmt.Errorf("%w, and the tun's mtu did not come back: %w", err, backErr)
 }
 
+// endsChoice is the way from a saved choice to the file's default under
+// cap.table.sourced, where no command takes one
+const endsChoice = "take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again"
+
 // refuseExit requires reloadMu and refuses a node that has no exit to change.
 func (c *Client) refuseExit(cfg *config.Config, r Reconciler) error {
 	if cfg.Cap.Exit == nil {
@@ -187,7 +191,7 @@ func (c *Client) refuseExit(cfg *config.Config, r Reconciler) error {
 	if sourcedNow(cfg, c.requested, r) {
 		way := "write cap.exit default and run ranet3 reload"
 		if c.record.saved != nil || c.record.readErr != nil {
-			way = "the saved choice outranks cap.exit default, so take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again"
+			way = "the saved choice outranks cap.exit default, so " + endsChoice
 		}
 		return errors.New("control: cap.table.sourced is in force, under which no command changes the exit: " + way)
 	}
@@ -208,7 +212,7 @@ func sourcedNow(cfg *config.Config, requested exitSelection, r Reconciler) bool 
 }
 
 // follows reports whether v still asks for choice, or with nil for the file's
-// default, and takes an exit or direct egress for it.
+// default, and takes an exit or none for it.
 func (v *exitView) follows(choice *exitchoice.Choice) bool {
 	saved, state := v.record.saved, v.requested.resolution.State
 	if state == "off" || state == "held" {

@@ -95,7 +95,22 @@ func TestExitStatusFollowsTheChoiceTheTunAndTheReport(t *testing.T) {
 			[]control.Route{{Destination: netip.MustParsePrefix("2000::/3"), Via: "example/gateway:0@0"}},
 			status(auto, auto, control.ExitByChoice, nil)},
 		{"direct egress", &exitchoice.Choice{Kind: "clear"}, nil, deleted, nil, nil,
-			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) { e.Traffic, e.Switch = control.ExitTrafficUplink, "deleted" })},
+			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) {
+				e.Traffic, e.Switch = control.ExitTrafficUplink, "deleted"
+				e.MeshExits = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6"}}
+			})},
+		{"direct egress beside an exit of the mesh", &exitchoice.Choice{Kind: "clear"}, nil, deleted, nil, offered,
+			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) {
+				e.Traffic, e.Switch, e.Defaults = control.ExitTrafficUplink, "deleted", 1
+				e.MeshExits = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6", Via: "example/gateway:0@0"}}
+			})},
+		{"direct egress beside a kill switch that stays", &exitchoice.Choice{Kind: "clear"}, nil, func(r *kernel.ExitReport) {
+			r.Asked, r.Switch, r.SwitchError = false, kernel.ExitSwitchDeletionFailed, "the table is busy"
+		}, nil, offered,
+			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) {
+				e.Traffic, e.Switch, e.Defaults, e.Verified = "", "deletion failed", 1, false
+				e.Pending = &control.ExitPending{Step: "kill switch", Error: "the table is busy"}
+			})},
 		{"a path the file dropped", &exitchoice.Choice{Kind: "path", Name: "west"}, nil, nil, nil, nil,
 			status(control.ExitChoice{Kind: control.ExitKindPath, Name: "west"}, none, control.ExitByChoice,
 				func(e *control.ExitStatus) { e.Held = "path no longer defined" })},

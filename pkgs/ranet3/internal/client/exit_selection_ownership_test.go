@@ -232,7 +232,7 @@ func TestExitOwnership(t *testing.T) {
 	first := prepare(&in.base, &in.short, short)
 	prepare(&in.base, &in.clear, exitOwnershipSnapshot{
 		label: "clear", change: change + 2,
-		resolution: exitchoice.Resolution{State: "none"}, refuse: true, overhead: 80,
+		resolution: exitchoice.Resolution{State: "none"}, overhead: 80,
 	})
 	short.label = "new change"
 	short.change |= 1 << 56

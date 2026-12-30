@@ -54,7 +54,8 @@ func refusalStates(t *testing.T) map[string]exitSelection {
 
 // Until a request is settled the tun refuses a default, but for a settled exit
 // that is left for direct egress and for what is already asked for, in whichever
-// form. At every other time it steers to the request's own exit.
+// form, as no exit chosen and no cap.exit are of one. At every other time it steers
+// to the request's own exit.
 func TestWhatTheTunDoesUntilEachMoveIsSettled(t *testing.T) {
 	states := refusalStates(t)
 	uplink, err := prepareExit(prepareExitMatrixConfig(&exitchoice.File{
@@ -66,6 +67,7 @@ func TestWhatTheTunDoesUntilEachMoveIsSettled(t *testing.T) {
 	states["held under uplink"] = uplink
 	exits := []string{"auto", "path", "list", "list of the path"}
 	alike := []string{"path", "list of the path"}
+	unasked := []string{"off", "none"}
 	direct := []string{"off", "none", "held under uplink"}
 	cfg := prepareExitMatrixConfig(nil)
 	for before, requested := range states {
@@ -91,7 +93,8 @@ func TestWhatTheTunDoesUntilEachMoveIsSettled(t *testing.T) {
 					case installed.RefusesDefault():
 					case settled && slices.Contains(exits, before) && slices.Contains(direct, asked):
 						want = tunPlan{carries: requested.resolution.State}
-					case before == asked, slices.Contains(alike, before) && slices.Contains(alike, asked):
+					case before == asked, slices.Contains(alike, before) && slices.Contains(alike, asked),
+						slices.Contains(unasked, before) && slices.Contains(unasked, asked):
 						want = tunPlan{carries: carries}
 					}
 					if plan.refuse != want.refuse || plan.carries != want.carries {

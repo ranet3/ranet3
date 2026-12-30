@@ -106,7 +106,7 @@ func TestExitModeRefusesWhatThisBuildLacksAtTheStartAndAtReload(t *testing.T) {
 	}
 }
 
-// A written path needs a selection. An unselected block still declines learned defaults.
+// A written path needs a selection. An unselected block asks for the table of a file without the block.
 func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 	auto, east := "auto", "east"
 	none, uplink := "none", "uplink"
@@ -143,7 +143,7 @@ func TestExitModeThisBuildHasStartsAndReloads(t *testing.T) {
 			if c.resolution.State == "path" {
 				source = cfg.ExitSource()
 			}
-			want := cfg.WrittenTable().WithExit(c.mode, source, c.resolution.SIDs, c.resolution.State == "none", 1)
+			want := cfg.WrittenTable().WithExit(c.mode, source, c.resolution.SIDs, false, 1)
 			if !reflect.DeepEqual(got.table, &want) {
 				t.Errorf("prepareExit returned table %+v, want %+v", got.table, want)
 			}

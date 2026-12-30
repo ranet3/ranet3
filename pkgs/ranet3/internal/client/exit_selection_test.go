@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestPrepareExitMatrix(t *testing.T) {
 
 	mode := &kernel.ExitMode{Fallback: kernel.FallbackNone}
 	off := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "off"}}
-	none := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true}
+	none := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "none"}}
 	auto := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "auto"}, mode: mode}
 	filePath := prepareExitMatrixWant{
 		resolution: exitchoice.Resolution{State: "path", Name: "east", SIDs: []netip.Addr{a}},
@@ -181,7 +182,7 @@ func TestPrepareExitMatrixChanges(t *testing.T) {
 		{"lost-source", noSource, list, stale},
 		{"reduced-mtu", small, list, stale},
 		{"clear", absent, &exitchoice.Choice{Kind: "clear"}, prepareExitMatrixWant{
-			resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true,
+			resolution: exitchoice.Resolution{State: "none"},
 		}},
 		{"automatic", absent, nil, prepareExitMatrixWant{
 			resolution: exitchoice.Resolution{State: "auto"}, mode: mode,
@@ -190,6 +191,68 @@ func TestPrepareExitMatrixChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPrepareExitMatrix(t, tc.cfg, tc.saved, nil, tc.want)
 		})
+	}
+}
+
+// steersAs reports two steering tables of the same entries and the same default
+func steersAs(a, b *srv6.SteerTable) bool {
+	return sameSteeringDefault(a, b) && slices.Equal(a.Entries(), b.Entries())
+}
+
+// a node with no exit chosen asks the kernel and the tun for what it asks for without cap.exit, whatever the block says beside that, under
+// cap.table.sourced as well
+func TestExitNoneAsksForWhatNoBlockDoes(t *testing.T) {
+	const change = 17
+	steered := func(file *exitchoice.File, sourced *kernel.Sourced) *config.Config {
+		cfg := prepareExitMatrixConfig(file)
+		table := *cfg.Cap.Table
+		table.Sourced = sourced
+		cfg.Cap.Table = &table
+		cfg.Cap.Segment = &srv6.Segments{Source: schema.Addr{Addr: prepareExitMatrixAddr(9)}, Steer: []srv6.Steer{{
+			From: schema.PrefixFrom(netip.PrefixFrom(prepareExitMatrixAddr(9), 128)),
+			To:   schema.PrefixFrom(netip.PrefixFrom(prepareExitMatrixAddr(32), 128)),
+			Via:  []schema.Addr{{Addr: prepareExitMatrixAddr(6)}},
+		}}}
+		return cfg
+	}
+	paths := map[string][]schema.Addr{"east": {{Addr: prepareExitMatrixAddr(2)}}}
+	cleared := &exitchoice.Choice{Kind: "clear"}
+	for _, tc := range []struct {
+		name  string
+		file  exitchoice.File
+		saved *exitchoice.Choice
+	}{
+		{"an empty block", exitchoice.File{}, nil},
+		{"paths without a default", exitchoice.File{Paths: paths, Forward: []string{"a*"}, Inbound: []string{"22/tcp"}}, nil},
+		{"fallback uplink without a default", exitchoice.File{Paths: paths, Fallback: new("uplink")}, nil},
+		{"a saved clear without a default", exitchoice.File{Paths: paths}, cleared},
+		{"a saved clear against a path by default", exitchoice.File{Paths: paths, Default: new("east"), Fallback: new("none")}, cleared},
+		{"a saved clear against auto by default", exitchoice.File{Paths: paths, Default: new("auto")}, cleared},
+	} {
+		for name, sourced := range map[string]*kernel.Sourced{"": nil, " under a sourced key": {}} {
+			t.Run(tc.name+name, func(t *testing.T) {
+				without, err := prepareExit(steered(nil, sourced), nil, nil, change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := prepareExit(steered(&tc.file, sourced), tc.saved, nil, change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.resolution.State != "none" {
+					t.Fatalf("resolved to %+v, want none", got.resolution)
+				}
+				if !reflect.DeepEqual(got.table, without.table) {
+					t.Errorf("asks the kernel for %+v, want %+v as without the block", got.table, without.table)
+				}
+				if !steersAs(got.steering, without.steering) {
+					t.Errorf("asks the tun for %+v, want %+v as without the block", got.steering, without.steering)
+				}
+				if !sameRequest(without, got) || !sameRequest(got, without) {
+					t.Error("counts as another request than the one without the block")
+				}
+			})
+		}
 	}
 }
 

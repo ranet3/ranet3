@@ -69,19 +69,29 @@ func publishStarted(t *testing.T, exit *exitchoice.File) *publishCase {
 // publishStartedOver is publishStarted on a host whose rules read as rules gives.
 func publishStartedOver(t *testing.T, exit *exitchoice.File, rules func() ([]kernel.DumpedRule, error)) *publishCase {
 	t.Helper()
+	return publishStartedFrom(t, exit, nil, rules)
+}
+
+// publishStartedFrom is publishStartedOver with a saved choice.
+func publishStartedFrom(t *testing.T, exit *exitchoice.File, saved *exitchoice.Choice, rules func() ([]kernel.DumpedRule, error)) *publishCase {
+	t.Helper()
 	c, path, leaf, _ := exitLeafReload(t, func(old *config.Config) {
 		exitLeafStart(old)
 		old.Cap.Table.Addresses = []schema.Prefix{schema.MustPrefix("192.0.2.2/24"), schema.MustPrefix("3fff::2/20")}
 		old.Cap.Exit = exit
 	})
-	selected := mustPrepareStartup(t, c.config())
+	selected, err := prepareExit(c.config(), saved, nil, initialExitChange(c.config()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.requested, c.record.saved = selected, saved
 	size, err := steeredMTU(c.config().Link.SessionMTU(), selected.steering)
 	if err != nil {
 		t.Fatal(err)
 	}
 	device, dev := restoreClient(t, selected.steering, size)
 	device.Mesh.SetSegments(selected.local)
-	c.Mesh = device.Mesh
+	c.Mesh, c.tunBudget = device.Mesh, size
 	// The fixture built its sessions on a mesh without steering.
 	c.sessions.steering = selected.steering
 	if err := c.SetStateDir(t.TempDir()); err != nil {
@@ -534,8 +544,8 @@ func TestPublishExitKeepsTheSmallerMTU(t *testing.T) {
 	}
 }
 
-// A node that asks for no exit has the tun refuse a default, and so does a stop. After a start, the tun waits for that request again although it
-// refuses as before, and an owed growth does not hide what the passes fail at.
+// A choice that is held has the tun refuse a default, and so does a stop. After a start, the tun waits for that request again although it refuses
+// as before, and an owed growth does not hide what the passes fail at.
 func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.T) {
 	const line, failed = "the tun waits for the reconciler to apply the exit asked for", "the write failed"
 	refuse := func(int) error { return errors.New("the device refused the mtu") }
@@ -543,10 +553,8 @@ func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.
 		p.settle(p.stamp(), func(r *kernel.ExitReport) { aheadOff(r); r.RouteError = failed })
 		p.publish()
 	}
-	unasked := func(file *exitchoice.File) *exitchoice.File {
-		file.Default, file.Fallback = nil, nil
-		return file
-	}
+	// under uplink no pass owes the kill switch
+	gone, file := &exitchoice.Choice{Kind: "path", Name: "gone"}, publishExitOf("near", "uplink", "near", "far")
 	lacksGrowth := func(p *publishCase) bool {
 		p.c.reloadMu.Lock()
 		defer p.c.reloadMu.Unlock()
@@ -559,7 +567,10 @@ func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.
 		"of the reconciler": {func(t *testing.T) *publishCase {
 			p := publishOf(t, publishExitOf("near", "none", "near", "far"))
 			p.dev.set = refuse
-			p.reload(t, func(next *config.Config) { next.Cap.Exit = unasked(publishExitOf("near", "none", "near", "far")) })
+			p.c.reloadMu.Lock()
+			p.c.record.saved = gone
+			p.c.reloadMu.Unlock()
+			p.reload(t, func(next *config.Config) { next.Cap.Exit = file })
 			p.settle(p.stamp(), aheadOff)
 			p.publish()
 			fail(p)
@@ -574,7 +585,7 @@ func TestPublishExitTellsOfAFailedPassBehindAStartBesideAnOwedGrowth(t *testing.
 			return p
 		}, publishWant{sids: publishRefuses, mtu: 1336, waiting: 1400, owed: true}},
 		"of the daemon": {func(t *testing.T) *publishCase {
-			p := publishStarted(t, unasked(publishExitOf("near", "none", "near", "far")))
+			p := publishStartedFrom(t, file, gone, func() ([]kernel.DumpedRule, error) { return nil, nil })
 			p.dev.set = refuse
 			p.reload(t, publishLarger)
 			return p
@@ -1396,7 +1407,7 @@ func TestReloadWarnsWhereNoExitCarriesTheHost(t *testing.T) {
 		}
 		p.reload(t, change)
 		if got := written.count(none); got != nones {
-			t.Fatalf("%s the log has %d warnings that no exit is chosen, want %d", when, got, nones)
+			t.Fatalf("%s the log says %d times that no exit is chosen, want %d", when, got, nones)
 		}
 		if got := written.count(held); got != helds {
 			t.Fatalf("%s the log has %d warnings of a held choice, want %d", when, got, helds)
@@ -1405,7 +1416,10 @@ func TestReloadWarnsWhereNoExitCarriesTheHost(t *testing.T) {
 	reload("with an exit", publishFar, false, false)
 	reload("without a default", without(nil), true, false)
 	reload("without one again", without(nil), true, false)
-	reload("with the uplink written", without(new("uplink")), false, false)
+	reload("with the uplink written", without(new("uplink")), true, false)
+	if got := written.count("fallback holds nothing"); got != 2 {
+		t.Errorf("the log says %d times that fallback holds nothing, want it of the 2 reloads without a written uplink alone", got)
+	}
 	reload("with an exit again", publishFar, false, false)
 	p.c.reloadMu.Lock()
 	p.c.record.saved = &exitchoice.Choice{Kind: "path", Name: "far"}

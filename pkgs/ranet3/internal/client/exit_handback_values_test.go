@@ -21,7 +21,7 @@ func TestRetableBackValues(t *testing.T) {
 	}{
 		{"path", true, false},
 		{"held", true, true},
-		{"none", false, true},
+		{"none", false, false},
 		{"off", false, false},
 		{"auto", true, false},
 	} {
