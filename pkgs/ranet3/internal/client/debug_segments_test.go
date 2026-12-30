@@ -60,8 +60,7 @@ func TestDebugSegmentsReadsTheSegmentsAndSteeringTheMeshHolds(t *testing.T) {
 
 	// A refusal replaces the exit path without removing explicit entries.
 	path := []netip.Addr{sid("3fff:b:0:406::1"), sid("3fff:b:0:206::1")}
-	exitPath := &control.SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: path, Overhead: srv6.Overhead(2)}
-	exitPath.Path = slices.Clone(path)
+	exitPath := &control.SteerPolicy{Source: sid("3fff:b:0:100::1"), Path: slices.Clone(path), Overhead: srv6.Overhead(2)}
 	pathOnly, err := (*srv6.SteerTable)(nil).WithDefault(exitPath.Source, path)
 	if err != nil {
 		t.Fatal(err)

@@ -180,7 +180,8 @@ func (p *publishCase) follow(t *testing.T) {
 	})
 }
 
-// decided waits until the loop has read a turn and decided on it.
+// decided waits until the loop has read a turn and decided on it, for a test
+// without a waiting command, which reads turns too and decides on none.
 func (p *publishCase) decided(t *testing.T, read <-chan struct{}) {
 	t.Helper()
 	awaited(t, "the publisher to read the report", read)
