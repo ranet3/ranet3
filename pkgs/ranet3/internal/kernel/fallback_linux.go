@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -25,6 +27,7 @@ var (
 	_ switcher      = (*netlinkPlatform)(nil)
 	_ switchWatcher = (*netlinkPlatform)(nil)
 	_ switchManager = (*netlinkPlatform)(nil)
+	_ switchKeeper  = (*netlinkPlatform)(nil)
 	_ refusalFinder = (*netlinkPlatform)(nil)
 )
 
@@ -722,6 +725,98 @@ func readFallback(conn *nftables.Conn, s fallbackSets, tables map[uint8]uint32) 
 // holdsSwitch is whether chains, a table's, hold any chain of the switch
 func holdsSwitch(chains []string) bool {
 	return slices.ContainsFunc(fallbackChains, func(chain nftables.Chain) bool { return slices.Contains(chains, chain.Name) })
+}
+
+// keepFallback reads the members of each set of the switch that stands. A set
+// that is missing, or that another writer made again as one the switch does not
+// write, takes now's members, since a read of it tells nothing of what the
+// switch passed.
+func (p *netlinkPlatform) keepFallback(now fallbackSets) (fallbackSets, []string, error) {
+	conn, err := p.watchFallback()
+	if err != nil {
+		return now, nil, err
+	}
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return now, nil, err
+	}
+	read, err := fallbackContents.Read(conn, tables, unix.NFPROTO_INET, fallbackScope)
+	if err != nil {
+		return now, nil, fmt.Errorf("kernel: read table inet %s: %w", nftables.Table, err)
+	}
+	if !holdsSwitch(read.Chains) {
+		return now, nil, nil
+	}
+	sets, written := now, now.elements()
+	var kept []string
+	for _, set := range fallbackNamed {
+		if read.Faults[set.Name] != "" {
+			continue
+		}
+		held, err := set.Elements(conn, unix.NFPROTO_INET)
+		if err != nil {
+			return now, nil, err
+		}
+		if err := sets.keep(set, held); err != nil {
+			return now, nil, err
+		}
+		if !reflect.DeepEqual(sets.elements()[set.Name], written[set.Name]) {
+			kept = append(kept, set.Name)
+		}
+	}
+	return sets, kept, nil
+}
+
+// keep puts held, the elements of the switch's named set, in place of the
+// members s has for it
+func (s *fallbackSets) keep(set nftables.Set, held []nftables.Interval) error {
+	var links []string
+	var prefixes []netip.Prefix
+	var services []Service
+	for _, interval := range held {
+		if len(interval.First) != int(set.KeyLen) || len(interval.Last) != int(set.KeyLen) {
+			return fmt.Errorf("kernel: the kill switch's set %s holds %s, which the switch does not write", set.Name, set.Text(interval))
+		}
+		switch set.KeyType {
+		case nftables.TypeIfname:
+			// elements adds lo by itself
+			if name := unix.ByteSliceToString(interval.First); name != Loopback {
+				links = append(links, name)
+			}
+		case nftables.TypeInetService:
+			services = append(services, Service{
+				Protocol: strings.TrimSuffix(set.Name, "ports"),
+				First:    binary.BigEndian.Uint16(interval.First), Last: binary.BigEndian.Uint16(interval.Last),
+			})
+		default:
+			first, _ := netip.AddrFromSlice(interval.First)
+			last, _ := netip.AddrFromSlice(interval.Last)
+			prefixes = append(prefixes, RangePrefixes(egress.Range{First: first, Last: last})...)
+		}
+	}
+	switch set.Name {
+	case "forwarded":
+		s.forwarded = links
+	case "lan4":
+		s.lan4 = prefixes
+	case "lan6":
+		s.lan6 = prefixes
+	case "self4":
+		s.self4 = prefixes
+	case "self6":
+		s.self6 = prefixes
+	case "from4":
+		s.from4 = prefixes
+	case "from6":
+		s.from6 = prefixes
+	case "tcpports":
+		s.tcp = services
+	case "udpports":
+		s.udp = services
+	default:
+		return fmt.Errorf("kernel: the kill switch has no set %s", set.Name)
+	}
+	return nil
 }
 
 // deleteFallback removes the switch's chains and sets as

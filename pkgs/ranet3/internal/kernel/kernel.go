@@ -4199,17 +4199,9 @@ func (r *Reconciler) waysPastRefusal() []any {
 		// the chains alone bear this out, whatever rule of the switch was missing beside them
 		detail = "the last pass read the switch's chains back as written, so while nothing changes them the host's own traffic leaves by no link outside the mesh but for what they pass"
 	}
-	byHand := ": " + r.sw.form().fix
-	if _, ruled := r.sw.(switchManager); ruled {
-		rules, left := r.mayLeaveSwitchRules()
-		if !left {
-			rules = ""
-		}
-		byHand = ", " + rulesThenChains(rules, r.sw.form().fix)
-	}
 	return []any{"detail", detail,
 		"fix", "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
-			"or deletes it if that start asks for none. To open the host by hand instead, with RANet3 stopped" + byHand}
+			"or deletes it if that start asks for none." + r.opensByHand()}
 }
 
 // leavesDownSet reports whether a withdrawal for cause leaves the down set: a

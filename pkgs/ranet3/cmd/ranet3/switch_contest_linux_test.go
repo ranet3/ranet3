@@ -468,6 +468,12 @@ var lastLine = regexp.MustCompile(`drop comment "counter drop[^"]*" # handle (\d
 // so to a start its switch looks the same whether or not it still runs.
 func age(t *testing.T) {
 	t.Helper()
+	endChains(t, `counter drop comment "counter drop"`)
+}
+
+// endChains puts end in place of the last line of each of the kill switch's chains, which carries its mark
+func endChains(t *testing.T, end string) {
+	t.Helper()
 	var script strings.Builder
 	for _, chain := range switchNames {
 		listing, err := exec.Command("nft", "-a", "list", "chain", "inet", nftables.Table, chain).Output()
@@ -478,7 +484,7 @@ func age(t *testing.T) {
 		if line == nil {
 			t.Fatalf("precondition: the chain %s holds no last line of the kill switch:\n%s", chain, listing)
 		}
-		fmt.Fprintf(&script, "replace rule inet %s %s handle %s counter drop comment \"counter drop\"; ", nftables.Table, chain, line[1])
+		fmt.Fprintf(&script, "replace rule inet %s %s handle %s %s; ", nftables.Table, chain, line[1], end)
 	}
 	nft(t, script.String())
 }

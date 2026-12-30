@@ -149,7 +149,10 @@ stay where an earlier instance left them, as the kill switch and the
 egress translator's chains do. A node that finds the down flag deletes
 that kill switch before it builds the antispoof filter, or says why it
 leaves it. A start whose config or saved exit choice asks for the kill
-switch is refused where another instance may manage it.
+switch is refused where another instance may manage it. On Linux one
+refused at the antispoof filter or the exit writes the chains of that
+switch that are missing, or says why it could not, unless the node is down
+or a signal asked for the stop.
 SIGHUP, SIGINT, SIGTERM and SIGUSR1 are taken from the start on, a second
 SIGINT or SIGTERM exits at once, and a SIGHUP or SIGUSR1 that comes before
 the node dials is acted on once it does.`,
@@ -301,6 +304,8 @@ type daemon struct {
 	initialRefusal bool
 	// switchLeft is the error of the kill switch's deletion on a start that comes up down, nil without one
 	switchLeft error
+	// leavesSwitch says that a refusal from here on leaves the kill switch the file asks for
+	leavesSwitch bool
 }
 
 // assemble builds every part of the daemon that can refuse and hands the node
@@ -308,11 +313,13 @@ type daemon struct {
 // the constructors start the workers of their own, the tun's, the hub's, the
 // network watch and the parts' monitors, and the antispoof filter's first pass
 // writes its chains. A refusal closes what was built, which stops and waits
-// for each of those workers. Nothing dials, and nothing but the wait for the
+// for each of those workers. One past the node first leaves the kill switch
+// (leaveSwitch). Nothing dials, and nothing but the wait for the
 // key and the trust document serves the control socket, before it returns.
 func assemble(opts options, s stages, asked <-chan struct{}) (*daemon, error) {
 	d := &daemon{opts: opts}
 	if err := d.build(s, asked); err != nil {
+		err = errors.Join(err, d.leaveSwitch(s, asked))
 		d.close()
 		return nil, err
 	}
@@ -321,6 +328,7 @@ func assemble(opts options, s stages, asked <-chan struct{}) (*daemon, error) {
 	}
 	if d.exit != nil {
 		if err := d.node.SetExit(d.exit); err != nil {
+			err = errors.Join(err, d.leaveSwitch(s, asked))
 			d.close()
 			return nil, err
 		}
@@ -408,6 +416,7 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 		// run tries again what fails here, by the reconciler where there is one
 		d.switchLeft = kernel.DeleteFallback(d.switched, switchProtocol(d.cfg), d.cfg.Overlay)
 	}
+	d.leavesSwitch = !d.node.IsDown()
 	// The antispoof filter's chains are on before the reconciler routes
 	// anything into the tun, and go only once the reconciler has withdrawn
 	// those routes and the mesh has closed, so nothing forwards into the mesh
@@ -428,18 +437,52 @@ func (d *daemon) build(s stages, asked <-chan struct{}) (err error) {
 	// the file could not say is the node's own to answer, so the node answers
 	// it (see client.KernelRuntime).
 	table, err := d.node.StartupTable()
-	if err != nil {
-		return err
+	if err == nil {
+		d.setInitialWait(table)
+		err = d.buildRoutes(s, table)
 	}
-	d.setInitialWait(table)
-	if table != nil {
-		runtime := d.node.KernelRuntime()
-		runtime.Switch = d.switched
-		if d.routes, err = s.kernel(*table, runtime, d.border.Routes(d.node.Mesh.Routes)); err != nil {
-			return err
+	// nothing but the reconciler writes the switch, and its own refusal is said already
+	d.leavesSwitch = d.leavesSwitch && err == nil
+	return err
+}
+
+// buildRoutes builds the reconciler of table, and nothing where the file asks for none
+func (d *daemon) buildRoutes(s stages, table *kernel.Table) (err error) {
+	if table == nil {
+		return nil
+	}
+	runtime := d.node.KernelRuntime()
+	runtime.Switch = d.switched
+	d.routes, err = s.kernel(*table, runtime, d.border.Routes(d.node.Mesh.Routes))
+	return err
+}
+
+// leaveSwitch has a start refused past its node, which runs no pass, leave the
+// kill switch its file asks for whole, and says in the error it answers what
+// stands. A refusal ahead of that or at the reconciler, a node that is down and
+// a start somebody asked to stop write nothing.
+func (d *daemon) leaveSwitch(s stages, asked <-chan struct{}) error {
+	select {
+	case <-asked:
+		return nil
+	default:
+	}
+	if !d.leavesSwitch {
+		return nil
+	}
+	if d.routes == nil {
+		table, err := d.node.StartupTable()
+		if err == nil {
+			err = d.buildRoutes(s, table)
+		}
+		if err != nil {
+			return fmt.Errorf("this start wrote nothing of a kill switch its file may ask for, so the host's traffic may leave by the host's own routes: %w", err)
+		}
+		if d.routes == nil {
+			return nil
 		}
 	}
-	return nil
+	return d.routes.LeaveSwitch()
 }
 
 func (d *daemon) setInitialWait(table *kernel.Table) {

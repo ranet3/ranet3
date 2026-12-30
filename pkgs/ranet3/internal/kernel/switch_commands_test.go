@@ -52,6 +52,13 @@ func byHand(k *managedKernel, text string, words ...string) []func() {
 	return run
 }
 
+// keepingKernel is managedKernel whose switch a start refused before its first pass can leave, as linux's is
+type keepingKernel struct{ *managedKernel }
+
+func (keepingKernel) keepFallback(now fallbackSets) (fallbackSets, []string, error) {
+	return now, nil, nil
+}
+
 // handedSwitch is a switch that stands beside a text with the ways past it
 type handedSwitch struct {
 	name string
@@ -163,7 +170,7 @@ func saidOf(t *testing.T, words string, do func()) (line string) {
 // Each text for a switch that a process which asks for it leaves gives the way that keeps the host closed first, but for one whose node is
 // taken down, since a start of such a node does not go on with rules without chains. The way that opens the host
 // has the commands for the rules ahead of those for the chains, so whoever stops behind any of them leaves nothing that the next start does
-// not take, but for an older version's chains and for rules without chains.
+// not take, but for an older version's chains and for rules without chains. A start refused before its first pass says both of what it leaves.
 func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 	const again = "start RANet3 again"
 	fails := errors.New("it fails for the test")
@@ -201,8 +208,34 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 			return r, k, saidOf(t, words, func() { _ = r.withdraw(cause) })
 		}
 	}
-	const named = "kernel is leaving the rules of a kill switch"
+	const (
+		named  = "kernel is leaving the rules of a kill switch"
+		early  = " after a start refused before its first pass"
+		leaves = "kernel is leaving its kill switch" + early
+		unsure = "kernel could not leave its kill switch whole" + early
+	)
 	stays := func(k *managedKernel) { k.failDelRule = fails }
+	// refused is a start that is refused before its first pass over what SIGKILL and fault left of a switch
+	refused := func(words string, fault func(*managedKernel)) func(*testing.T) (*Reconciler, *managedKernel, string) {
+		return func(t *testing.T) (*Reconciler, *managedKernel, string) {
+			killed, k := runs(t)
+			k.managed = false
+			fault(k)
+			r := newReconciler(killed.table, killed.rt, killed.table.Assigned(nil), netstack.NewRouteTable(), keepingKernel{k})
+			said := saidOf(t, words, func() {
+				if err := r.LeaveSwitch(); err == nil {
+					t.Error("the refused start answers nothing of its kill switch")
+				}
+			})
+			k.failTake, k.failWrite = nil, nil
+			return r, k, said
+		}
+	}
+	unruled := func(k *managedKernel) {
+		for _, rule := range k.switchRulesHeld() {
+			delete(k.rules, rule)
+		}
+	}
 	for _, left := range []handedSwitch{
 		{name: "a pass that cannot claim it", stands: pass(func(k *managedKernel) { k.failClaim = fails })},
 		{name: "a pass that can neither claim it nor list the rules", stands: pass(func(k *managedKernel) { k.failClaim, k.failRules = fails, fails })},
@@ -210,9 +243,7 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 		{name: "a stop that can neither claim it nor list the rules", keeps: again, stands: answer(func(k *managedKernel) { k.failClaim, k.failRules = fails, fails })},
 		{name: "a stop that cannot claim its chains, with no rule", keeps: again, stands: answer(func(k *managedKernel) {
 			k.failClaim = fails
-			for _, rule := range k.switchRulesHeld() {
-				delete(k.rules, rule)
-			}
+			unruled(k)
 		})},
 		{name: "a stop beside an older version's", keeps: "delete its chains alone and " + again, older: true, stands: answer(func(k *managedKernel) { k.lost = true })},
 		{name: "a stop beside another process's, which ends", keeps: again, stands: stop(named, nil, func(k *managedKernel) {
@@ -242,6 +273,17 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 			older: true, stands: answer(func(k *managedKernel) { k.lost, k.blurred = true, true })},
 		{name: "a refused start's stop, of the chains", keeps: "start again", stands: stop(refusedLeftLine, ErrStartRefused, func(*managedKernel) {})},
 		{name: "a refused start's stop that cannot delete the rules, of the chains", keeps: "start again", stands: stop(refusedLeftLine, ErrStartRefused, stays)},
+		{name: "a start refused before its first pass over a whole switch", keeps: again, stands: refused(leaves, func(*managedKernel) {})},
+		{name: "one over a whole switch whose rules do not list", keeps: again, stands: refused(leaves, func(k *managedKernel) { k.failRules = fails })},
+		{name: "one over rules without chains, which it writes", keeps: again, stands: refused(leaves, func(k *managedKernel) { k.fallback = nil })},
+		{name: "one over nothing, which writes the chains", keeps: again, stands: refused(leaves, func(k *managedKernel) {
+			k.fallback = nil
+			unruled(k)
+		})},
+		{name: "one that cannot claim a whole switch", keeps: again, stands: refused(unsure, func(k *managedKernel) { k.failTake = fails })},
+		{name: "one that cannot write the chains beside the rules", keeps: again, bare: true, stands: refused(unsure, func(k *managedKernel) {
+			k.fallback, k.failWrite = nil, fails
+		})},
 	} {
 		stopsBehindEach(t, left, unlistedRules(DefaultProtocol))
 	}

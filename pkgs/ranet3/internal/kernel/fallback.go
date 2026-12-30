@@ -602,6 +602,76 @@ func warnFallbackLeft(form fallbackForm, err error) {
 		"where", form.where, "err", err, "fix", form.fix)
 }
 
+// switchKeeper is the optional half of a switcher whose switch a start that
+// runs no pass can leave, as linux's chains are. The rejects of darwin, which
+// are routes, only a pass writes.
+type switchKeeper interface {
+	// keepFallback is now, the sets a pass would write, but for each set of a
+	// switch that stands, which keeps the members it holds. kept names the sets
+	// of which now has other members. Where no chain of the switch stands it is
+	// now as given.
+	keepFallback(now fallbackSets) (sets fallbackSets, kept []string, err error)
+}
+
+// LeaveSwitch is for a start refused before Run, which runs no pass. Where the
+// table asks for the kill switch it reads the switch back, writes the chains
+// and sets whole where any part of them is missing or changed, and reads that
+// back too. The sets of a switch that stands keep their members (keepFallback),
+// so such a start refuses the host nothing the last pass let out and lets
+// out nothing it refused, whatever addresses the links have by then. It writes
+// no rule, since a 5450 without the rules a pass writes ahead of it refuses the
+// LAN and the mesh's own packets, and no route or address. The error it answers
+// names the switch that stands or says why the host may be open, and is nil
+// where the table asks for none.
+func (r *Reconciler) LeaveSwitch() error {
+	keeper, ok := r.sw.(switchKeeper)
+	if !ok || !r.refuses() {
+		return nil
+	}
+	where := r.sw.form().where
+	detail, kept, err := r.keepSwitch(keeper)
+	fix := "remove the cause and start RANet3 again, which takes the switch over, or deletes it if that start asks for none." + r.opensByHand()
+	if err != nil {
+		slog.Warn("kernel could not leave its kill switch whole after a start refused before its first pass", "where", where, "err", err, "fix", fix)
+		return fmt.Errorf("its kill switch may not stand, %s, so the host's traffic may leave by the host's own routes: %w", where, err)
+	}
+	attrs := []any{"where", where, "detail", detail}
+	if len(kept) != 0 {
+		attrs = append(attrs, "kept_sets", strings.Join(kept, ", "))
+	}
+	slog.Warn("kernel is leaving its kill switch after a start refused before its first pass", append(attrs, "fix", fix)...)
+	return fmt.Errorf("its kill switch stands, %s", where)
+}
+
+// keepSwitch claims the switch and brings it to what LeaveSwitch leaves. detail
+// tells what it found and wrote, and kept names the sets whose members a pass would
+// change. It writes nothing where it could not claim or read the switch.
+func (r *Reconciler) keepSwitch(keeper switchKeeper) (detail string, kept []string, err error) {
+	if err := r.enterSwitch(true); err != nil {
+		return "", nil, fmt.Errorf("this start wrote nothing of it, since it could not find who manages it: %w", err)
+	}
+	snapshot, network := r.src.Snapshot(), r.readNetwork()
+	exit, _ := r.exitPass(nil, snapshot, network)
+	exit.own = thrown(r.desired(snapshot, network))
+	now, _ := r.fallbackFor(exit, r.ownPrefixes(snapshot))
+	sets, kept, err := keeper.keepFallback(now)
+	if err != nil {
+		return "", nil, fmt.Errorf("this start wrote nothing of it, since it could not read it: %w", err)
+	}
+	read, err := r.sw.readFallback(sets)
+	if err != nil {
+		return "", nil, fmt.Errorf("this start wrote nothing of it, since it could not read it: %w", err)
+	}
+	if read.fault == "" {
+		return "it read back whole, and this start changed none of it", kept, nil
+	}
+	status, err := r.standFallback(sets)
+	if err == nil && !status.chained {
+		err = fmt.Errorf("it does not read back as written: %s", status.Fault)
+	}
+	return read.fault + ", so this start wrote its chains and sets, which read back as written, and no rule of it", kept, err
+}
+
 // DeleteFallback deletes the switch an earlier instance left, on linux with its
 // rules under proto and on darwin with its holds at the keys of overlay, for a
 // start that runs no reconciler to delete them or comes up down. An error leaves
@@ -1007,6 +1077,28 @@ func rulesThenChains(rules, chains string) string {
 	}
 	return "delete its rules and only then its chains, since once the chains are gone a start that asks for no switch leaves the rules, and a 5450 for lo among them goes on refusing the host's traffic: " +
 		rules + thenChains + chains
+}
+
+// opensByHand ends the ways past a refused start's switch with the one that opens the host, empty where nothing of the switch stands. It gives
+// the commands for the rules, where one stands or none could be listed, ahead of those for the chains, where those stand or do not read.
+func (r *Reconciler) opensByHand() string {
+	const opens = " To open the host by hand instead, with RANet3 stopped"
+	chains := r.sw.form().fix
+	manager, ruled := r.sw.(switchManager)
+	if !ruled {
+		return opens + ": " + chains
+	}
+	stand, _ := manager.switchChains()
+	rules, left := r.mayLeaveSwitchRules()
+	switch {
+	case !stand && !left:
+		return ""
+	case !stand:
+		return " Rules of it may stand without its chains: " + opensWith(rules)
+	case !left:
+		rules = ""
+	}
+	return opens + ", " + rulesThenChains(rules, chains)
 }
 
 // thenChains stands between the commands for the rules and those for the chains
