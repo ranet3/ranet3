@@ -1168,8 +1168,8 @@ func TestPassReadsTheMarkAgainAheadOfTheSwitchsRules(t *testing.T) {
 	}
 }
 
-// Whichever read of the mark fails in a pass that asks for no switch, the next pass deletes what that one left of it, its rules too, and
-// the switch is let go
+// Whichever read of the mark fails in a pass that asks for no switch, that pass keeps the chains beside a rule of the switch that stands,
+// the next one deletes what it left, the rules too, and the switch is let go
 func TestPassPastAFailedReadOfTheMarkTakesTheWholeSwitch(t *testing.T) {
 	uplink, unread := &ExitMode{Fallback: FallbackUplink}, errors.New("the read of the mark fails for the test")
 	for name, begin := range map[string]func(*testing.T) (*Reconciler, *managedKernel){
@@ -1201,6 +1201,9 @@ func TestPassPastAFailedReadOfTheMarkTakesTheWholeSwitch(t *testing.T) {
 						t.Errorf("the pass read the mark %d times, want it read ahead of the rules as well", n-1)
 					}
 					break
+				}
+				if left := k.switchRulesHeld(); len(left) != 0 && k.fallback == nil {
+					t.Errorf("the pass whose read %d failed deleted the chains beside the rules %v, want the chains kept", n, left)
 				}
 				if err := passOf(r); err != nil {
 					t.Errorf("the pass past the one whose read %d failed: %v", n, err)
