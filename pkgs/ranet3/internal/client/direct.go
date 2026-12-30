@@ -410,6 +410,8 @@ func (d *direct) release(a *directAttempt) {
 	d.counts(a)
 	d.table.Release(a.Attempt)
 	delete(d.attempts, a.Attempt)
+	// the session a led to keeps a for as long as it lasts, and with it would keep the keys of the exchange
+	a.exchange = nil
 	d.look()
 }
 

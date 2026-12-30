@@ -330,6 +330,20 @@ func TestListAgain(t *testing.T) {
 	}
 }
 
+// a session can have its attempt beside it for as long as it lasts
+func TestReleasedAttemptKeepsNoListedAddress(t *testing.T) {
+	table := NewTable(lower)
+	a := begin(t, table, higher, 0)
+	dial(t, table, a, 0)
+	if s := table.Adopt(a, false, 0); s == nil || a.listed == nil {
+		t.Fatalf("a session came: %t, of an attempt that lists %v", s != nil, a.listed)
+	}
+	table.Release(a)
+	if a.listed != nil {
+		t.Errorf("the attempt still lists %v", a.listed)
+	}
+}
+
 func TestEndedAttemptTellsNoAddress(t *testing.T) {
 	first, second := NewTable(lower), NewTable(higher)
 	a := begin(t, first, higher, 0)
