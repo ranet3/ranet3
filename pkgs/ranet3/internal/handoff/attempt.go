@@ -52,7 +52,8 @@ type Attempt struct {
 	address netip.Addr
 	// questioned is whether the other end's question arrived
 	questioned bool
-	listed     []netip.Addr
+	// listed is the addresses this end's question names, each on its interface
+	listed []local
 	// own is this end's address of the pair, once there is one
 	own local
 	// over is set by the first outcome, and no later one counts

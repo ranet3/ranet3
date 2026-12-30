@@ -330,6 +330,16 @@ func TestListAgain(t *testing.T) {
 	}
 }
 
+// the caller can change the list it got, and the attempt still takes an answer to each address of it
+func TestListedAddressesAreTheCallersOwn(t *testing.T) {
+	table := NewTable(lower)
+	a := begin(t, table, higher, 0)
+	clear(table.List(a, officeHost, 0))
+	if pair, _, ok := table.Accept(a, officeHost, officeHost.Held[0], peerHost.Held[0], 0); !ok {
+		t.Errorf("accepted %+v, %t, want the address it listed", pair, ok)
+	}
+}
+
 // a session can have its attempt beside it for as long as it lasts
 func TestReleasedAttemptKeepsNoListedAddress(t *testing.T) {
 	table := NewTable(lower)
