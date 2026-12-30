@@ -46,6 +46,8 @@ type managedKernel struct {
 	unwatched int
 	// failDelRule fails the delete of each rule of the switch
 	failDelRule error
+	// hidden has another writer's rules stand ahead of the switch's, so no command deletes those
+	hidden bool
 	// turn runs once, as the next route goes
 	turn func()
 }
@@ -121,8 +123,11 @@ func (k *managedKernel) standingSwitchRules() (rules, fix string, err error) {
 		return "", "", err
 	}
 	held := k.switchRulesHeld()
-	if len(held) == 0 {
+	switch {
+	case len(held) == 0:
 		return "", "", nil
+	case k.hidden:
+		return ruleNames(held), listRules, nil
 	}
 	return ruleNames(held), ruleCommands, nil
 }

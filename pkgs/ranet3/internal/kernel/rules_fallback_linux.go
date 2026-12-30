@@ -54,7 +54,7 @@ func (p *netlinkPlatform) rulesAlone() (*switchConflict, error) {
 	}
 	return &switchConflict{
 		why: "policy rules of a kill switch stand without its chains, " + rules + ", so which instance wrote them is not known",
-		fix: openByHand + fix,
+		fix: opensWith(fix),
 	}, nil
 }
 
@@ -72,7 +72,7 @@ func (p *netlinkPlatform) standingSwitchRules() (rules, fix string, err error) {
 		return "", "", nil
 	}
 	if fix = p.deleteCommands(all, ours); fix == "" {
-		return ruleNames(ours), "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place", nil
+		return ruleNames(ours), listRules, nil
 	}
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
 		of := slices.DeleteFunc(slices.Clone(ours), func(rule Rule) bool { return rule.Family != family })
@@ -144,7 +144,7 @@ func (p *netlinkPlatform) deleteFallbackRules() {
 	}
 	attrs := []any{"protocol", p.table.Proto, "rules", ruleNames(left), "err", errors.Join(errs...)}
 	if fix != "" {
-		attrs = append(attrs, "fix", openByHand+fix)
+		attrs = append(attrs, "fix", opensWith(fix))
 	}
 	slog.Warn("kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic", attrs...)
 }

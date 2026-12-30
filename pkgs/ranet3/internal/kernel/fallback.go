@@ -906,6 +906,19 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 // openByHand stands ahead of the commands that open the host
 const openByHand = "to open the host by hand, once no other instance runs, "
 
+// listRules stands in place of the commands for the switch's rules where no
+// family has one
+const listRules = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
+
+// opensWith is fix, the way to take the switch's rules away, behind the words
+// that it opens the host, which listRules alone does not
+func opensWith(fix string) string {
+	if fix == listRules {
+		return fix
+	}
+	return openByHand + fix
+}
+
 // opensHost stands ahead of the ways to delete darwin's rejects, the first of which is a start
 const opensHost = "to open the host, "
 
@@ -920,11 +933,11 @@ func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) s
 	asks := r.table.writesFallback()
 	switch {
 	case !stand && rules != "" && asks && r.enabled.Load():
-		return "start RANet3 again, which takes these rules over, or " + openByHand + rules
+		return "start RANet3 again, which takes these rules over, or " + opensWith(rules)
 	case !stand && rules != "" && asks && r.dropHold.Load():
-		return "start RANet3 again, which takes these rules over unless the node is down, or " + openByHand + rules
+		return "start RANet3 again, which takes these rules over unless the node is down, or " + opensWith(rules)
 	case !stand && rules != "":
-		return openByHand + rules
+		return opensWith(rules)
 	case older && !unread:
 		return "once no other instance runs, " + pastUnmarked(rules, chains)
 	}
@@ -977,7 +990,7 @@ func rulesThenChains(rules, chains string) string {
 	if rules == "" {
 		return "delete its chains alone, since no rule of it stands: " + chains
 	}
-	return "delete its rules and only then its chains, since each refuses the host's traffic without the other, and once the chains are gone a start that asks for no switch leaves the rules: " +
+	return "delete its rules and only then its chains, since once the chains are gone a start that asks for no switch leaves the rules, and a 5450 for lo among them goes on refusing the host's traffic: " +
 		rules + thenChains + chains
 }
 

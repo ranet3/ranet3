@@ -244,6 +244,40 @@ func TestWaysPastTheSwitchCanStopBehindAnyCommand(t *testing.T) {
 	}
 }
 
+// Where a stop leaves rules alone that no command deletes, since another writer's stand ahead of them, its warning lists them, behind the
+// start that takes them where the next one does, and does not say that this opens the host
+func TestWaysPastRulesWithoutACommandDoNotSayTheyOpenTheHost(t *testing.T) {
+	for _, c := range []struct {
+		name, start   string
+		dropped, down bool
+		cause         error
+	}{
+		{name: "a stop", start: "start RANet3 again, which takes these rules over, or "},
+		{name: "a disable", start: "start RANet3 again, which takes these rules over unless the node is down, or ", dropped: true, down: true, cause: errStopped},
+		{name: "a stop of a node taken down", down: true, cause: errStopped},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, k := managedHarness(t, &ExitMode{Fallback: FallbackNone, LAN: exitPassLAN}, false)
+			if err := passOf(r); err != nil {
+				t.Fatal(err)
+			}
+			k.failDelRule, k.hidden = errors.New("it fails for the test"), true
+			if c.dropped {
+				r.DropHold()
+			}
+			if c.down {
+				if err := r.setEnabled(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := saidOf(t, "kernel is leaving the rules of a kill switch", func() { _ = r.withdraw(c.cause) })
+			if want := `fix="` + c.start + listRules + `"`; !strings.Contains(line, want) {
+				t.Errorf("the stop said\n%s\nwant %s", line, want)
+			}
+		})
+	}
+}
+
 // A pass that asks for no switch and cannot delete the chains has deleted the switch's rules by then, so its warning gives the commands for
 // the chains alone
 func TestPassThatCannotDeleteTheChainsHasDeletedTheRules(t *testing.T) {
