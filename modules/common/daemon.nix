@@ -24,6 +24,7 @@ let
     else
       controlArgs (lib.tail args);
   sockets = controlArgs cfg.extraArgs;
+  exitReason = import ./exit-reason.nix { inherit lib; } cfg.settings;
 in
 rec {
   # whether the daemon runs the file rendered from settings, the one case in
@@ -38,6 +39,11 @@ rec {
     assertion =
       generated -> (cfg.settings.cap.exit.fallback or null == "none" -> cfg.settings.cap.exit ? default);
     message = "networking.ranet3.settings gives a file the daemon refuses: config: cap.exit fallback = \"none\" is written and default is absent, so the file chooses no exit for the kill switch: write default = \"auto\" or a path's name to have both, or remove fallback for direct egress";
+  };
+  # it refuses an exit cap.exit in the same way (exit-reason.nix)
+  exitRefused = {
+    assertion = generated -> (cfg.settings ? cap.exit -> exitReason == "");
+    message = "networking.ranet3.settings gives a file the daemon refuses: config: cap.exit permits this node to use another exit, and this node is an exit (${exitReason}), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit";
   };
   # the daemon reads the file's format by its extension, which the link keeps
   etcName = "ranet3/config.${configExtension}";
