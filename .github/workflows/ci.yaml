@@ -4,7 +4,8 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    # a branch test-race-* has workflows of its own
+    branches: ["**", "!test-race-*"]
   pull_request:
   workflow_dispatch:
 

@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# runs what the checks of ci.yaml skip: the tests that put a node on a real utun, as root on macOS, and the control package
+# whole under the race detector on Linux, where its sockets have a folder that a build sandbox does not give them. A push to
+# a branch test-race-* starts it, and ci.yaml leaves such a branch out
+name: Sockets
+
+on:
+  push:
+    branches: ["test-race-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+jobs:
+  Utun:
+    runs-on: macos-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 70
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Build
+        timeout-minutes: 35
+        run: >-
+          nix develop .#ranet3 --accept-flake-config --command
+          go test -C pkgs/ranet3 -c -o "$RUNNER_TEMP/client.test" ./internal/client
+      - name: State
+        timeout-minutes: 1
+        run: |
+          ifconfig -l
+          netstat -rn | awk '$4 == "lo0" && $3 ~ /G/ && $3 ~ /R/ { print $1 }' | sort > "$RUNNER_TEMP/rejects"
+      - name: Run
+        timeout-minutes: 10
+        working-directory: pkgs/ranet3/internal/client
+        run: |
+          tests=(
+            TestDownTakesItsAddressAndRouteOffARealUTUN
+            TestNodeOnARealUTUNDropsAnUnownedReadTowardAnotherNode
+            TestNodeOnARealUTUNReachesItsOwnAddress
+            TestNodeStartingDownLeavesARealUTUNBare
+          )
+          pattern=$(IFS='|' && echo "${tests[*]}")
+          log=$RUNNER_TEMP/client.log red=0
+          sudo env RANET3_DARWIN_NETTEST=1 "$RUNNER_TEMP/client.test" -test.v -test.timeout=5m -test.run "^($pattern)\$" 2>&1 | tee "$log" || red=1
+          # a test that skipped or never ran has no such line
+          for name in "${tests[@]}"; do
+            grep -q "^--- PASS: $name " "$log" || { echo "::error::$name did not pass" && red=1; }
+          done
+          exit "$red"
+      # a test cut off by a limit leaves a process of root's, which the runner cannot end, and its utun stands as long as that
+      - name: Cleanup
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: |
+          sudo pkill -KILL -x client.test || true
+          ifconfig -l
+          netstat -rn | awk '$4 == "lo0" && $3 ~ /G/ && $3 ~ /R/ { print $1 }' | sort > "$RUNNER_TEMP/left"
+          left=$(comm -13 "$RUNNER_TEMP/rejects" "$RUNNER_TEMP/left")
+          [ -z "$left" ] || { echo "::error::lo0 holds rejects it did not hold before:" $left && exit 1; }
+
+  Control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      # the property tests load the library that the module of Hegel holds, as in the go-test check
+      - name: Build
+        timeout-minutes: 25
+        run: |
+          nix develop .#ranet3 --accept-flake-config --command go test -C pkgs/ranet3 -race -c -o "$RUNNER_TEMP/control.test" ./control
+          nix develop .#ranet3 --accept-flake-config --command go list -C pkgs/ranet3 -m -f '{{.Dir}}' hegel.dev/go/hegel > "$RUNNER_TEMP/hegel"
+      - name: Run
+        timeout-minutes: 15
+        working-directory: pkgs/ranet3/control
+        env:
+          # the one test here that needs root, so it runs once more as root
+          ROOTED: TestListenRefusesOtherDirectoryOwner
+        run: |
+          bin=$RUNNER_TEMP/control.test log=$RUNNER_TEMP/control.log red=0
+          export HEGEL_LIBHEGEL_PATH="$(cat "$RUNNER_TEMP/hegel")/internal/libhegel/libs/libhegel-linux-amd64.so"
+          test -f "$HEGEL_LIBHEGEL_PATH"
+          "$bin" -test.list . | grep -v '^Benchmark' | sort > "$RUNNER_TEMP/listed"
+          "$bin" -test.v -test.timeout=10m 2>&1 | tee "$log" || red=1
+          sudo "$bin" -test.v -test.timeout=1m -test.run "^$ROOTED\$" 2>&1 | tee -a "$log" || red=1
+          grep '^--- PASS: ' "$log" | cut -d ' ' -f 3 | sort > "$RUNNER_TEMP/passed" || true
+          unpassed=$(comm -23 "$RUNNER_TEMP/listed" "$RUNNER_TEMP/passed")
+          skipped=$(grep -E '^ *--- SKIP: ' "$log" | grep -v "^--- SKIP: $ROOTED " || true)
+          [ -z "$unpassed" ] || { echo "::error::passed in neither run:" $unpassed && red=1; }
+          [ -z "$skipped" ] || { echo "::error::skipped:" $skipped && red=1; }
+          echo "$(wc -l < "$RUNNER_TEMP/passed") of $(wc -l < "$RUNNER_TEMP/listed") tests passed"
+          exit "$red"
+      - name: Cleanup
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: sudo pkill -KILL -x control.test || true
