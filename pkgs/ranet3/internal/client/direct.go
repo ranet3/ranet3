@@ -451,7 +451,7 @@ func (d *direct) excludesHolder(address netip.Addr) bool {
 	return held
 }
 
-// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves, or link.direct.exclude matches the interface it has
+// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude matches the interface it has
 // a key that goes ends no exchange proved under another one, but a handshake under way, which may use it
 // the set's mu is held
 func (d *direct) forbids(a *directAttempt) bool {
@@ -462,7 +462,7 @@ func (d *direct) forbids(a *directAttempt) bool {
 		return true
 	case a.exchange == nil && a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil:
 		return true
-	case a.exchange != nil && (d.stands(x, a.exchange, a.Node, a.own, a.other) != nil || a.exchange.PQUnmet() != nil || a.exchange.AuthUnmet() != nil):
+	case a.exchange != nil && (d.stands(x, a.exchange, a.Node, a.own, a.other) != nil || a.exchange.PQUnmet() != nil || a.exchange.AuthUnmet() != nil || a.exchange.LinkUnlisted() != nil):
 		return true
 	case slices.ContainsFunc(a.local, func(used trustdoc.DeviceSigner) bool {
 		return !slices.ContainsFunc(local, func(key trustdoc.DeviceSigner) bool { return key.Public().Equal(used.Public()) })
