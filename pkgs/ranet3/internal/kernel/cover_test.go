@@ -259,6 +259,22 @@ func wantCoverFallback(t *testing.T, r *Reconciler, fallback Fallback, protect b
 	}
 }
 
+// wantCoverSwitch holds a pass to the switch its fallback asks for, in the report and in the fake.
+// The switch passes under the cover of either family, which takes the host's sends into the tun.
+func wantCoverSwitch(t *testing.T, report ExitReport, fake *fakeKernel, protect, covered bool) {
+	t.Helper()
+	want := ExitSwitchDeleted
+	switch {
+	case protect && covered:
+		want = ExitSwitchPassing
+	case protect:
+		want = ExitSwitchHolding
+	}
+	if held := fake.fallback != nil; report.Asked != protect || report.Switch != want || held != protect {
+		t.Errorf("the pass asks for the switch %t, reports it %q and leaves one standing %t, want %t, %q and %t", report.Asked, report.Switch, held, protect, want, protect)
+	}
+}
+
 func coveringHarness(t *testing.T, tbl Table, rt Runtime) (*Reconciler, *fakeKernel, func(netip.Prefix)) {
 	t.Helper()
 	useUplink := tbl.Mode() == nil
@@ -333,10 +349,12 @@ func checkCoverGrace(t *testing.T, fallback Fallback, protect bool) {
 		{12 * time.Second, 1, len(rejectKeys)},
 	} {
 		clock, live = start.Add(step.at), step.live
-		if _, err := reconciler.reconcileTurn(); err != nil {
+		report, err := reconciler.reconcileTurn()
+		if err != nil {
 			t.Fatal(err)
 		}
 		wantCoverFallback(t, reconciler, fallback, protect)
+		wantCoverSwitch(t, report, fake, protect, step.members > 0)
 		members, defaults := coverHeld(fake)
 		if members != step.members || defaults != 0 {
 			t.Errorf("at %s with %d live the kernel holds %d members and %d defaults, want %d and none",
@@ -383,10 +401,12 @@ func checkRefusedCoverMember(t *testing.T, fallback Fallback, protect bool) {
 	set(prefix("::/0"))
 	for pass := range 2 {
 		adds, dels := fake.counts()
-		if _, err := reconciler.reconcileTurn(); err != nil {
+		report, err := reconciler.reconcileTurn()
+		if err != nil {
 			t.Fatal(err)
 		}
 		wantCoverFallback(t, reconciler, fallback, protect)
+		wantCoverSwitch(t, report, fake, protect, true)
 		if v4, v6 := coverMembers(fake); v4 != 0 || v6 != len(zeroFreeCover[false]) {
 			t.Errorf("pass %d leaves %d IPv4 and %d IPv6 members, want none and %d", pass, v4, v6, len(zeroFreeCover[false]))
 		}
@@ -399,10 +419,12 @@ func checkRefusedCoverMember(t *testing.T, fallback Fallback, protect bool) {
 		}
 	}
 	delete(fake.failAdd, refused)
-	if _, err := reconciler.reconcileTurn(); err != nil {
+	report, err := reconciler.reconcileTurn()
+	if err != nil {
 		t.Fatal(err)
 	}
 	wantCoverFallback(t, reconciler, fallback, protect)
+	wantCoverSwitch(t, report, fake, protect, true)
 	if v4, _ := coverMembers(fake); v4 != 8 {
 		t.Errorf("the IPv4 cover is %d members once the refusal ends, want 8", v4)
 	}

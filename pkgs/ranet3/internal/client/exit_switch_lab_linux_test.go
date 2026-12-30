@@ -396,6 +396,10 @@ func TestTUNSwitchDeletedBehindASettledExit(t *testing.T) {
 	m := exitMove{from: from, to: to, unsettled: true, asked: now()}
 	lab.reloadTo(t, to)
 	m.turned = now()
+	// the tun refuses or follows none by now, whether or not a datagram falls into the time between
+	if path := lab.nodes[pathLeaf].client.Mesh.Steering().Default(); path != nil {
+		t.Errorf("right behind the request for none the tun still steers to %v", path.Path)
+	}
 	lab.passed(t, to)
 	waitFor(t, convergeBudget, "the tun to follow none", lab.followed)
 	m.published = now()

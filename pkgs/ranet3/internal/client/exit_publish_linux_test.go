@@ -1208,7 +1208,7 @@ func TestRunEndsWhileAReloadHoldsTheLock(t *testing.T) {
 			} else {
 				go run()
 			}
-			time.Sleep(publishQuiet) // the run waits for the lock by now
+			settle(t) // the run waits for the lock
 			if err := p.c.stopUnread(errUnread); !errors.Is(err, errUnread) {
 				t.Fatalf("the reload that stops the node answered %v", err)
 			}
@@ -1216,7 +1216,7 @@ func TestRunEndsWhileAReloadHoldsTheLock(t *testing.T) {
 				t.Errorf("the run ended with %v, want the unread request", err)
 			}
 			release()
-			time.Sleep(publishQuiet) // what the run left waiting has had the lock by now
+			settle(t) // what the run left waiting has had the lock
 			within(t, "the lock behind the run", p.c.reloadMu.Lock)
 			defer p.c.reloadMu.Unlock()
 		})
