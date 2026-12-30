@@ -559,10 +559,10 @@ steering policy takes, whose destination lies outside `overlay` and that the
 table answers through an entry that counts as a default or through none, is
 steered along the chosen path instead. While the tun refuses a default, such a
 read is counted `exit_declined` and answered as prohibited, with ICMPv6 type 1
-code 1 or ICMP type 3 code 13. It refuses one under direct egress, while a
-choice is [held](#a-choice-that-is-held), and on a node with `cap.table` while
+code 1 or ICMP type 3 code 13. It refuses one while a choice is
+[held](#a-choice-that-is-held), and on a node with `cap.table` while
 [a start, a stop or a change of exit](#how-a-change-goes-in) is not in yet,
-without `cap.exit` only
+under direct egress and without `cap.exit` only
 [where an exit can have led traffic into the tun](#a-node-without-capexit). A
 steered packet goes by its first segment, and one whose first segment has no
 route, or, along a chosen path, has no route of its own as
@@ -633,17 +633,17 @@ it derives.
 
 Each entry of the mesh's table becomes:
 
-| Entry in the mesh's table                                                                                     | In the kernel table                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A learned route                                                                                               | a route out of the tun, but on macOS nothing at one address the utun holds                                                                                                                                                                                                                                                                                                                                     |
-| A learned route that [counts as a default](#routes-that-count-as-a-default)                                   | out of the tun once a session has been live, and never on an exit, in [mode 3](#mode-3-on-linux), under direct egress or while a choice is [held](#a-choice-that-is-held). On macOS under `cap.exit`, in a family the tun holds an overlay address of, one holding its family's zero address goes in as the members of [the zero-free cover](#the-zero-free-cover-on-macos) it contains, on the same condition |
-| A hold that does not count                                                                                    | a hold, but on macOS nothing at one address the utun holds unless the hold has no source and a prefix of `overlay` equals the address, where it goes on `lo0`                                                                                                                                                                                                                                                  |
-| A hold that counts, or this node's own prefix that counts                                                     | nothing                                                                                                                                                                                                                                                                                                                                                                                                        |
-| This node's own prefix outside `overlay`                                                                      | on Linux a throw, for one that counts as no default, that the mesh can carry and that carries no IPv4 source, and nothing on macOS                                                                                                                                                                                                                                                                             |
-| This node's own prefix inside the overlay                                                                     | a hold, but on macOS nothing at one address the utun holds unless the hold has no source and a prefix of `overlay` equals the address, where it goes on `lo0`                                                                                                                                                                                                                                                  |
-| An address only `cap.table` assigns                                                                           | nothing                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Each prefix of `overlay`                                                                                      | a hold for each but one a carve-out equals, on macOS on `lo0` in every mode, as [the kill switch on macOS](#the-kill-switch-on-macos) gives                                                                                                                                                                                                                                                                    |
-| Each [carve-out](antispoof.md#carve-outs), where a link's network or point-to-point far end meets the overlay | in place of an overlay prefix's hold of the same prefix, on Linux a throw at metric 4294967295, and nothing where the mesh's table holds that prefix itself for every source but as an address only `cap.table` assigns, and on macOS nothing                                                                                                                                                                  |
+| Entry in the mesh's table                                                                                     | In the kernel table                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A learned route                                                                                               | a route out of the tun, but on macOS nothing at one address the utun holds                                                                                                                                                                                                                                                                                                                |
+| A learned route that [counts as a default](#routes-that-count-as-a-default)                                   | out of the tun once a session has been live, and never on an exit, in [mode 3](#mode-3-on-linux) or while a choice is [held](#a-choice-that-is-held). On macOS under `cap.exit`, in a family the tun holds an overlay address of, one holding its family's zero address goes in as the members of [the zero-free cover](#the-zero-free-cover-on-macos) it contains, on the same condition |
+| A hold that does not count                                                                                    | a hold, but on macOS nothing at one address the utun holds unless the hold has no source and a prefix of `overlay` equals the address, where it goes on `lo0`                                                                                                                                                                                                                             |
+| A hold that counts, or this node's own prefix that counts                                                     | nothing                                                                                                                                                                                                                                                                                                                                                                                   |
+| This node's own prefix outside `overlay`                                                                      | on Linux a throw, for one that counts as no default, that the mesh can carry and that carries no IPv4 source, and nothing on macOS                                                                                                                                                                                                                                                        |
+| This node's own prefix inside the overlay                                                                     | a hold, but on macOS nothing at one address the utun holds unless the hold has no source and a prefix of `overlay` equals the address, where it goes on `lo0`                                                                                                                                                                                                                             |
+| An address only `cap.table` assigns                                                                           | nothing                                                                                                                                                                                                                                                                                                                                                                                   |
+| Each prefix of `overlay`                                                                                      | a hold for each but one a carve-out equals, on macOS on `lo0` in every mode, as [the kill switch on macOS](#the-kill-switch-on-macos) gives                                                                                                                                                                                                                                               |
+| Each [carve-out](antispoof.md#carve-outs), where a link's network or point-to-point far end meets the overlay | in place of an overlay prefix's hold of the same prefix, on Linux a throw at metric 4294967295, and nothing where the mesh's table holds that prefix itself for every source but as an address only `cap.table` assigns, and on macOS nothing                                                                                                                                             |
 
 A throw ends the table's lookup, and the rules after the one that looked it up
 decide, as row L10 of [where a lookup ends](#where-a-lookup-ends-on-linux)
@@ -772,13 +772,20 @@ force until a command makes another, a path or `auto`.
 | `ranet3 exit use default`            | where `default` says, since this removes the saved choice                |
 | `ranet3 exit clear`                  | by the host's own uplink, which is direct egress                         |
 
-Direct egress keeps the rules and routes of a node without the block, called
-mode off, but the reconciler installs no learned route that
-[counts as a default](#routes-that-count-as-a-default). It has no kill switch,
-whatever `fallback` says. A block with no `default` and no saved choice is
-direct egress as well. The daemon then warns at each start and each reload that
-`fallback` holds nothing, unless `fallback = "uplink"` is written. A block that
-writes `fallback = "none"` and no `default` is
+Direct egress has the rules and routes of a node without the block, called mode
+off, the learned routes that
+[count as a default](#routes-that-count-as-a-default) among them. So what the
+host sends from one of its overlay addresses can leave by the exit the mesh
+selects, while the rest of its internet traffic leaves by its uplink.
+`ranet3 status` and `ranet3 exit list` name that exit in each family the node
+has an overlay address of, or say that the mesh selects none. Direct egress has
+no kill switch, whatever `fallback` says. A block with no `default` and no saved
+choice is direct egress as well. The daemon then logs at each start and each
+reload that `fallback` holds nothing until an exit is chosen. A saved
+`ranet3 exit clear` outranks a `default` in the file, and each start and each
+reload of such a file logs that. On a Linux host that forwards for devices
+numbered from one of its own prefixes, their traffic is routed as that of its
+overlay addresses. A block that writes `fallback = "none"` and no `default` is
 [refused](configuration-reference.md#capexit), whether or not a choice is saved.
 On a block with no `default`, `ranet3 exit use default` is refused. Where these
 pages describe a node under `cap.exit`, they mean one in mode 2 or mode 3, or
@@ -790,15 +797,16 @@ The daemon saves the choice in the file `exit` of
 [its state directory](service.md#the-state-directory). It lasts through restarts
 and reboots and outranks `default`, so a reload that writes another `default`
 changes the exit only where no choice is saved. A reload to a file without
-`cap.exit` removes it. A start on one removes it once a pass of the reconciler
-has gone through with no error, or at once with no `cap.table`, also on a node
-that is down. A file that brings `cap.exit` back without `default` then gives
-direct egress. A start that is refused, or whose passes fail, leaves it for the
-next start, and so does a node with `cap.table` that stays down or whose
-reconciler stays disabled. An applied reload in between removes it as well. One
-that brings `cap.exit` back removes it ahead of its first table, even where a
-later step then refuses that reload, but leaves it where a check of the file or
-of its trust document refuses it before.
+`cap.exit` removes it, and so does one that makes the node an exit, whose file
+cannot hold the block. A start without the block removes it once a pass of the
+reconciler has gone through with no error, or at once with no `cap.table`, also
+on a node that is down. A file that brings `cap.exit` back without `default`
+then gives direct egress. A start that is refused, or whose passes fail, leaves
+it for the next start, and so does a node with `cap.table` that stays down or
+whose reconciler stays disabled. An applied reload in between removes it as
+well. One that brings `cap.exit` back removes it ahead of its first table, even
+where a later step then refuses that reload, but leaves it where a check of the
+file or of its trust document refuses it before.
 
 A path's name is 1 to 64 letters, digits, `.`, `_` and `-`, starts with a letter
 or a digit, and is not `auto`, `default`, `direct` or `none`.
@@ -844,11 +852,11 @@ is refused, and the previous table `could not be restored` or the
 reload fails. Neither does asking for the exit in force in another form, as with
 `--sids` and the segments of the chosen path, or with a path that lists those of
 the list in force. The daemon saves the choice in its new form, and
-`ranet3 exit list` and `ranet3 status` show that one. A node
-[without `cap.exit`](#a-node-without-capexit) that never had an exit is not
+`ranet3 exit list` and `ranet3 status` show that one. A node under direct egress
+or [without `cap.exit`](#a-node-without-capexit) that never had an exit is not
 interrupted by such a refused reload either.
 
-With `cap.exit`, a start of the daemon, `ranet3 up` and
+With an exit chosen or held, a start of the daemon, `ranet3 up` and
 `ranet3 enable reconciler` interrupt the traffic in the same way, until the
 first pass has put in what the node asks for. A second change before the first
 is in makes the interruption longer.
@@ -859,15 +867,18 @@ change is to direct egress. That is `ranet3 exit clear`, a file without
 [a choice that is held](#a-choice-that-is-held) under `fallback = "uplink"`. The
 tun then steers to the old exit until the change is in. The next change,
 `ranet3 down`, `ranet3 disable reconciler` or a stop of the daemon ends that
-too. A reload that also lowers `link.mtu` below what the old path needs refuses
-the traffic at once.
+too, but not a change between direct egress and a file without `cap.exit`, which
+ask for the same. A reload that also lowers `link.mtu` below what the old path
+needs refuses the traffic at once.
 
 Direct egress and a file without `cap.exit` have no exit in the tun. On a change
 from either the host's own uplink carries, in each family, until a pass puts in
 the new exit's default or its kill switch. The family's traffic is then refused
-until the tun steers to the new exit. On a file without `cap.exit` the mesh's
-own default carries what the host sends from an overlay address, and a change
-interrupts that too.
+until the tun steers to the new exit. On both the mesh's own default carries
+what the host sends from an overlay address, and a change to an exit interrupts
+that too. A change from one of the two to the other interrupts nothing. Once a
+change to either is in, an open connection from an overlay address goes on by
+the exit the mesh selects.
 
 1. The tun refuses the traffic, but for the old exit in that one case. Where the
    new path has more segments than the old one, it also takes the smaller MTU
@@ -875,12 +886,13 @@ interrupts that too.
 2. The daemon saves the choice.
 3. A pass of the reconciler writes the routes, the rules and the kill switch of
    the new exit, and reads the switch back.
-4. On a change to a file without `cap.exit`, the daemon waits for the link's
-   queue discipline to run empty and reads out the tun's queues. So no packet
-   that waited there for the old exit leaves by the mesh's own default. It does
-   the same behind a start on such a file that finds the tun there, or the rules
-   of an exit that a crash left, since it cannot tell what they led there. A
-   node that had no exit, on a tun the daemon makes, waits for nothing here.
+4. On a change to direct egress or to a file without `cap.exit`, the daemon
+   waits for the link's queue discipline to run empty and reads out the tun's
+   queues. So no packet that waited there for the old exit leaves by the mesh's
+   own default. It does the same behind a start on either that finds the tun
+   there, or the rules of an exit that a crash left, since it cannot tell what
+   they led there. A node that had no exit, on a tun the daemon makes, waits for
+   nothing here.
 5. The tun steers to the new exit. Where that one has fewer segments, the tun
    then takes the larger MTU.
 
@@ -889,9 +901,9 @@ gone and a pass puts the change in. After a reload without `cap.exit` it ends
 once a pass has [taken the exit out](#a-node-without-capexit). Until then
 `ranet3 status` and the log name the cause, and a pass that failed has a line of
 its own there. The daemon logs what any other change waits for, once for each
-cause. On a file without `cap.exit` a start whose rules go in over several
-passes logs nothing of that while they succeed, and a route left out since
-another program holds its key has
+cause. Under direct egress and on a file without `cap.exit` a start whose rules
+go in over several passes logs nothing of that while they succeed, and a route
+left out since another program holds its key has
 [its own line](coexistence.md#routes-on-linux). In mode 3 the `state` of
 `kernel.exit_path` is then `waiting`, with that cause in `verdict` where the
 path is the one asked for. A change waits:
@@ -923,15 +935,15 @@ path is the one asked for. A change waits:
 - after an answer that the state before a refused reload
   [`could not be restored`](#sourced-routing-on-linux), until a pass finds
   nothing of that reload left
-- on a change to a file without `cap.exit`, while the tun or the queue
-  discipline of its link still holds what the host sent for the old exit. That
-  takes only a moment in most cases. Behind a shaper on the tun that an upload
-  keeps full it takes until the upload pauses, since the queue discipline does
-  not run empty before. Traffic within the mesh goes on meanwhile. What goes to
-  the internet from an overlay address leaves by the old exit where that carries
-  on, and is refused otherwise. The daemon logs the wait after a second, and
-  `ranet3 status` then gives the same reason. Pausing the upload or taking the
-  shaper off the tun ends it
+- on a change to direct egress or to a file without `cap.exit`, while the tun or
+  the queue discipline of its link still holds what the host sent for the old
+  exit. That takes only a moment in most cases. Behind a shaper on the tun that
+  an upload keeps full it takes until the upload pauses, since the queue
+  discipline does not run empty before. Traffic within the mesh goes on
+  meanwhile. What goes to the internet from an overlay address leaves by the old
+  exit where that carries on, and is refused otherwise. The daemon logs the wait
+  after a second, and `ranet3 status` then gives the same reason. Pausing the
+  upload or taking the shaper off the tun ends it
 - on such a change, while the kernel does not say how much the queue discipline
   holds, or the daemon cannot wait for a packet that a core is just moving. The
   log names the error as `waiting`, and `ranet3 status` gives it too. Where that
@@ -993,19 +1005,22 @@ command waits, what it answers and what it refuses.
 #### A node without `cap.exit`
 
 On a node with `cap.table` and without `cap.exit`, the mesh's own default
-carries what the host sends to the internet from an overlay address. The tun
-refuses none of that traffic behind a start, `ranet3 up`, `ranet3 down`,
-`ranet3 enable reconciler` or `ranet3 disable reconciler`, before the first pass
-and while passes fail. The routes, rules and addresses that bring it to the tun
-are still withdrawn by `ranet3 down` and `ranet3 disable reconciler`. A route
-that fails costs what goes by that route.
+carries what the host sends to the internet from an overlay address. So it does
+[under direct egress](#choosing-the-exit), and what this section says holds
+there as well, but for the one difference it names. The tun refuses none of that
+traffic behind a start, `ranet3 up`, `ranet3 down`, `ranet3 enable reconciler`
+or `ranet3 disable reconciler`, before the first pass and while passes fail. The
+routes, rules and addresses that bring it to the tun are still withdrawn by
+`ranet3 down` and `ranet3 disable reconciler`. A route that fails costs what
+goes by that route.
 
 It is otherwise where an exit can have led the host's traffic into the tun,
 which the mesh's own default would then send to an exit nobody chose. The daemon
 takes that to be so:
 
-- after a reload that removed `cap.exit`, or one that asked for an exit and was
-  refused once it had begun to hand the reconciler its table
+- after a reload that removed `cap.exit`, a change to direct egress, or a reload
+  that asked for an exit and was refused once it had begun to hand the
+  reconciler its table
 - at a start that finds, under the `proto` of `cap.table`, the rules of an exit
   that a crash left, or that cannot read the rules
 - at a start on a tun that was there before it, such as one another program made
@@ -1017,14 +1032,16 @@ everything, and the tun holds nothing any more of what the host sent before. A
 reload that is refused in the meantime does not end the refusal. Beside a
 [kill switch](#the-kill-switchs-owner-on-linux) this daemon does not manage, its
 rules at 5445 and 5450 stay, and 5405 and 5435 with them, and hold nothing up.
-On Linux a route that fails does not hold that up either. On macOS, where routes
-and not rules lead to an exit, it does. No restart is needed: behind a pass that
-failed the next ones come after 1, 2, 4, 8 and 16 seconds and then every
-`cap.table.reconcile`, 30 seconds where the file does not set it. No wait is
-longer than that interval, and a change in the mesh, the network or the kernel's
-routes ends one early. So the refusal lasts until the first pass that puts in
-all its rules, on macOS its routes as well, with nothing left of a refused
-reload, and `ranet3 status` names what the last one failed at. A pass under
+On Linux a route that fails does not hold that up either, on a file without
+`cap.exit`. Under direct egress it does, so that a change there which failed
+keeps its protection, and on macOS, where routes and not rules lead to an exit,
+it does on both. No restart is needed: behind a pass that failed the next ones
+come after 1, 2, 4, 8 and 16 seconds and then every `cap.table.reconcile`, 30
+seconds where the file does not set it. No wait is longer than that interval,
+and a change in the mesh, the network or the kernel's routes ends one early. So
+the refusal lasts until the first pass that puts in all its rules, under direct
+egress and on macOS its routes as well, with nothing left of a refused reload,
+and `ranet3 status` names what the last one failed at. A pass under
 `cap.table.sourced` that fails ahead of its rules is no such pass. There is one
 exception: where a refused reload could not put the table before it back, no
 pass ends the refusal. The next reload hands the table over again, even if the
@@ -1037,15 +1054,17 @@ follow: a path `paths` no longer names, a list that the file's other keys no
 longer allow, or a file `exit` it cannot read. The node then takes no exit, and
 the kill switch stands as it does in mode 2 and mode 3. So the host's internet
 traffic is refused, or with `fallback = "uplink"` leaves by the uplink, until a
-command chooses again or a reload allows the choice. The daemon reads the file
-`exit` at its start alone. So a hold for a file it cannot read ends with a
-command, with a reload to a file without `cap.exit`, or with a restart once the
-file can be read, and no other reload ends it. Where `exit` is a directory, a
-symbolic link or anything else but a regular file, the daemon does not touch it,
-so remove it by hand first. Both `ranet3 exit list` and `ranet3 status` name the
-choice, why it is held and, once a pass has gone through, where the host's
-internet traffic goes. The daemon logs `exit choice held` with the `reason` at
-each start and each reload.
+command chooses again or a reload allows the choice. With `"uplink"` that holds
+for what it sends from an overlay address too, so the answer to a connection
+that reached such an address through an exit does not go back by one. The daemon
+reads the file `exit` at its start alone. So a hold for a file it cannot read
+ends with a command, with a reload to a file without `cap.exit`, or with a
+restart once the file can be read, and no other reload ends it. Where `exit` is
+a directory, a symbolic link or anything else but a regular file, the daemon
+does not touch it, so remove it by hand first. Both `ranet3 exit list` and
+`ranet3 status` name the choice, why it is held and, once a pass has gone
+through, where the host's internet traffic goes. The daemon logs
+`exit choice held` with the `reason` at each start and each reload.
 
 #### The exit under `cap.table.sourced`
 
@@ -2920,10 +2939,10 @@ write is the window that remains, which
 | `where` in the logs                              | `table 200 protocol 155`                                                                                                              | `interface utun6`, for example                                                                                                                                                                                                                                                                                                                                                                                           |
 
 On both platforms a route that counts as a default, the `/0` default among them,
-goes in only once a session has been live, and never on an exit, in mode 3,
-under direct egress or while a choice is held, but for mode 3's steered
-defaults, as [what it installs](#what-it-installs) says. On macOS a route scoped
-to the utun reaches a socket bound to the utun or to an address of it, as
+goes in only once a session has been live, and never on an exit, in mode 3 or
+while a choice is held, but for mode 3's steered defaults, as
+[what it installs](#what-it-installs) says. On macOS a route scoped to the utun
+reaches a socket bound to the utun or to an address of it, as
 [where a lookup ends on macOS](#where-a-lookup-ends-on-macos) says. An address
 the underlay sends to is a literal address of a node's endpoint in the trust
 document, the address a running dialer last resolved an endpoint written as a
@@ -2942,8 +2961,8 @@ gives. A route scoped to an interface answers a socket bound to that interface,
 and one scoped to the utun also answers a socket bound to an address of the
 utun, which the source-specific row below relies on, but for the IPv4 TCP
 connect row D6 gives. A route that counts as a default goes in only once a
-session has been live, and never on an exit, in mode 3, under direct egress or
-while a choice is held, but for mode 3's steered defaults, as
+session has been live, and never on an exit, in mode 3 or while a choice is
+held, but for mode 3's steered defaults, as
 [what it installs](#what-it-installs) says. Under `cap.exit` a family the tun
 holds an overlay address of takes the second column, where a default
 [mode 2 installs with no source](#a-send-with-no-source-in-mode-2) is read as
@@ -3669,14 +3688,14 @@ These commands show the routes. [Command line](cli.md) lists their flags.
 | `kernel no longer leaves a family out of the exit mode`                                                                                                       | info  | the tun holds one again, `cap.exit` was removed, the node went to direct egress or the reconciler withdrew                                                                                                                                                                                                                                                                                                                                                                                       |
 | `kernel is withdrawing the steered defaults`                                                                                                                  | warn  | in mode 3, a pass found a segment of the path unresolved, with `segment` and `verdict`, once until that changes                                                                                                                                                                                                                                                                                                                                                                                  |
 | `kernel resolved every segment of the selected exit path`                                                                                                     | info  | in mode 3, a pass found every segment resolved, with `installed`, the families whose steered default, or on macOS its zero-free cover, it left in the table, once until that changes                                                                                                                                                                                                                                                                                                             |
-| `the tun waits for the reconciler to apply the exit asked for`                                                                                                | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason. A larger MTU that alone still waits gives no such line, and a file without `cap.exit` has the next one                                                                                                                                                                                                                   |
-| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason. Once the table is in and the node waits for nothing else, only a reload, or `ranet3 exit use` and `ranet3 exit clear`, which such a node refuses, reads such a pass and logs it                                                             |
-| `the tun does not follow the exit asked for yet`                                                                                                              | warn  | a change to a file without `cap.exit`, a start on one or a refused reload of one waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                                                                                                                                                                |
-| `the tun follows the requested exit at mtu <bytes>`                                                                                                           | info  | the tun took the exit that a reload or a command asked for, or a larger MTU, once a pass had put it in where the reconciler runs. A start of the daemon, `up` and `enable reconciler` log it only where a line named what the exit waited for. Without `cap.exit` before and after, only a larger MTU logs it                                                                                                                                                                                    |
+| `the tun waits for the reconciler to apply the exit asked for`                                                                                                | warn  | [a change of exit](#how-a-change-goes-in) is not in yet after a pass judged it, or a refused reload took its place, with the reason as `waiting`, once for each reason. A larger MTU that alone still waits gives no such line. A file without `cap.exit`, and direct egress once the tun follows the mesh, have the next one                                                                                                                                                                    |
+| `the reconciler is not done with the cap.table asked for`                                                                                                     | warn  | on a file without `cap.exit`, or under direct egress once the tun follows the mesh, a pass that failed at no route and no rule could not judge every route or left something of a refused reload in place, or a refused reload took the table's place, with the reason as `waiting`, once for each reason. Once the table is in and the node waits for nothing else, only a reload, or `exit use` and `exit clear`, which a node without `cap.exit` refuses, reads such a pass and logs it       |
+| `the tun does not follow the exit asked for yet`                                                                                                              | warn  | a change to direct egress or to a file without `cap.exit`, a start on either or a refused reload of one waits for more than a second for [what the tun still holds](#how-a-change-goes-in), with the reason as `waiting`                                                                                                                                                                                                                                                                         |
+| `the tun follows the requested exit at mtu <bytes>`                                                                                                           | info  | the tun took the exit that a reload or a command asked for, or a larger MTU, once a pass had put it in where the reconciler runs. A start of the daemon, `up` and `enable reconciler` log it only where a line named what the exit waited for. Where neither side of a change has an exit, only a larger MTU logs it                                                                                                                                                                             |
 | `the tun keeps its smaller mtu, retrying at the next pass`                                                                                                    | warn  | the device refused the larger MTU the exit in force allows, with the tun's `mtu`, the larger one as `waiting` and `err`, once for each answer of the device                                                                                                                                                                                                                                                                                                                                      |
 | `control: the exit choice is <outcome>`                                                                                                                       | info  | `ranet3 exit use` or `ranet3 exit clear` saved a choice or ended the saved one, with the choice as `exit`. At `warn`, with `err`, where that may not survive a crash                                                                                                                                                                                                                                                                                                                             |
 | `exit choice held`                                                                                                                                            | warn  | at each start and each reload under [a choice that is held](#a-choice-that-is-held), with the `reason`                                                                                                                                                                                                                                                                                                                                                                                           |
-| `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (...)`                                               | warn  | at each start and each reload of a file whose `cap.exit` has neither `default` nor `fallback`, while no choice is saved, with the ways to choose an exit or to keep direct egress without this line                                                                                                                                                                                                                                                                                              |
+| `no exit is chosen, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, (...)`                   | info  | at each start and each reload of a file whose `cap.exit` has no `default`, while no choice is saved, with the ways to choose an exit. Where a saved `ranet3 exit clear` outranks a `default`, the line begins with that instead and gives the `default`                                                                                                                                                                                                                                          |
 | `cannot read exit choice`                                                                                                                                     | error | at a start, the file `exit` could not be read or holds no choice, with `err`                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `cannot end exit choice`                                                                                                                                      | error | at a start without `cap.exit`, the file `exit` could not be removed, or the removal may not survive a crash, with `err`                                                                                                                                                                                                                                                                                                                                                                          |
 | `a start without cap.exit ended the saved exit choice`                                                                                                        | info  | a start on a file without `cap.exit` removed the file `exit`, behind the first pass that failed at nothing, or at once with no `cap.table`                                                                                                                                                                                                                                                                                                                                                       |
