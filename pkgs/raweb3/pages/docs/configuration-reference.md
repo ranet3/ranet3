@@ -1183,15 +1183,16 @@ one it takes until [a command](control-socket.md#changing-the-exit) saves
 another choice: a path to one exit, or the mesh's default of lowest metric. That
 exit becomes this host's default, for its own traffic and for what it forwards
 from the links `forward` names. With neither `default` nor a saved choice the
-node takes none, and its traffic leaves by its own uplink with no kill switch. A
-file that writes `fallback = "none"` therefore has to write `default` too.
-[Choosing the exit](routing.md#choosing-the-exit) says more. Linux and macOS.
-macOS takes every key but `forward` and `inbound`, which it refuses, as the last
-items here give. [Routing](routing.md#exit-mode-on-linux) lists the rules it
-adds on Linux, [the zero-free cover](routing.md#the-zero-free-cover-on-macos)
-the routes it installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what a
-path changes, and
-[sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
+node takes none and routes as without the block: its traffic leaves by its own
+uplink with no kill switch, and what it sends from an overlay address can leave
+by the exit the mesh selects. A file that writes `fallback = "none"` therefore
+has to write `default` too. [Choosing the exit](routing.md#choosing-the-exit)
+says more. Linux and macOS. macOS takes every key but `forward` and `inbound`,
+which it refuses, as the last items here give.
+[Routing](routing.md#exit-mode-on-linux) lists the rules it adds on Linux,
+[the zero-free cover](routing.md#the-zero-free-cover-on-macos) the routes it
+installs on macOS, and [mode 3](routing.md#mode-3-on-linux) what a path changes,
+and [sharing a host](coexistence.md#exit-mode-beside-other-programs) what other
 programs' rules do beside them.
 
 | Key        | Value                   | Default  | Meaning                                                                                                                                                                                                                      |

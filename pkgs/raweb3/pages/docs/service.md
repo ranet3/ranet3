@@ -236,10 +236,15 @@ The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its
 `link.port` has to be 1024 or above.
 
-The module refuses 4 configurations at evaluation:
+The module refuses 5 configurations at evaluation:
 
 - `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
   which the daemon [refuses as well](configuration-reference.md#capexit).
+- `settings` that write `cap.exit` on an exit, which the daemon
+  [refuses as well](configuration-reference.md#capexit). A prefix as short as a
+  route that [counts as a default](routing.md#routes-that-count-as-a-default)
+  passes the module, and not the daemon, where the entries of `overlay` of its
+  family hold as many addresses as it does and leave part of it out.
 - `openFirewall` with a `configFile` set by hand, because the module reads the
   port from `settings`.
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
@@ -381,7 +386,7 @@ selected, as [prepublication failures](reloading.md#prepublication-failures)
 describes.
 
 Both modules refuse `settings` that write `cap.exit.fallback = "none"` and no
-`cap.exit.default` at evaluation, with
+`cap.exit.default`, or `cap.exit` on an exit, at evaluation, with
 [the daemon's refusal](configuration-reference.md#capexit), so no switch begins.
 They do not read a `configFile` set by hand. The daemon refuses a reload to such
 a file and keeps the old configuration, but the next restart or reboot reads
@@ -579,10 +584,15 @@ activation, a rollback among them, can ask again even with the same files. An
 activation never meets a [pending reload](reloading.md#a-pending-reload): only
 `cap.table.sourced` brings one, and a node on macOS refuses that key.
 
-The module refuses 3 configurations at evaluation:
+The module refuses 4 configurations at evaluation:
 
 - `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
   which the daemon [refuses as well](configuration-reference.md#capexit).
+- `settings` that write `cap.exit` on an exit, which the daemon
+  [refuses as well](configuration-reference.md#capexit). A prefix as short as a
+  route that [counts as a default](routing.md#routes-that-count-as-a-default)
+  passes the module, and not the daemon, where the entries of `overlay` of its
+  family hold as many addresses as it does and leave part of it out.
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
   module links it to.
 - `--control ""` in `extraArgs`, which leaves the activation's reload nothing to
