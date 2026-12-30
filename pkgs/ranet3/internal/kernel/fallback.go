@@ -402,7 +402,12 @@ func (r *Reconciler) clearFallback() (ExitSwitch, string) {
 		form := sw.form()
 		if err := sw.deleteFallback(); err != nil && !errors.Is(err, errNoNFTables) {
 			r.forgetRefusals()
-			form.fix = openByHand + form.fix
+			opens := openByHand
+			if form.keys != nil {
+				// the fix for darwin's rejects begins with a start
+				opens = "to open the host, "
+			}
+			form.fix = opens + form.fix
 			warnFallbackLeft(form, err)
 			return ExitSwitchDeletionFailed, exitFailure(err)
 		}
