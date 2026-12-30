@@ -641,7 +641,7 @@ func TestAttemptTakesOneCorrectedGroup(t *testing.T) {
 	})(t)
 }
 
-// an attempt takes one handshake, so a second refusal of a group, a refused offer, a handshake a stranger to the exchange starts with the secret and one that led to a session each end it, and a tagged request after draws nothing
+// an attempt takes one handshake and refuses one group, so a second request in such a group, a refused offer, a handshake a stranger to the exchange starts with the secret and one that led to a session each end it, and a tagged request after draws nothing
 func TestAttemptTakesOneHandshake(t *testing.T) {
 	refusal := func(t *testing.T, answer []byte, mac []byte, l *link) NotifyType {
 		t.Helper()
@@ -652,12 +652,12 @@ func TestAttemptTakesOneHandshake(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name string
-		// spis has a request in X25519 for each, and proposal is their offer
+		// spis has a request in X25519 for each, the first of which alone draws refused, and proposal is their offer
 		spis     []uint64
 		proposal Proposal
 		refused  NotifyType
 	}{
-		{"second group refused", []uint64{7, 8}, twoGroups, N_INVALID_KE_PAYLOAD},
+		{"second request in a refused group", []uint64{7, 8}, twoGroups, N_INVALID_KE_PAYLOAD},
 		{"offer refused", []uint64{7}, Proposal{Number: 1, Protocol: ProtoIKE, Transforms: []Transform{encrAES256, dhX25519}}, N_NO_PROPOSAL_CHOSEN},
 	} {
 		t.Run(test.name, bubble.Run(func(t *testing.T) {
@@ -672,8 +672,11 @@ func TestAttemptTakesOneHandshake(t *testing.T) {
 					t.Fatal(err)
 				}
 				synctest.Wait()
-				if len(answers()) != i+1 || refusal(t, answers()[i], l.key.macIn(raw), l) != test.refused {
-					t.Fatalf("request %d drew %d answers, want one of notify %d", i, len(answers())-i, test.refused)
+				if len(answers()) != 1 {
+					t.Fatalf("%d answers left by request %d, want the one to the first", len(answers()), i)
+				}
+				if i == 0 && refusal(t, answers()[0], l.key.macIn(raw), l) != test.refused {
+					t.Fatalf("the first request drew another refusal than notify %d", test.refused)
 				}
 			}
 			if len(ended) != 1 || (<-ended).err == nil {
@@ -683,8 +686,8 @@ func TestAttemptTakesOneHandshake(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			if len(answers()) != len(test.spis) || l.budget.held() != 0 {
-				t.Errorf("the next request drew %d answers and %d places are held, want none", len(answers())-len(test.spis), l.budget.held())
+			if len(answers()) != 1 || l.budget.held() != 0 {
+				t.Errorf("the next request drew %d answers and %d places are held, want none", len(answers())-1, l.budget.held())
 			}
 		}))
 	}
