@@ -815,8 +815,7 @@ func TestExitCommandBehindALongReloadStartsNothing(t *testing.T) {
 func TestExitCommandAnswersAtTheEndOfItsWait(t *testing.T) {
 	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
 	v.follow(t)
-	const left = 2 * time.Second
-	asked := time.Now().Add(left - control.ExitWait)
+	asked := time.Now()
 	answer := v.ask(func() (control.Result, error) {
 		return v.c.chooseExit(context.Background(), "exit use", exitAsked("far"), asked)
 	})
