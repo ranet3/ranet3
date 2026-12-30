@@ -476,8 +476,8 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 
 	setLinkFlags(t, conn, link.index, unix.IFF_UP)
 	change := next("a link up with no address")
-	links("a link up with no address", change.After.IPv4.Links, Link{Name: linkName})
-	links("a link up with no address", change.After.IPv6.Links, Link{Name: linkName})
+	links("a link up with no address", change.After.IPv4.Links, Link{Name: linkName, Index: int(link.index)})
+	links("a link up with no address", change.After.IPv6.Links, Link{Name: linkName, Index: int(link.index)})
 	for _, family := range change.Families() {
 		if family.PathMoved() || !family.LinksMoved() {
 			t.Errorf("a link up with no address moved %s's path %v and its links %v", family.Family, family.PathMoved(), family.LinksMoved())
@@ -489,7 +489,7 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	change = next("an IPv4 address")
-	links("an IPv4 address", change.After.IPv4.Links, Link{Name: linkName, Prefixes: []netip.Prefix{prefix("198.51.100.10/24")}})
+	links("an IPv4 address", change.After.IPv4.Links, Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("198.51.100.10/24")}})
 	if !slices.Equal(change.After.IPv4.Addresses, addrs("198.51.100.10")) {
 		t.Errorf("an IPv4 address reads the addresses %v", change.After.IPv4.Addresses)
 	}
@@ -498,7 +498,7 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	change = next("an IPv6 address")
-	links("an IPv6 address", change.After.IPv6.Links, Link{Name: linkName, Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}})
+	links("an IPv6 address", change.After.IPv6.Links, Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("2001:db8::10/64")}})
 
 	// a point-to-point address of each family, its far end apart as the kernel routes it
 	addr := netip.MustParseAddr
@@ -507,13 +507,13 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 	}
 	change = next("an IPv4 point-to-point address")
 	links("an IPv4 point-to-point address", change.After.IPv4.Links,
-		Link{Name: linkName, Prefixes: []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32")}, Peers: []netip.Prefix{prefix("198.51.100.128/25")}})
+		Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32")}, Peers: []netip.Prefix{prefix("198.51.100.128/25")}})
 	if _, err := conn.execute(unix.RTM_NEWADDR, add, addressMessage(link.index, addr("2001:db8:5::1"), addr("2001:db8:6::"), 64, 0, false).Data); err != nil {
 		t.Fatal(err)
 	}
 	change = next("an IPv6 point-to-point address")
 	links("an IPv6 point-to-point address", change.After.IPv6.Links,
-		Link{Name: linkName, Prefixes: []netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}})
+		Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}})
 
 	body := make([]byte, unix.SizeofIfInfomsg)
 	binary.NativeEndian.PutUint32(body[4:], link.index)
@@ -574,7 +574,7 @@ func addressMessage(index uint32, local, address netip.Addr, bits uint8, flags u
 }
 
 // the reader keeps the global unicast addresses a socket can send from on an up link, the local end of a point-to-point one
-// each under the length of its network, and every up link by name, one carrying none of the family among them
+// each under the length of its network, and every up link by name and index, one carrying none of the family among them
 // a point-to-point address keeps its far end apart, as the kernel routes it: on IPv4 the far end's network with the local address a host, on IPv6 the local address's network with the far end a host
 // an address on a down link, a link-local one and one still in or failed by duplicate address detection stay out
 func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
@@ -589,8 +589,9 @@ func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
 		addressMessage(2, addr("203.0.113.65"), addr("198.51.100.200"), 25, 0, false),
 		addressMessage(2, none, addr("2001:db8::9"), 64, 0, false),
 	}, unix.AF_INET, up)
-	want := []Link{{Name: "docker0"}, {
+	want := []Link{{Name: "docker0", Index: 4}, {
 		Name:     "eth0",
+		Index:    2,
 		Prefixes: []netip.Prefix{prefix("198.51.100.10/24"), prefix("203.0.113.1/32"), prefix("203.0.113.65/32")},
 		Peers:    []netip.Prefix{prefix("198.51.100.128/25"), prefix("203.0.113.2/32")},
 	}}
@@ -608,7 +609,7 @@ func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
 		addressMessage(2, addr("198.51.100.11"), addr("198.51.100.11"), 24, 0, false),
 		addressMessage(2, addr("2001:db8:5::1"), addr("2001:db8:6::"), 64, 0, false),
 	}, unix.AF_INET6, up)
-	want = []Link{{Name: "docker0"}, {Name: "eth0", Prefixes: []netip.Prefix{prefix("2001:db8::5/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}}}
+	want = []Link{{Name: "docker0", Index: 4}, {Name: "eth0", Index: 2, Prefixes: []netip.Prefix{prefix("2001:db8::5/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}}}
 	if !sameLinks(v6, want) {
 		t.Errorf("the reader takes IPv6's links as %v, want %v", v6, want)
 	}

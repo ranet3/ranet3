@@ -299,11 +299,20 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 		t.Errorf("a far end alone was recorded as %v, want no session probed and ipv4_links_changed=ppp0", event.Attrs)
 	}
 
+	replaced := bridged
+	replaced.Links = slices.Clone(bridged.Links)
+	replaced.Links[1].Index++
+	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: replaced}}
+	woke("another interface under a link's name")
+	if event := recordedChanges(3)[2]; event.Attrs["probed"] != "0" || event.Attrs["ipv4_links_changed"] != "eth0" {
+		t.Errorf("another interface under a link's name was recorded as %v, want no session probed and ipv4_links_changed=eth0", event.Attrs)
+	}
+
 	moved := bridged
 	moved.Default = kernel.DefaultRoute{Interface: "docker0"}
 	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: moved}}
 	woke("a default moving")
-	if event := recordedChanges(3)[2]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
+	if event := recordedChanges(4)[3]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
 		t.Errorf("a default moving was recorded as %v, want one session probed and one dialer woken", event.Attrs)
 	}
 }

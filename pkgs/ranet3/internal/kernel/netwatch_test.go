@@ -281,8 +281,9 @@ func TestNetworkWatchCoalescesBurstWithinSettleWindow(t *testing.T) {
 	})(t)
 }
 
-// a link that comes up with no address, a network's length that moves under the same address, and a far end that moves under the same local
-// address each signal though the default and the addresses stay
+// a link that comes up with no address, a network's length that moves under the same address, a far end that moves under the same local
+// address, and another interface that has the name and the addresses of the one before by the time of the read each signal though the default
+// and the addresses stay
 // the reconciler derives rules from the links, so a change holding links alone reaches the reader
 func TestNetworkWatchSignalsALinkAlone(t *testing.T) {
 	uplink := NetworkFamily{Addresses: addrs("198.51.100.10"), Links: []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/24")}}}}
@@ -295,12 +296,15 @@ func TestNetworkWatchSignalsALinkAlone(t *testing.T) {
 	pointToPoint.IPv4.Links = []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/32")}, Peers: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28")}}}
 	farEndMoved := first
 	farEndMoved.IPv4.Links = []Link{{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.10/32")}, Peers: []netip.Prefix{netip.MustParsePrefix("203.0.113.16/28")}}}
+	replaced := first
+	replaced.IPv4.Links = slices.Clone(farEndMoved.IPv4.Links)
+	replaced.IPv4.Links[0].Index++
 	host := &scriptedHost{state: first}
 	w, notify := startWatch(t, host, idleSweep)
 	for _, step := range []struct {
 		name  string
 		state NetworkState
-	}{{"a link with no address", bridged}, {"the link gone", first}, {"a network's length", narrowed}, {"a point-to-point far end", pointToPoint}, {"the far end alone", farEndMoved}} {
+	}{{"a link with no address", bridged}, {"the link gone", first}, {"a network's length", narrowed}, {"a point-to-point far end", pointToPoint}, {"the far end alone", farEndMoved}, {"another interface under its name", replaced}} {
 		host.set(step.state)
 		notify <- struct{}{}
 		select {
