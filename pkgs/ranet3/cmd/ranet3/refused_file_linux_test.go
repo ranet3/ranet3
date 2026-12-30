@@ -130,10 +130,14 @@ func TestStartRefusedForItsFileLeavesAKilledOwnersKillSwitch(t *testing.T) {
 				next.passes(t, 1)
 				if way.switched {
 					s.keeps(t, "under the corrected file", false)
-				} else if chains, rules := standingChains(t), switchRules(dumpRules(t)); len(chains)+len(rules) != 0 {
-					t.Errorf("under the corrected file stand the kill switch's chains %q and rules %+v, want none", chains, rules)
-				} else if silent := s.end.silent(); len(silent) != 0 {
-					t.Errorf("under the corrected file nothing arrives of the senders %q, want both to arrive", silent)
+				} else {
+					// a pass is recorded ahead of its delete of the chains, so they can still stand right behind the record
+					waitTill(t, "the end of the kill switch under the corrected file", func() bool {
+						return len(standingChains(t))+len(switchRules(dumpRules(t))) == 0
+					})
+					if silent := s.end.silent(); len(silent) != 0 {
+						t.Errorf("under the corrected file nothing arrives of the senders %q, want both to arrive", silent)
+					}
 				}
 				endsNext(t, next, "")
 			})
