@@ -994,7 +994,9 @@ the reassembly limit [limits](../design/limits.md#ike) gives, `initial contact`
 when a newer IKE SA of the session's path carried the peer's `INITIAL_CONTACT`,
 an end that records no `ike.session.resolved`, each of these 3 ending it without
 a Delete as [closing SAs](../design/protocol-deviations.md#closing-sas)
-describes, and `local failure` when this node failed on its own side, as when
+describes, `source lost` when this host lost the address or the interface that a
+[direct session](../routing.md#direct-sessions) keeps to, from which no Delete
+could leave, and `local failure` when this node failed on its own side, as when
 its dataplane refused a change to a Child SA, and `collision expired` when the
 peer's SA of a crossing rekey reached its lifetime before this node settled that
 rekey. An IKE SA rekey of this node's that runs `IKE_FOLLOWUP_KE` adds 3 more:
@@ -1003,10 +1005,10 @@ additional key exchange or carried its link, `kex rejected` when the peer's
 ML-KEM ciphertext was refused, and `state not found` when 3 rekeys in a row drew
 `STATE_NOT_FOUND` with no SA of the peer's crossing rekey with an additional key
 exchange held to take. Each closes the IKE SA with a Delete, except
-`invalid syntax`, `fragment limit`, `initial contact` and an expired crossing
-whose candidate Delete went unanswered. Then no old-SA Delete goes out,
-regardless of which reason first ended the session. Without an earlier ending,
-`ike.sa.closed` records `reason=collision expired` and the warning says
+`invalid syntax`, `fragment limit`, `initial contact`, `source lost` and an
+expired crossing whose candidate Delete went unanswered. Then no old-SA Delete
+goes out, regardless of which reason first ended the session. Without an earlier
+ending, `ike.sa.closed` records `reason=collision expired` and the warning says
 `ike closing the IKE SA without a Delete`. With an earlier Child SA lifetime,
 sequence-space limit or dataplane failure, `ike.sa.closed` keeps
 `reason=lifetime`, `reason=sequence space` or `reason=local failure`. Its

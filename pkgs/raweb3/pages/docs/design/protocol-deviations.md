@@ -623,8 +623,9 @@ The answer to a check is judged in this order:
    check's is dropped. It does not count as hearing the peer, and the check
    stays outstanding.
 
-Where the check's IKE SA is the current one, closing it sends a Delete and ends
-the session. A replaced one ends alone.
+Where the check's IKE SA is the current one, its end is that of the session. By
+rules 2 and 4 this end sends a Delete, and by rule 1 it sends none. A replaced
+one ends alone.
 
 After an answer that holds `TEMPORARY_FAILURE`, whatever else in it ends the
 check or its IKE SA, the next check waits as long as [limits](limits.md#ike)
