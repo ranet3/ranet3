@@ -4,6 +4,7 @@
 package ike
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -772,6 +773,14 @@ var ErrPRFUnlisted = errors.New("ike: cap.crypto ike prf no longer holds the IKE
 func (s *Session) PRFUnlisted() error {
 	if _, _, prf := s.unlisted(); prf {
 		return ErrPRFUnlisted
+	}
+	return nil
+}
+
+// LinkUnlisted is why the lists in force refuse an SA of a link exchange, which no rekey changes, and nil while they hold each transform of both
+func (s *Session) LinkUnlisted() error {
+	if child, ikeSA, _ := s.unlisted(); ikeSA+child != "" {
+		return fmt.Errorf("%w: %s", errLinkLists, cmp.Or(ikeSA, child))
 	}
 	return nil
 }

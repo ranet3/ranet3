@@ -583,7 +583,7 @@ func TestDocumentEndsAnExchangeItForbids(t *testing.T) {
 	})(t)
 }
 
-// a document or lists that forbid an attempt, or an exclusion of its interface, end it for good at each step, though the ones before are back at once, and no failure is counted however long the end takes
+// a document or lists that forbid an attempt, or an exclusion of its interface, end it for good at each step, though the ones before are back at once, and no failure is counted however long the end takes, but an end that has its session already counts one as the attempt of the other end deletes it
 // both ends have settled as a message arrives, so no lists change here in the very moment an exchange or a session begins
 func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 	signs := func(change func(m *directMesh, records []trustdoc.Node) []trustdoc.Node) func(m *directMesh) {
@@ -604,6 +604,8 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 	for name, test := range map[string]struct {
 		forbids func(m *directMesh)
 		from    int
+		// counts is the step at which the end that answers holds its session as the attempt of the other one ends, which deletes it, and zero where there is none
+		counts int
 	}{
 		"a key": {forbids: signs(func(m *directMesh, records []trustdoc.Node) []trustdoc.Node {
 			return append(records, signedRecord(m.t, directThird, m.nodes[1].keys, nil))
@@ -616,6 +618,8 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 		"the lists leave out the algorithm of the keys": {forbids: lists(ike.IKESuites{Sig: []string{"mldsa65"}})},
 		// the handshake reads the lists itself, with the ones before back by then, so no attempt ends ahead of the answer to the proof, and at that one the end that answers has an exchange to end
 		"the lists leave out the key exchange": {forbids: lists(strongerKex), from: stepQuestion},
+		// a session would rekey, and an exchange has no rekey
+		"the lists leave out the cipher": {forbids: lists(ike.IKESuites{Cipher: []string{"chacha20poly1305"}}), from: stepQuestion, counts: stepLinkProved},
 		// ahead of the dial one end has no interface yet
 		"its interface is excluded": {from: stepQuestion + 2, forbids: func(m *directMesh) {
 			for _, n := range m.nodes {
@@ -655,6 +659,10 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 				if !reached.Load() || !back.Load() {
 					t.Fatalf("the step was reached: %t, and the change came back: %t", reached.Load(), back.Load())
 				}
+				if test.counts != 0 && i == test.counts {
+					answersWithinItsDelay(t, m, near, far)
+					return
+				}
 				for n, peer := range map[*directNode]*directNode{near: far, far: near} {
 					n.left(t)
 					if n.directWith(peer.id) != nil {
@@ -667,6 +675,34 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 			}))
 		}
 	}
+}
+
+// answersWithinItsDelay wants no session and one failure, at far, whose delay holds back its own questions and no answer to near
+func answersWithinItsDelay(t *testing.T, m *directMesh, near, far *directNode) {
+	t.Helper()
+	for _, end := range []struct {
+		n, peer *directNode
+		delay   time.Duration
+	}{{near, far, 0}, {far, near, 62 * time.Second}} {
+		end.n.left(t)
+		if end.n.directWith(end.peer.id) != nil {
+			t.Errorf("%s holds a session", end.n.id)
+		}
+		if row, _ := end.n.about(t, end.peer); time.Duration(row.Delay) != end.delay {
+			t.Errorf("%s has a delay of %s after a failure, want %s", end.n.id, time.Duration(row.Delay), end.delay)
+		}
+	}
+	// the place of the first exchange is free by then
+	time.Sleep(time.Second)
+	far.wants(near.in6())
+	time.Sleep(time.Second)
+	near.wants(far.in6())
+	time.Sleep(time.Second)
+	synctest.Wait()
+	if begun := m.begun(far, time.Now()); len(begun) != 0 {
+		t.Errorf("%s began %d exchanges within its delay", far.id, len(begun))
+	}
+	paired(t, near, far)
 }
 
 // a handshake may use each key its two ends have as it is signed, so one that goes meanwhile ends the attempt, and leaves an exchange that another one proved
