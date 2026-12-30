@@ -438,6 +438,9 @@ func (r *Responder) answer(ctx context.Context, datagram transport.Unclaimed, ta
 	proposal, suite, err := selectIKEProposal(saPayload.Body, peerGroup, lists, intermediate)
 	if err != nil {
 		if wrongGroup, ok := errors.AsType[*invalidKEError](err); ok {
+			if !tag.corrects(datagram.Raw) {
+				return nil, Accepted{}, err
+			}
 			// outside statelessErrors, as COOKIE is
 			sent := r.sendClear(tag, statelessNotify(header, N_INVALID_KE_PAYLOAD, invalidKENotifyData(wrongGroup.group)), datagram.Endpoint)
 			if errors.Is(sent, transport.ErrSourceRefused) {

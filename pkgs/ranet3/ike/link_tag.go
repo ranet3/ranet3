@@ -106,8 +106,15 @@ type requestTag struct {
 	mac []byte
 	// octets is the length of the request, which bounds its answers
 	octets int
+	// refused is the request whose key exchange group the attempt refused, and nil ahead of one
+	refused []byte
 	// ended is Err of the attempt's context
 	ended func() error
+}
+
+// corrects reports whether raw, a request in a group the lists refuse, draws the refusal, which an attempt sends for one such request and each copy of it
+func (t *requestTag) corrects(raw []byte) bool {
+	return t == nil || t.refused == nil || bytes.Equal(raw, t.refused)
 }
 
 // over is an error once the attempt ended, and nil for a request without a tag
@@ -204,9 +211,10 @@ func (a *Attempt) Serve(ctx context.Context) (*Session, Accepted, error) {
 				continue
 			}
 			reopens.Stop()
-			session, accepted, err := a.r.answer(handshakes, request, &requestTag{key: a.key, mac: a.key.macIn(request.Raw), octets: len(request.Raw), ended: ctx.Err})
-			// a lost refusal has the peer send the refused request again, which draws the same refusal
-			if _, wrongGroup := errors.AsType[*invalidKEError](err); wrongGroup && (refused == nil || bytes.Equal(request.Raw, refused)) {
+			tag := &requestTag{key: a.key, mac: a.key.macIn(request.Raw), octets: len(request.Raw), refused: refused, ended: ctx.Err}
+			session, accepted, err := a.r.answer(handshakes, request, tag)
+			// a lost refusal has the peer send the refused request again, which draws the refusal again
+			if _, wrongGroup := errors.AsType[*invalidKEError](err); wrongGroup && tag.corrects(request.Raw) {
 				refused = request.Raw
 				continue
 			}
