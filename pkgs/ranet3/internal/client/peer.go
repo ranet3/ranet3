@@ -116,8 +116,8 @@ func (c *Client) runPeer(ctx context.Context, d dial, running *dialer) {
 		unrouted = c.unroutedDelay(err, unrouted)
 		wait := cmp.Or(unrouted, c.reconnectDelay())
 		switch {
-		case errors.Is(err, errRelisted) || errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet):
-			// relist ended the handshake, or the session deleted its IKE SA, for a new handshake under the lists in force
+		case errors.Is(err, errRedialed) || errors.Is(err, errRelisted) || errors.Is(err, ike.ErrPRFUnlisted) || errors.Is(err, ike.ErrPQUnmet) || errors.Is(err, ike.ErrAuthUnmet):
+			// redialNow or relist ended the handshake, or the session deleted its IKE SA, for a new handshake under the lists in force
 			// and the new handshake goes out at once
 			slog.Info(fmt.Sprintf("peer %s: %v, dialing again now", d.path, err))
 			continue
@@ -303,10 +303,13 @@ func (c *Client) endpointsChanged() {
 	}
 }
 
-// errRelisted is why relist ended a handshake
-var errRelisted = errors.New("a reload changed the cap.crypto lists it began under")
+// errRelisted is why relist ended a handshake, and errRedialed why redialNow did
+var (
+	errRelisted = errors.New("a reload changed the cap.crypto lists it began under")
+	errRedialed = errors.New("a redial asked for another one")
+)
 
-// handshaking returns the context of the next handshake of running, which relist can end until over is called
+// handshaking returns the context of the next handshake of running, which relist and redialNow can end until over is called
 func (c *Client) handshaking(ctx context.Context, running *dialer) (handshake context.Context, over func()) {
 	handshake, end := context.WithCancelCause(ctx)
 	c.dialersMu.Lock()
@@ -386,8 +389,8 @@ func (c *Client) connectPeer(ctx context.Context, d dial, running *dialer, level
 	sess, err := ike.InitiateContext(handshake, ikeCfg)
 	over()
 	if err != nil {
-		if errors.Is(context.Cause(handshake), errRelisted) {
-			err = errRelisted
+		if cause := context.Cause(handshake); errors.Is(cause, errRelisted) || errors.Is(cause, errRedialed) {
+			err = cause
 		}
 		return fmt.Errorf("handshake: %w", err)
 	}

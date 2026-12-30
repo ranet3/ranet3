@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -406,6 +407,66 @@ func TestRedialAllDropsEverySessionAndWakesEveryDialer(t *testing.T) {
 	bare := writable(t)
 	if _, err := bare.Redial(context.Background(), "", true); err == nil {
 		t.Error("redial --all on a node that neither dials nor holds a session was accepted")
+	}
+}
+
+// a redial ends the handshake a dialer has under way and has another begin at once, where a wake for any other reason leaves it alone, and so does a redial of another peer
+func TestRedialEndsTheDialUnderWay(t *testing.T) {
+	cfg, privateKey, reg := runtimeFixture(t)
+	// nothing answers here
+	silent := "127.0.0.1"
+	reg.Nodes[1].Endpoints[0].Address = &silent
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	reg.Nodes[1].Endpoints[0].Port = uint32(socket.LocalAddr().(*net.UDPAddr).Port)
+	c := testClientOf(t, cfg, privateKey, reg)
+	c.dialRetry = time.Hour
+	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
+	ctx, cancel := context.WithCancel(c.ctx)
+	running, done := &dialer{cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}, make(chan struct{})
+	c.dialersMu.Lock()
+	c.dialers[d.path] = running
+	c.dialers["example/elsewhere:1@0"] = &dialer{cancel: func() {}, wake: make(chan struct{}, 1), end: func(cause error) { t.Errorf("the handshake with another peer ended: %v", cause) }}
+	c.dialersMu.Unlock()
+	go func() { c.runPeer(ctx, d, running); close(done) }()
+	defer func() { cancel(); <-done }()
+	dialed := func(times int) {
+		t.Helper()
+		waitFor(t, relisted, fmt.Sprintf("dial %d", times), func() bool {
+			c.dialersMu.Lock()
+			defer c.dialersMu.Unlock()
+			return len(recorded(c.events, "dial.attempt")) == times && running.end != nil
+		})
+	}
+	dialed(1)
+
+	received := func() []byte {
+		t.Helper()
+		if err := socket.SetReadDeadline(time.Now().Add(relisted)); err != nil {
+			t.Fatal(err)
+		}
+		raw := make([]byte, 65536)
+		n, err := socket.Read(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw[:n]
+	}
+	request := received()
+	c.wakeDialers([]string{d.path})
+	// another handshake would have an SPI of its own
+	if !bytes.Equal(received(), request) {
+		t.Error("a wake ended the handshake, want its request sent again")
+	}
+	if _, err := c.Redial(t.Context(), "example/gateway", false); err != nil {
+		t.Fatal(err)
+	}
+	dialed(2)
+	if failed := recorded(c.events, "dial.failed"); len(failed) != 1 || !strings.Contains(failed[0].Attrs["err"], "a redial asked for another one") {
+		t.Errorf("the dialer recorded the dial a redial ended as %+v", failed)
 	}
 }
 

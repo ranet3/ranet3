@@ -252,7 +252,7 @@ func (c *Client) Redial(ctx context.Context, peer string, all bool) (result cont
 		}
 		return control.Result{}, fmt.Errorf("control: this node neither dials nor holds a session with %q, so there is nothing to redial", peer)
 	}
-	c.wakeDialers(dialers)
+	c.redialNow(dialers)
 	acted := slices.Concat(dialers, dropped)
 	slices.Sort(acted)
 	if all {
@@ -304,6 +304,22 @@ func (c *Client) wakeDialers(paths []string) {
 		default:
 		}
 	}
+}
+
+// redialNow is wakeDialers for an operator who asks for a dial, so it ends the handshake a loop has under way, and the loop begins another at once
+// a handshake no peer answers goes on until the wait behind its last send is over, and that wait is the longest
+func (c *Client) redialNow(paths []string) {
+	c.dialersMu.Lock()
+	var waiting []string
+	for _, path := range paths {
+		if running, ok := c.dialers[path]; ok && running.end != nil {
+			running.end(errRedialed)
+		} else {
+			waiting = append(waiting, path)
+		}
+	}
+	c.dialersMu.Unlock()
+	c.wakeDialers(waiting)
 }
 
 // Rekey asks one peer's sessions, or every session, to replace their Child SA
