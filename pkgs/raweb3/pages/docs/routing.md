@@ -2097,25 +2097,28 @@ before it reaches the ordinary rules and the switch. The stop then
   rules.
 - Any other stop that leaves a rule at 5445 or 5450 under its own
   `cap.table.proto` [names it](#watching-it) with the ways out. Where the next
-  start can take the switch, that start comes first, since the host stays closed
-  until then. It is left out where a stop by `ranet3 down` leaves rules and no
-  chain, since a start on a node that is down leaves such rules. After
+  start can take the switch, that start comes first, since the host can stay
+  closed until then. The chains refuse the host's traffic without the rules, and
+  a 5450 for `lo` refuses it without the chains, while a 5445 alone refuses
+  nothing. That start is left out where a stop by `ranet3 down` leaves rules and
+  no chain, since a start on a node that is down leaves such rules. After
   `ranet3 disable reconciler` it is named for a node that is not down, since a
   start runs the reconciler again. The other way opens the host by hand: the
   commands for the rules, 5450 ahead of 5445, and then those for the chains that
-  stand. Each of the two refuses the host's traffic without the other, and a
-  start that asks for no switch takes the chains without the rules but leaves
-  the rules without the chains. Where a command would take another program's
-  rule that stands ahead of one of them, it gives none for the rules of that
-  family and says so, and the chains wait until no rule of the switch stands.
-  Beside another daemon that holds the table `inet ranet3switch` it names none,
-  since the rules are that daemon's. A daemon without `cap.table` looks for no
-  rule at its stop, one under another protocol finds none of them, and one that
-  a second signal ends at once logs nothing. `ip rule` and `ip -6 rule` list
-  what stands then. Read both whole before a delete by hand. Linux deletes the
-  first rule the command matches, also one that has more to it, such as `not` or
-  `oif`. Stop where a rule that is not one of the switch's stands ahead of the
-  one you mean at the same priority and protocol, whoever wrote it.
+  stand. The rules go first, since a start that asks for no switch takes the
+  chains without the rules but leaves the rules without the chains, and a 5450
+  for `lo` would then go on refusing. Where a command would take another
+  program's rule that stands ahead of one of them, it gives none for the rules
+  of that family and says so, and the chains wait until no rule of the switch
+  stands. Beside another daemon that holds the table `inet ranet3switch` it
+  names none, since the rules are that daemon's. A daemon without `cap.table`
+  looks for no rule at its stop, one under another protocol finds none of them,
+  and one that a second signal ends at once logs nothing. `ip rule` and
+  `ip -6 rule` list what stands then. Read both whole before a delete by hand.
+  Linux deletes the first rule the command matches, also one that has more to
+  it, such as `not` or `oif`. Stop where a rule that is not one of the switch's
+  stands ahead of the one you mean at the same priority and protocol, whoever
+  wrote it.
 - After `SIGKILL`, or another stop that withdraws nothing, the chains and the
   rules stay and the tun goes with the process. A start followed by
   `ranet3 down` withdraws them. That is the safer way, and it leaves the down
@@ -3484,10 +3487,10 @@ the utun as the route would, and traffic is forwarded as Babel selects.
 A family the tun holds no overlay address of is left out of the mode. Its routes
 keep mode off's form, scoped to the utun. Where
 [the kill switch](#the-kill-switch-on-macos) is asked for, its rejects hold both
-families, so they refuse the family's unbound traffic, also while an exit is
-live. Under `fallback = "uplink"` that traffic stays on the host's own routes.
-`status --long` and JSON `kernel.exit.unaddressed` name the family. The change
-logs
+families, so they refuse the family's unbound traffic, but for what that section
+lists, also while an exit is live. Under `fallback = "uplink"` that traffic
+stays on the host's own routes. `status --long` and JSON
+`kernel.exit.unaddressed` name the family. The change logs
 `kernel leaves a family out of the exit mode, the tun holding no overlay address of it`
 and records a `kernel.exit` event, as [watching it](#watching-it) lists. Where
 the utun holds no address of a family at all, in mode off as in a family the
@@ -3509,9 +3512,10 @@ direct egress or a file without `cap.exit` to an exit, or the other way, and a
 family that gains or loses its overlay address move the routes on the next pass
 with no restart: the scoped routes out and the cover in, or the reverse. The
 reconciler removes before it installs. Where the exit asks for the kill switch,
-its rejects refuse the Mac's unbound traffic in between. That traffic leaves by
-the uplink in between under `fallback = "uplink"`, and on the way to direct
-egress or to a file without `cap.exit`.
+its rejects refuse the Mac's unbound traffic in between, but for what
+[that section](#the-kill-switch-on-macos) lists. Under `fallback = "uplink"`,
+and on the way to direct egress or to a file without `cap.exit`, the Mac's
+unbound traffic leaves by the uplink in between.
 
 In [mode 3](#mode-3-on-linux) the steered defaults hold the zero address, so
 they go in as the cover, and the path counts a family whose cover is in as
