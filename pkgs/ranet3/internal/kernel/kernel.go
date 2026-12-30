@@ -4189,16 +4189,25 @@ func (r *Reconciler) leaveSwitch(failure string, ways ...any) error {
 // waysPastRefusal gives the warning of the switch a refused start leaves, where
 // no node stays to ask, two attributes more than any other: how the switch
 // treats the host's traffic, which only a pass that read its chains back as
-// written can tell, and the ways past the refusal
+// written can tell, and the ways past the refusal, with the commands for the
+// switch's rules where the withdrawal ahead of it left one
 func (r *Reconciler) waysPastRefusal() []any {
 	detail := "this start did not read the switch back as written, so the host's own traffic may leave by a link outside the mesh"
 	if r.fallbackChained {
 		// the chains alone bear this out, whatever rule of the switch was missing beside them
 		detail = "the last pass read the switch's chains back as written, so while nothing changes them the host's own traffic leaves by no link outside the mesh but for what they pass"
 	}
+	byHand := ": " + r.sw.form().fix
+	if _, ruled := r.sw.(switchManager); ruled {
+		rules, left := r.mayLeaveSwitchRules()
+		if !left {
+			rules = ""
+		}
+		byHand = ", " + rulesThenChains(rules, r.sw.form().fix)
+	}
 	return []any{"detail", detail,
 		"fix", "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
-			"or deletes it if that start asks for none. With RANet3 stopped: " + r.sw.form().fix}
+			"or deletes it if that start asks for none. To open the host by hand instead, with RANet3 stopped" + byHand}
 }
 
 // leavesDownSet reports whether a withdrawal for cause leaves the down set: a

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -125,8 +127,9 @@ const (
 	allLeft   = "the stop leaves any chains of it, its rules "
 )
 
-// namesSwitchRules fails t unless the last line with words of said, the log of a stop, gives the command that deletes each rule at 5445
-// and 5450 that stands, in each family 5450 first and all of them behind the commands for the chains
+// namesSwitchRules fails t unless the last line with words of said, the log of a stop, gives a new start, which keeps the host closed, and
+// behind it as the way that opens the host the command that deletes each rule at 5445 and 5450 that stands, in each family 5450 first and
+// all of them ahead of the commands for the chains
 func namesSwitchRules(t *testing.T, said, words string) {
 	t.Helper()
 	line := ""
@@ -135,9 +138,13 @@ func namesSwitchRules(t *testing.T, said, words string) {
 			line = each
 		}
 	}
-	chains := strings.Index(line, "nft delete chain inet ranet3 output")
+	closed, line, _ := strings.Cut(line, "o open the host")
+	if !strings.Contains(closed, "start RANet3 again") {
+		t.Errorf("the stop gives no new start ahead of the way that opens the host:\n%s", said)
+	}
+	chains := strings.Index(line, "nft delete chain inet ranet3 routed")
 	if chains < 0 {
-		t.Errorf("the stop named no rules it leaves behind the commands for the chains:\n%s", said)
+		t.Errorf("the stop gave no commands for the chains with those for the rules it leaves:\n%s", said)
 		return
 	}
 	refused := map[kernel.Family]int{}
@@ -155,8 +162,8 @@ func namesSwitchRules(t *testing.T, said, words string) {
 			}
 			command := fmt.Sprintf("ip -%s rule del priority %d protocol %d %s", version, priority, rule.Protocol, selector)
 			at := strings.Index(line, command)
-			if at < chains || at < refused[rule.Family] {
-				t.Errorf("the stop does not name %q behind the chains and its family's 5450:\n%s", command, line)
+			if at < 0 || at > chains || at < refused[rule.Family] {
+				t.Errorf("the stop does not name %q ahead of the chains and behind its family's 5450:\n%s", command, line)
 			}
 			if priority == 5450 {
 				refused[rule.Family] = at
@@ -369,9 +376,34 @@ func TestRefusedStartKeepsAKilledOwnersKillSwitchAndItsRules(t *testing.T) {
 	})
 }
 
+// printedCommand is a command for the kill switch as the log prints it
+var printedCommand = regexp.MustCompile(`ip -[46] rule del priority \d+ protocol \d+ (?:iif \S+ unreachable|to \S+ lookup main)|nft delete chain inet ranet3 \w+`)
+
+// runsPrinted runs each command for the kill switch that the last line with words of said prints, in the order of the line
+func runsPrinted(t *testing.T, said, words string) {
+	t.Helper()
+	line := ""
+	for each := range strings.Lines(said) {
+		if strings.Contains(each, words) {
+			line = each
+		}
+	}
+	commands := printedCommand.FindAllString(line, -1)
+	if len(commands) == 0 {
+		t.Fatalf("no line with %q prints a command:\n%s", words, said)
+	}
+	for _, command := range commands {
+		words := strings.Fields(command)
+		if out, err := exec.Command(words[0], words[1:]...).CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", command, err, out)
+		}
+	}
+}
+
 // A start that takes a kill switch away and cannot delete its chains, since another program's rule reads a set of theirs, leaves the
-// rules at 5445 and 5450 behind them too and warns, so the switch stays whole or goes whole
+// rules at 5445 and 5450 behind them too and warns, so the switch stays whole or goes whole. The commands of the warning open the host.
 func TestStartKeepsTheRulesOfAKillSwitchItCannotDelete(t *testing.T) {
+	const left = "kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted"
 	for _, test := range releases {
 		t.Run(test.name, func(t *testing.T) {
 			ownNamespace(t, func(t *testing.T) {
@@ -382,8 +414,16 @@ func TestStartKeepsTheRulesOfAKillSwitchItCannotDelete(t *testing.T) {
 				next := startsNext(t, f, test.filter)
 				s.keeps(t, "past the start that could not delete the chains", true)
 				endsNext(t, next, test.filter)
-				if n := strings.Count(next.said.String(), "kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted"); n != 1 {
+				if n := strings.Count(next.said.String(), left); n != 1 {
 					t.Errorf("the start warned of the switch it could not delete %d times, want once:\n%s", n, next.said)
+				}
+				runsPrinted(t, next.said.String(), left)
+				if chains, rules := standingChains(t), switchRules(dumpRules(t)); len(chains) != 0 || len(rules) != 0 {
+					t.Errorf("the printed commands left the kill switch's chains %q and rules %+v, want neither", chains, rules)
+				}
+				s.end.reachesLAN(t, "past the printed commands")
+				if silent := s.end.silent(); len(silent) != 0 {
+					t.Errorf("past the printed commands nothing arrives of the senders %q, want both to arrive", silent)
 				}
 				nft(t, fmt.Sprintf("delete chain inet %s other", nftables.Table))
 				clears(t, f, file)
