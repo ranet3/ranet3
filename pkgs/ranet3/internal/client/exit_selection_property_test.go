@@ -157,7 +157,7 @@ func TestExitSelectionProjection(t *testing.T) {
 					}
 				}
 
-				direct := exitSelectionProjection{resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true}
+				direct := exitSelectionProjection{resolution: exitchoice.Resolution{State: "none"}}
 				automatic := exitSelectionProjection{resolution: exitchoice.Resolution{State: "auto"}, mode: policy.mode}
 				check(nil, saved, nil, exitSelectionProjection{resolution: exitchoice.Resolution{State: "off"}})
 				// a written "none" is refused without a default

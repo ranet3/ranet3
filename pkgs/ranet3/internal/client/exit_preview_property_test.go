@@ -362,7 +362,7 @@ func TestPreviewPropertyInstalledLimit(t *testing.T) {
 				t.Fatalf("got %+v, want sizes %d -> %d -> %d", tun, from, to, final)
 			}
 			if tun.steering.RefusesDefault() != tc.refuse || !previewPropertyPolicy(tun.steering.Default(), addr(9), first) ||
-				selected.steering.RefusesDefault() != tc.clear || !previewPropertyPolicy(selected.steering.Default(), addr(9), finalPath) {
+				selected.steering.RefusesDefault() || !previewPropertyPolicy(selected.steering.Default(), addr(9), finalPath) {
 				t.Fatalf("first default %v, refuses %t, final default %v, want %v, %t, %v",
 					tun.steering.Default(), tun.steering.RefusesDefault(), selected.steering.Default(), first, tc.refuse, finalPath)
 			}

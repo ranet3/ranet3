@@ -25,7 +25,7 @@ func (c *Client) UseExit(ctx context.Context, choice *control.ExitChoice) (contr
 	return c.chooseExit(ctx, "exit use", (*exitchoice.Choice)(choice), time.Now())
 }
 
-// ClearExit moves the node to direct egress, which outranks the file's default.
+// ClearExit moves the node to no exit chosen, which outranks the file's default.
 func (c *Client) ClearExit(ctx context.Context) (control.Result, error) {
 	return c.chooseExit(ctx, "exit clear", &exitchoice.Choice{Kind: "clear"}, time.Now())
 }
@@ -208,7 +208,7 @@ func sourcedNow(cfg *config.Config, requested exitSelection, r Reconciler) bool 
 }
 
 // follows reports whether v still asks for choice, or with nil for the file's
-// default, and takes an exit or direct egress for it.
+// default, and takes an exit or none for it.
 func (v *exitView) follows(choice *exitchoice.Choice) bool {
 	saved, state := v.record.saved, v.requested.resolution.State
 	if state == "off" || state == "held" {

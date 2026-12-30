@@ -22,7 +22,8 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	t.Cleanup(func() { hostForwarding = forwarding })
 	hostForwarding = func() (*bool, *bool) { return nil, nil }
 
-	const warning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning)`
+	// a node with no exit chosen is idle and has nothing to mend, so its line warns of nothing
+	const idle = `no exit is chosen, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (run ranet3 exit use or set default to choose one)`
 	opts := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
 			return slog.Attr{}
@@ -53,9 +54,9 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	paths := map[string][]schema.Addr{"east": {{Addr: prepareExitMatrixAddr(2)}}}
 	noTable := prepareExitMatrixConfig(nil)
 	noTable.Cap.Table = nil
-	direct := []string{fmt.Sprintf("level=WARN msg=%q", warning)}
-	// no command changes the exit there, so the warning names none
-	const sourcedWarning = `no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (set default to choose an exit, or set fallback = "uplink" to keep direct egress without this warning)`
+	direct := []string{fmt.Sprintf("level=INFO msg=%q", idle)}
+	// no command changes the exit there, so the line names none
+	const sourcedIdle = `no exit is chosen, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (set default to choose one)`
 	sourced := prepareExitMatrixConfig(&exitchoice.File{Paths: paths})
 	table := *sourced.Cap.Table
 	table.Sourced = &kernel.Sourced{}
@@ -69,8 +70,8 @@ func TestWarnStartDirectEgress(t *testing.T) {
 		{"plain table", prepareExitMatrixConfig(nil), nil},
 		{"omitted fallback", prepareExitMatrixConfig(&exitchoice.File{}), direct},
 		{"paths alone", prepareExitMatrixConfig(&exitchoice.File{Paths: paths}), direct},
-		{"a sourced key", sourced, []string{fmt.Sprintf("level=WARN msg=%q", sourcedWarning)}},
-		{"explicit uplink", prepareExitMatrixConfig(&exitchoice.File{Fallback: &uplink}), nil},
+		{"a sourced key", sourced, []string{fmt.Sprintf("level=INFO msg=%q", sourcedIdle)}},
+		{"explicit uplink", prepareExitMatrixConfig(&exitchoice.File{Fallback: &uplink}), direct},
 		{"active auto", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), nil},
 		{"active name", prepareExitMatrixConfig(&exitchoice.File{Paths: paths, Default: &east, Fallback: &none}), nil},
 	} {
@@ -89,6 +90,8 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	const readError = `level=ERROR msg="cannot read exit choice" err="the disk failed"`
 	const heldUnreadable = `level=WARN msg="exit choice held" reason="unreadable choice"`
 	const heldMissing = `level=WARN msg="exit choice held" reason="path no longer defined"`
+	// the file asks for an exit the node does not take
+	const outranked = `level=INFO msg="the choice saved by ranet3 exit clear outranks cap.exit default, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (run ranet3 exit use default to follow the file)" default=auto`
 	for _, test := range []struct {
 		name   string
 		cfg    *config.Config
@@ -97,7 +100,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 		want   []string
 	}{
 		{"saved clear without a default", prepareExitMatrixConfig(&exitchoice.File{}), clear, "none", nil},
-		{"saved clear with a default", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), clear, "none", nil},
+		{"saved clear with a default", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), clear, "none", []string{outranked}},
 		{"held without a default", prepareExitMatrixConfig(&exitchoice.File{}), unreadable, "held", []string{readError, heldUnreadable}},
 		{"unreadable with a default", prepareExitMatrixConfig(&exitchoice.File{Default: &automatic}), unreadable, "held", []string{readError, heldUnreadable}},
 		{"unreadable off", prepareExitMatrixConfig(nil), unreadable, "off", []string{readError}},

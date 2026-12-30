@@ -36,7 +36,7 @@ func TestTUNSourcedReloadProtectsNewAnnouncedForwardedSource(t *testing.T) {
 			peer.client.Close()
 		}
 	})
-	uplink := pathUplink(t, node, pathUplinks[pathLeaf])
+	uplink, _ := pathUplink(t, node, pathUplinks[pathLeaf])
 	neighbor := vethHost(t, node.ns, "sourcein", "sourceout", pathNeighbors[pathForwarded])
 	hostDefaults(t, neighbor, "sourceout", pathNeighbors[pathForwarded][0][0].Addr(), pathNeighbors[pathForwarded][0][1].Addr())
 	if err := neighbor.Do(func() error {

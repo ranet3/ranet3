@@ -179,7 +179,7 @@ type Table struct {
 
 	mode *ExitMode
 	path exitPath
-	// decline keeps learned defaults out for direct egress and held exits.
+	// decline keeps learned defaults out for a held exit.
 	decline bool
 	// change identifies the client's request even when the exit stays the same.
 	// Zero means the table is unstamped.

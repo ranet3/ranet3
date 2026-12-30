@@ -62,7 +62,7 @@ func TestStartRecordHeld(t *testing.T) {
 		dir := t.TempDir()
 		startRecordHeldKeep(t, dir)
 		startRecordHeldCheck(t, exitchoice.File{}, exitRecord{dir: dir}, prepareExitMatrixWant{
-			resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true,
+			resolution: exitchoice.Resolution{State: "none"},
 		})
 	})
 	t.Run("no directory", func(t *testing.T) {

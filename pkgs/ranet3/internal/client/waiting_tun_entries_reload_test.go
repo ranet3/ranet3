@@ -160,7 +160,7 @@ func TestWaitingTUNEntriesLimits(t *testing.T) {
 	addr := prepareExitMatrixAddr
 	a, b, c := addr(2), addr(3), addr(4)
 	from, to := addr(10), addr(11)
-	prepare := func(file *exitchoice.File, largest int) exitSelection {
+	prepare := func(file *exitchoice.File, saved *exitchoice.Choice, largest int) exitSelection {
 		t.Helper()
 		cfg := prepareExitMatrixConfig(file)
 		cfg.Link.MTU = uint16(largest)
@@ -171,7 +171,7 @@ func TestWaitingTUNEntriesLimits(t *testing.T) {
 				Via: []schema.Addr{{Addr: b}, {Addr: a}},
 			}},
 		}
-		next, err := prepareExit(cfg, nil, nil, 1)
+		next, err := prepareExit(cfg, saved, nil, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestWaitingTUNEntriesLimits(t *testing.T) {
 	}
 	limit := srv6.MinimumIPv6MTU + srv6.Overhead(3)
 	for _, largest := range []int{limit, limit - 1} {
-		next := prepare(&exitchoice.File{}, largest)
+		next := prepare(&exitchoice.File{}, &exitchoice.Choice{Kind: "path", Name: "removed"}, largest)
 		waiting, mtu, final, err := next.waitingTUN(current, largest)
 		if err != nil {
 			t.Fatal(err)
@@ -217,7 +217,7 @@ func TestWaitingTUNEntriesLimits(t *testing.T) {
 	}
 
 	tooSmall := srv6.MinimumIPv6MTU + srv6.Overhead(2) - 1
-	next := prepare(nil, tooSmall)
+	next := prepare(nil, nil, tooSmall)
 	waiting, mtu, final, err := next.waitingTUN(nil, tooSmall)
 	if err == nil || waiting != nil || mtu != 0 || final != 0 {
 		t.Errorf("oversized entry returned %v, %d, %d, %v, want nil, 0, 0 and an error", waiting, mtu, final, err)

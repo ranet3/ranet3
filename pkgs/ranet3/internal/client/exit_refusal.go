@@ -247,10 +247,11 @@ func (c *Client) enableReconciler(wait context.Context, on bool) error {
 	return enable(wait, on)
 }
 
-// followsMesh reports a request without cap.exit on a node where no exit has led
-// into the tun since that last followed the mesh. The mesh's own default is then
-// all that a default in the tun can leave by, before a pass and behind it, so no
-// stop and no start has the tun refuse one. The caller holds reloadMu.
+// followsMesh reports a request for no exit, with cap.exit or without, on a node
+// where none has led into the tun since that last followed the mesh. The mesh's
+// own default is then all that a default in the tun can leave by, before a pass
+// and behind it, so no stop and no start has the tun refuse one. The caller
+// holds reloadMu.
 func (c *Client) followsMesh() bool { return !c.led && c.requested.unasked() }
 
 // unsettle has a stop or a start end what the last request was settled for. The

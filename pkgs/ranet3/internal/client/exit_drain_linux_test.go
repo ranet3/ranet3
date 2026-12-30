@@ -16,6 +16,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -45,8 +46,8 @@ func drainAsked(t *testing.T, asked <-chan chan struct{}) chan struct{} {
 	}
 }
 
-// Each way to mode off by which an exit can have led the host's default into the tun leaves the tun on what it did until what it held is
-// through, and no further report opens it then.
+// Each way to no exit, without cap.exit or with none chosen, by which one can have led the host's default into the tun leaves the tun on what it
+// did until what it held is through, and no further report opens it then.
 func TestTunIsDrainedAheadOfModeOff(t *testing.T) {
 	refuses := publishWant{sids: publishRefuses, mtu: 1400, owed: true}
 	off := func(t *testing.T, p *aheadCase) { p.reload(t, func(next *config.Config) { next.Cap.Exit = nil }) }
@@ -65,6 +66,28 @@ func TestTunIsDrainedAheadOfModeOff(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, stopped, publishWant{sids: publishRefuses, mtu: 1336, waiting: 1400, owed: true}},
+		{"a file with no exit chosen", nearSettled, func(t *testing.T, p *aheadCase) { p.reload(t, publishNone) }, aheadOff,
+			publishWant{sids: 1, mtu: 1336, waiting: 1400, owed: true}},
+		{"a saved clear", nearSettled, func(t *testing.T, p *aheadCase) {
+			p.c.reloadMu.Lock()
+			p.c.record.dir = t.TempDir()
+			p.c.reloadMu.Unlock()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := p.c.ClearExit(t.Context())
+				answered <- err
+			}()
+			t.Cleanup(func() {
+				if err := <-answered; err != nil {
+					t.Errorf("the clear was refused with %v", err)
+				}
+			})
+			waitFor(t, 5*time.Second, "the clear to be asked for", func() bool {
+				p.c.reloadMu.Lock()
+				defer p.c.reloadMu.Unlock()
+				return p.c.requested.resolution.State == "none"
+			})
+		}, aheadOff, publishWant{sids: 1, mtu: 1336, waiting: 1400, owed: true}},
 		{"a refused path in mode off", aheadOf, func(t *testing.T, p *aheadCase) {
 			p.at[1] = func() error { return errors.New("the reconciler refused the table") }
 			_ = p.fails(t, publishNear)
@@ -137,8 +160,13 @@ func nearSettled(t *testing.T) *aheadCase {
 }
 
 // A move to an exit, auto or a refusal takes what is late with the rest, and asks for no drain.
-func TestOnlyModeOffDrainsTheTun(t *testing.T) {
+func TestOnlyNoExitDrainsTheTun(t *testing.T) {
 	p := nearSettled(t)
+	saves := func(saved *exitchoice.Choice) {
+		p.c.reloadMu.Lock()
+		defer p.c.reloadMu.Unlock()
+		p.c.record.saved = saved
+	}
 	drains := slowDrains(p.publishCase)
 	for _, tc := range []struct {
 		name   string
@@ -147,11 +175,11 @@ func TestOnlyModeOffDrainsTheTun(t *testing.T) {
 	}{
 		{"a longer path", publishFar, publishWant{sids: 2, mtu: 1320}},
 		{"auto", func(next *config.Config) { next.Cap.Exit = publishExitOf("auto", "none", "near", "far") }, publishWant{mtu: 1400}},
-		{"direct egress", func(next *config.Config) {
+		{"a choice held beside the uplink", func(next *config.Config) {
+			saves(&exitchoice.Choice{Kind: "path", Name: "gone"})
 			next.Cap.Exit = publishExitOf("near", "uplink", "near", "far")
-			next.Cap.Exit.Default = nil
 		}, publishWant{sids: publishRefuses, mtu: 1400}},
-		{"a path", publishNear, publishWant{sids: 1, mtu: 1336}},
+		{"a path", func(next *config.Config) { saves(nil); publishNear(next) }, publishWant{sids: 1, mtu: 1336}},
 	} {
 		p.reload(t, tc.change)
 		p.settle(p.stamp(), func(r *kernel.ExitReport) {

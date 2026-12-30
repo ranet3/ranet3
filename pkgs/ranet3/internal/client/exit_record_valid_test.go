@@ -40,7 +40,7 @@ func TestStartRecordValid(t *testing.T) {
 
 	source := prepareExitMatrixAddr(9)
 	mode := &kernel.ExitMode{Fallback: kernel.FallbackUplink}
-	none := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "none"}, decline: true, refuse: true}
+	none := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "none"}}
 	automatic := prepareExitMatrixWant{resolution: exitchoice.Resolution{State: "auto"}, mode: mode}
 	written := prepareExitMatrixWant{
 		resolution: exitchoice.Resolution{State: "path", Name: "east", SIDs: []netip.Addr{a}},

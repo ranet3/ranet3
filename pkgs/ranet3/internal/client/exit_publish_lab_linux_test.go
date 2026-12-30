@@ -142,8 +142,9 @@ func (d exitDefault) String() string { return fmt.Sprintf("%q since %v", d.by, d
 // exitKind is a kind of socket the sender sends from
 type exitKind struct {
 	family int
-	// bound says that it is bound to the overlay address, and uplink that it is bound to the uplink's
-	bound, uplink bool
+	// bound says that it is bound to the overlay address, and uplink that it is bound to the uplink's. connected says that it was connected
+	// while an exit stood, which gave it the overlay address for as long as it is open
+	bound, uplink, connected bool
 }
 
 func (s exitKind) String() string {
@@ -152,6 +153,8 @@ func (s exitKind) String() string {
 		return fmt.Sprintf("IPv%d from the overlay address", s.family)
 	case s.uplink:
 		return fmt.Sprintf("IPv%d from the uplink's address", s.family)
+	case s.connected:
+		return fmt.Sprintf("IPv%d connected under an exit", s.family)
 	}
 	return fmt.Sprintf("IPv%d unbound", s.family)
 }
@@ -163,6 +166,8 @@ func (s exitKind) payload(start time.Time) []byte {
 		out[len(exitMark)] = 1
 	case s.uplink:
 		out[len(exitMark)] = 2
+	case s.connected:
+		out[len(exitMark)] = 3
 	}
 	return binary.BigEndian.AppendUint64(out, uint64(time.Since(start)))
 }
@@ -181,7 +186,8 @@ func exitSentAt(raw []byte) (seen exitSeen, ok bool) {
 		return exitSeen{}, false
 	}
 	payload := raw[header+len(exitMark):]
-	seen.bound, seen.uplink, seen.sent = payload[0] == 1, payload[0] == 2, time.Duration(binary.BigEndian.Uint64(payload[1:]))
+	seen.bound, seen.uplink, seen.connected = payload[0] == 1, payload[0] == 2, payload[0] == 3
+	seen.sent = time.Duration(binary.BigEndian.Uint64(payload[1:]))
 	return seen, true
 }
 
@@ -377,7 +383,7 @@ func sendMarked(e *exitTraffic, stop *atomic.Bool) error {
 			if err != nil {
 				return err
 			}
-			s := socket{exitKind{family: family}, fd, to}
+			s := socket{exitKind{family: family, connected: connected}, fd, to}
 			held = append(held, s)
 			if connected {
 				if err := unix.Connect(fd, to); err != nil {
@@ -419,6 +425,15 @@ func sendMarked(e *exitTraffic, stop *atomic.Bool) error {
 type exitPhase struct {
 	name, was, want  string
 	asked, published time.Duration
+}
+
+// carries is the uplink of what kind sends while the exit of a phase is by. Direct egress leaves what the overlay address sends to the mesh's
+// own choice, which is b, an open connection from that address among it
+func (exitPhase) carries(by string, kind exitKind) string {
+	if by == leafUplink && (kind.bound || kind.connected) {
+		return "b"
+	}
+	return by
 }
 
 // the leaf's host sends without a pause while its exit changes: from path to path, to a longer one and back, to a smaller link.mtu and a larger, to the mesh's own choice,
@@ -521,29 +536,35 @@ func TestTUNExitSenderThroughEachChange(t *testing.T) {
 	t.Logf("the kernel took %d sends and refused %d, and %d reached an uplink", traffic.taken.Load(), traffic.refused.Load(), len(seen))
 
 	for i, phase := range phases {
-		during, after := map[string]int{}, map[string]int{}
+		type way struct {
+			exitKind
+			place string
+		}
+		during, after := map[way]int{}, map[way]int{}
 		for _, s := range seen {
 			switch {
 			case s.sent < phase.asked || i+1 < len(phases) && s.sent >= phases[i+1].asked:
 			case s.sent < phase.published:
-				during[s.place]++
+				during[way{s.exitKind, s.place}]++
 			default:
-				after[s.place]++
+				after[way{s.exitKind, s.place}]++
 			}
 		}
-		t.Logf("%-32s published in %s, by uplink %v before that and %v after", phase.name, (phase.published - phase.asked).Round(time.Millisecond), during, after)
-		for place, n := range during {
-			if place != phase.was && place != phase.want {
-				t.Errorf("%s: %d datagrams sent while it went in left %s's uplink, want %q or %q", phase.name, n, place, phase.was, phase.want)
+		t.Logf("%-32s published in %s, by socket and uplink %v before that and %v after", phase.name, (phase.published - phase.asked).Round(time.Millisecond), during, after)
+		for by, n := range during {
+			if was, want := phase.carries(phase.was, by.exitKind), phase.carries(phase.want, by.exitKind); by.place != was && by.place != want {
+				t.Errorf("%s: %d datagrams of %s sent while it went in left %s's uplink, want %q or %q", phase.name, n, by.exitKind, by.place, was, want)
 			}
 		}
-		for place, n := range after {
-			if place != phase.want {
-				t.Errorf("%s: %d datagrams sent after its publication left %s's uplink, want %q", phase.name, n, place, phase.want)
+		for by, n := range after {
+			if want := phase.carries(phase.want, by.exitKind); by.place != want {
+				t.Errorf("%s: %d datagrams of %s sent after its publication left %s's uplink, want %q", phase.name, n, by.exitKind, by.place, want)
 			}
 		}
-		if phase.want != "" && after[phase.want] == 0 {
-			t.Errorf("%s: nothing sent after its publication left %s's uplink, so this proves nothing", phase.name, phase.want)
+		for _, kind := range append(slices.Clone(exitKinds), exitKind{family: 4, connected: true}, exitKind{family: 6, connected: true}) {
+			if want := phase.carries(phase.want, kind); want != "" && after[way{kind, want}] == 0 {
+				t.Errorf("%s: no datagram of %s sent after its publication left %s's uplink, so this proves nothing of it", phase.name, kind, want)
+			}
 		}
 	}
 }
