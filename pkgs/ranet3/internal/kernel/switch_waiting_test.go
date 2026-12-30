@@ -13,6 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 )
 
 // handTables hands tables under one reservation as a reload does, the last as
@@ -57,9 +61,9 @@ func TestSwitchWaitingWithRejectsInIsReleased(t *testing.T) {
 					t.Fatal(err)
 				}
 				// The first stopped pass takes them out, ahead of the retry that takes the table.
-				waitFor(t, func() bool { return reconciler.Stats().Stopped })
-				if held, _ := k.held(); len(held) != 0 {
-					t.Errorf("the stopped pass left the rejects at %v", held)
+				synctest.Wait()
+				if held, _ := k.held(); !reconciler.Stats().Stopped || len(held) != 0 {
+					t.Errorf("behind the down the reconciler has stopped %v and left the rejects at %v, want it stopped and none", reconciler.Stats().Stopped, held)
 				}
 			},
 			// A stopped reconciler takes the waiting table at the next retry and writes no reject for it.
@@ -78,27 +82,29 @@ func TestSwitchWaitingWithRejectsInIsReleased(t *testing.T) {
 			taken: func(mode *ExitMode) bool { return mode != nil && !mode.Refuses() },
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, bubble.Run(func(t *testing.T) {
 			reconciler, _, k := rejectingHarness(t, nil, coverAddresses...)
 			key := openKey(t)
 			other := key.String() + " on utun5"
 			k.others[key] = other
 			runThroughFirstPass(t, reconciler)
 			handTables(t, reconciler, reconciler.Table().WithMode(none))
-			waitFor(t, func() bool {
-				held, _ := k.held()
-				return slices.Equal(held, keysBut(key)) && strings.Contains(reconciler.Stats().SwitchWaiting, key.String())
-			})
+			synctest.Wait()
+			if held, _ := k.held(); !slices.Equal(held, keysBut(key)) || !strings.Contains(reconciler.Stats().SwitchWaiting, key.String()) {
+				t.Fatalf("the reload waits for %q with rejects at %v, want it to wait for %s with one at each other key", reconciler.Stats().SwitchWaiting, held, key)
+			}
 
 			test.ask(t, reconciler, k)
-			waitFor(t, func() bool {
-				held, _ := k.held()
-				return len(held) == 0 && reconciler.Stats().SwitchWaiting == "" && test.taken(reconciler.Table().Mode())
-			})
+			time.Sleep(minRetryInterval)
+			synctest.Wait()
+			if held, _ := k.held(); len(held) != 0 || reconciler.Stats().SwitchWaiting != "" || !test.taken(reconciler.Table().Mode()) {
+				t.Errorf("%s later the rejects stand at %v, the pass waits for %q and mode %+v is in force, want no reject, no wait and the table that was asked for",
+					minRetryInterval, held, reconciler.Stats().SwitchWaiting, reconciler.Table().Mode())
+			}
 			if k.otherAt(key) != other {
 				t.Errorf("the release took %s away", other)
 			}
-		})
+		}))
 	}
 }
 
