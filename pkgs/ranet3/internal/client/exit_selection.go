@@ -40,10 +40,10 @@ func prepareExit(cfg *config.Config, saved *exitchoice.Choice, readErr error, ch
 	var extraDecline bool
 	switch resolution.State {
 	case "off", "auto":
-	case "none", "held":
-		if resolution.State == "none" {
-			mode = nil
-		}
+	case "none":
+		// a node with no exit chosen asks for what one without cap.exit does
+		mode = nil
+	case "held":
 		extraDecline = true
 		steering = steering.WithRefusal()
 	case "path", "list":

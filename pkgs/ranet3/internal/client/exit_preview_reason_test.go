@@ -261,7 +261,7 @@ func TestPreviewReasonIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, next := configured(tc.old), configured(tc.next)
-			installed := previewReasonPrepare(t, prepareExitMatrixConfig(&exitchoice.File{}), 1).steering
+			installed := previewReasonPrepare(t, prepareExitMatrixConfig(nil), 1).steering.WithRefusal()
 			c, check := previewReasonClient(t, configured(tc.requested), installed, tc.accepted, tc.issued, true)
 			from := next.Link.SessionMTU()
 			// The installed refusal is left from an exit block whose removal is still to be published.

@@ -406,7 +406,7 @@ func TestExitCommandsAskForWhatTheyName(t *testing.T) {
 		{"a list", "none", nil, func(v *verbCase) <-chan verbAnswer { return v.use("", verbFar) }, "saved",
 			&exitchoice.Choice{Kind: "list", SIDs: []netip.Addr{verbFar}}, 1, true, "This node takes the segments 3fff:b:0:206::1, chosen with ranet3 exit use --sids at "},
 		{"clear", "none", nil, (*verbCase).clear, "saved",
-			&exitchoice.Choice{Kind: "clear"}, publishRefuses, false, "This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at "},
+			&exitchoice.Choice{Kind: "clear"}, 0, false, "over the file's default near. What it sends from an overlay address can leave by the exit the mesh selects, which is none now. The fallback holds nothing until ranet3 exit use chooses an exit."},
 		{"default", "none", &exitchoice.Choice{Kind: "clear"}, func(v *verbCase) <-chan verbAnswer { return v.use("default") }, "ended",
 			nil, 1, true, "This node takes near, the file's default. Kill switch passing."},
 		{"default with none saved", "none", nil, func(v *verbCase) <-chan verbAnswer { return v.use("default") }, "ended",
@@ -462,7 +462,7 @@ func TestExitCommandsRefuseADefaultBeforeTheHandOver(t *testing.T) {
 		{"the path in force", func(v *verbCase) <-chan verbAnswer { return v.use("near") }, false, 1},
 		{"the default in force", func(v *verbCase) <-chan verbAnswer { return v.use("default") }, false, 1},
 		{"the segments of the path in force", func(v *verbCase) <-chan verbAnswer { return v.use("", verbNear) }, false, 1},
-		{"direct egress", (*verbCase).clear, false, publishRefuses},
+		{"direct egress", (*verbCase).clear, false, 0},
 	} {
 		for _, fallback := range []string{"none", "uplink"} {
 			t.Run(tc.name+" under "+fallback, func(t *testing.T) {

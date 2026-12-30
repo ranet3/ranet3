@@ -265,6 +265,37 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	case file != nil:
 		out.Fault = report.OtherError
 	}
+	if out.Verified && out.Requested.Kind == control.ExitKindNone && out.Traffic == control.ExitTrafficUplink {
+		out.MeshExits = meshExits(routes, view.requested.table.Assigned(view.cfg.Routes().Announced()), view.cfg.Overlay)
+	}
+	return out
+}
+
+// meshExits is the exit the mesh's own default leads to in each family of own,
+// this node's overlay addresses, from the first address of that family. Of a
+// family the mesh covers in parts, as by two halves, it is the exit of one part.
+func meshExits(routes []control.Route, own []netip.Prefix, overlay []schema.Prefix) []control.ExitMesh {
+	var out []control.ExitMesh
+	for _, family := range []kernel.Family{kernel.FamilyIPv4, kernel.FamilyIPv6} {
+		at := slices.IndexFunc(own, func(prefix netip.Prefix) bool { return prefix.Addr().Is4() == (family == kernel.FamilyIPv4) })
+		if at < 0 {
+			continue
+		}
+		source, exit := own[at].Addr(), control.ExitMesh{Family: string(family)}
+		var best control.Route
+		for _, route := range routes {
+			if !learned(route) || route.Destination.Addr().Is4() != source.Is4() || !schema.CapturesTheMachine(route.Destination, overlay) ||
+				route.From.IsValid() && !route.From.Contains(source) {
+				continue
+			}
+			// the destination is looked up ahead of the source
+			if best.Via == "" || cmp.Or(cmp.Compare(route.Destination.Bits(), best.Destination.Bits()), cmp.Compare(route.From.Bits(), best.From.Bits())) > 0 {
+				best = route
+			}
+		}
+		exit.RouterID, exit.Via = best.RouterID, best.Via
+		out = append(out, exit)
+	}
 	return out
 }
 

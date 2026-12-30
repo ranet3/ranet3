@@ -32,8 +32,9 @@ func TestCompareExitPolicy(t *testing.T) {
 
 	absent := input{cfg: prepareExitMatrixConfig(nil)}
 	absent.cfg.Cap.Table = nil
-	declined := input{cfg: prepareExitMatrixConfig(&exitchoice.File{})}
-	declined.cfg.Cap.Table = nil
+	empty := input{cfg: prepareExitMatrixConfig(&exitchoice.File{})}
+	empty.cfg.Cap.Table = nil
+	declined := input{cfg: empty.cfg, readErr: errors.New("unreadable")}
 	off := input{cfg: prepareExitMatrixConfig(nil)}
 
 	cfg := prepareExitMatrixConfig(&exitchoice.File{Default: new("auto")})
@@ -71,9 +72,11 @@ func TestCompareExitPolicy(t *testing.T) {
 		want bool
 	}{
 		{"no tables", absent, absent, true},
+		{"no tables and an empty block", absent, empty, true},
 		{"one table", absent, off, false},
 		{"refusal without tables", absent, declined, false},
-		{"off to none", off, none, false},
+		{"off to none", off, none, true},
+		{"off to held", off, held, false},
 		{"auto to held", auto, held, false},
 		{"held to none", held, none, false},
 		{"missing to clear", auto, none, false},

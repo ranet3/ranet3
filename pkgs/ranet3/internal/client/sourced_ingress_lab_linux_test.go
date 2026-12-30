@@ -49,7 +49,7 @@ func TestTUNSourcedForwardedIngressDeliversAndWithdraws(t *testing.T) {
 	if startupErr != nil {
 		t.Fatalf("get sourced startup table: %v", startupErr)
 	}
-	uplink := pathUplink(t, here, pathUplinks[pathLeaf])
+	uplink, _ := pathUplink(t, here, pathUplinks[pathLeaf])
 	ends := [2][2]netip.Prefix{
 		{netip.MustParsePrefix("192.0.2.246/31"), gateway},
 		{netip.MustParsePrefix("192.0.2.247/31"), source},

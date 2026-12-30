@@ -52,10 +52,11 @@ func (c *Client) exitReported(cfg *config.Config) bool {
 
 // publishExit installs the steering c.requested still owes, then the tun MTU
 // it allows. Only a report that settles that exact change lets a node with a
-// reconciler publish, or one of a stop that took everything out behind it. One
-// that asks for no exit needs no more of a pass than its rules, since a route
-// that failed leads nothing to an exit without them. The caller holds reloadMu,
-// and a reload still pending is its own.
+// reconciler publish, or one of a stop that took everything out behind it. A
+// node without cap.exit needs no more of a pass than its rules, since a route
+// that failed leads nothing to an exit without them. One with no exit chosen
+// needs the routes too, so a change to that which failed keeps the tun closed.
+// The caller holds reloadMu, and a reload still pending is its own.
 func (c *Client) publishExit(read exitRead) {
 	if c.awaitsNone() && (read.emptied || !read.report.Outdated && read.report.InPlace(read.change, false)) {
 		c.exitLeft = false
@@ -129,12 +130,17 @@ func (c *Client) owesGrowth() bool {
 	return c.tunWaits.Load() != nil && !c.refollows && c.noted == c.requested.change() && sameSteeringDefault(c.Mesh.Steering(), c.requested.steering)
 }
 
+// awaitsTable reports a request of which a pass can leave cap.table alone
+// undone: one without cap.exit, and one with no exit chosen whose tun follows the
+// mesh already. The caller holds reloadMu.
+func (c *Client) awaitsTable() bool { return c.requested.off() || c.followsMesh() }
+
 // noteExitWaiting logs each cause that keeps the tun from the requested exit
-// once, and keeps it for the status. A request without cap.exit waits for no
-// exit, so the log then tells of its cap.table. The caller holds reloadMu.
+// once, and keeps it for the status. A request that waits for no exit has the
+// log tell of its cap.table (awaitsTable). The caller holds reloadMu.
 func (c *Client) noteExitWaiting(read exitRead) {
-	next, off := exitWaiting{change: read.change, cause: c.noteLost(read)}, c.requested.off()
-	if off {
+	next, table := exitWaiting{change: read.change, cause: c.noteLost(read)}, c.awaitsTable()
+	if table {
 		c.noteTableWaiting(read.change, cmp.Or(next.cause, unloggedCause(read)))
 	} else if next.cause == "" {
 		next.cause = exitCause(read, c.requested.switched())
@@ -143,16 +149,16 @@ func (c *Client) noteExitWaiting(read exitRead) {
 		c.exitWaits.Store(nil)
 		return
 	}
-	if last := c.exitWaits.Swap(&next); !off && (last == nil || *last != next) {
+	if last := c.exitWaits.Swap(&next); !table && (last == nil || *last != next) {
 		slog.Warn("the tun waits for the reconciler to apply the exit asked for", "waiting", next.cause)
 	}
 }
 
 // noteTableWaiting logs once that the reconciler is not done with change for
-// cause where the request is without cap.exit. The caller holds reloadMu.
+// cause where the request waits for no exit. The caller holds reloadMu.
 func (c *Client) noteTableWaiting(change uint64, cause string) {
 	next := exitWaiting{change: change, cause: cause}
-	if next.cause == "" || !c.requested.off() || c.tableNoted == next {
+	if next.cause == "" || !c.awaitsTable() || c.tableNoted == next {
 		return
 	}
 	c.tableNoted = next

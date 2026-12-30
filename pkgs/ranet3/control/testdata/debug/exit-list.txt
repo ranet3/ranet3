@@ -43,7 +43,17 @@ auto  the exit the mesh selects            in force
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == clear
-This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
+The fallback holds nothing until ranet3 exit use chooses an exit.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== clear beside a kill switch of another run
+This node takes no exit, and a kill switch may still refuse its internet traffic. It was asked for direct egress, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+The change is not in place yet, waiting for the kill switch: the host's traffic is refused where no rule ahead takes it, by priority 5450 iif lo family ipv4 unreachable protocol 156.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
@@ -51,7 +61,8 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == clear beside another fault
-This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east.
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
+The fallback holds nothing until ranet3 exit use chooses an exit.
 The reconciler's last pass failed at something else: kernel: lookup of 192.0.2.0 is taken by table 300.
 Path  Segments                             State
 east  2001:db8:b:206::3                    default
@@ -59,8 +70,26 @@ west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
 auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== clear beside the uplink and more defaults
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== clear on a mesh without an exit
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC, over the file's default east. What it sends from an overlay address can leave by the exit the mesh selects, which is none now.
+The fallback holds nothing until ranet3 exit use chooses an exit.
+Path  Segments                             State
+east  2001:db8:b:206::3                    default
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == clear without a default
-This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC.
+This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at 2026-12-14 23:32:00 UTC. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
+The fallback holds nothing until ranet3 exit use chooses an exit.
 Path  Segments                             State
 east  2001:db8:b:206::3                    not chosen
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
@@ -514,8 +543,8 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == unchosen
-This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.
-The fallback holds nothing until ranet3 exit use chooses an exit. Run ranet3 exit clear to keep direct egress.
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
+The fallback holds nothing until ranet3 exit use chooses an exit.
 Path  Segments                             State
 east  2001:db8:b:206::3                    not chosen
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
@@ -523,7 +552,7 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == unchosen beside the uplink
-This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
 Path  Segments                             State
 east  2001:db8:b:206::3                    not chosen
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
@@ -531,8 +560,26 @@ auto  the exit the mesh selects            not chosen
 Destination  From           Via             Metric  Router ID         Paths  State
 ::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
 == unchosen under a sourced key
-This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen.
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0.
 The fallback holds nothing until cap.exit default names an exit, since no command changes the exit under cap.table.sourced.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unchosen with an exit for each family
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen. What it sends from an overlay address can leave by the exit the mesh selects, now router ID 0123456789abcdef via example/exit@0 for IPv4 and router ID fedcba9876543210 via example/other@0 for IPv6.
+The fallback holds nothing until ranet3 exit use chooses an exit.
+Path  Segments                             State
+east  2001:db8:b:206::3                    not chosen
+west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen
+auto  the exit the mesh selects            not chosen
+Destination  From           Via             Metric  Router ID         Paths  State
+::/0         2001:db8::/32  example/exit@0  300     0123456789abcdef  2      selected by the mesh
+== unchosen with an exit for one family
+This node sends its internet traffic by its own uplink, since cap.exit writes no default and no exit is chosen. What it sends from an overlay address can leave by the exit the mesh selects, now none for IPv4 and router ID 0123456789abcdef via example/exit@0 for IPv6.
+The fallback holds nothing until ranet3 exit use chooses an exit.
 Path  Segments                             State
 east  2001:db8:b:206::3                    not chosen
 west  2001:db8:b:106::2 2001:db8:b:306::3  not chosen

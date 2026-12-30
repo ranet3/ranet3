@@ -40,7 +40,8 @@ func TestCompareExitPath(t *testing.T) {
 	named := prepare(cfg, nil, "path", east)
 	alias := prepare(cfg, &exitchoice.Choice{Kind: "path", Name: "west"}, "path", "west")
 	list := prepare(cfg, &exitchoice.Choice{Kind: "list", SIDs: []netip.Addr{b, a, c}}, "list", "")
-	refused := prepare(cfg, &exitchoice.Choice{Kind: "clear"}, "none", "")
+	cleared := prepare(cfg, &exitchoice.Choice{Kind: "clear"}, "none", "")
+	refused := prepare(cfg, &exitchoice.Choice{Kind: "path", Name: "lost"}, "held", "")
 	held := prepare(cfg, &exitchoice.Choice{Kind: "path", Name: "gone"}, "held", "")
 
 	moved := prepareExitMatrixConfig(file)
@@ -64,6 +65,7 @@ func TestCompareExitPath(t *testing.T) {
 		samePath, sameTUN bool
 	}{
 		{"nil", nil, nil, true, true},
+		{"no exit chosen", nil, cleared, true, true},
 		{"refusal", nil, refused, true, false},
 		{"both refuse", refused, held, true, true},
 		{"added path", nil, named, false, false},

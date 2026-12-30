@@ -182,7 +182,8 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 				from = srv6.MinimumIPv6MTU
 			}
 			requested, replaced := c.requested, c.replaced
-			wantTable := next.WrittenTable().WithExit(tc.mode, netip.Addr{}, nil, true, 0)
+			held := tc.want.State == "held"
+			wantTable := next.WrittenTable().WithExit(tc.mode, netip.Addr{}, nil, held, 0)
 
 			got, tun, err := c.previewReload(old, next, from, true, tc.pending, false)
 			if c.exitChange != 9 || !reflect.DeepEqual(c.requested, requested) || c.requested.table.ExitChange() != 7 ||
@@ -215,7 +216,7 @@ func TestPreviewHeldFirstPublication(t *testing.T) {
 				t.Error("selection lost local segments")
 			}
 			previewHeldSteering(t, "entries", got.entries, false, nil)
-			previewHeldSteering(t, "final", got.steering, true, nil)
+			previewHeldSteering(t, "final", got.steering, held, nil)
 			previewHeldSteering(t, "first", tun.steering, tc.first == nil, tc.first)
 			if tun.from != from || tun.to != from || tun.final != final {
 				t.Errorf("MTU = %d to %d then %d, want %d to %d then %d", tun.from, tun.to, tun.final, from, from, final)

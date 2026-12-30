@@ -400,7 +400,7 @@ func reloadRecordSelect(t *testing.T, r exitRecord, cfg *config.Config, change u
 	default:
 		return
 	}
-	refuse := want.State != "off"
+	refuse := want.State == "held"
 	table := cfg.Cap.Table.WithExit(mode, netip.Addr{}, nil, refuse, change)
 	if !reflect.DeepEqual(selected.table, &table) || selected.steering.RefusesDefault() != refuse || selected.steering.Default() != nil {
 		t.Fatalf("unexpected table or steering for %s", want.State)

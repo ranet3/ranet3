@@ -218,10 +218,10 @@ type Client struct {
 	// costly is its row in the status that names requested's table as lost to
 	// it, nil until a report shows that. reloadMu guards both.
 	overtaken, costly *control.ReloadStatus
-	// exitWaits is why the tun does not follow requested yet, nil where it does or no pass has judged it, and for a request that is off also
-	// where neither the tun's drain nor a lost table holds it back. reloadMu orders its writers.
+	// exitWaits is why the tun does not follow requested yet, nil where it does or no pass has judged it, and for a request that waits for no exit
+	// (awaitsTable) also where neither the tun's drain nor a lost table holds it back. reloadMu orders its writers.
 	exitWaits atomic.Pointer[exitWaiting]
-	// tableNoted holds the log's last line on requested's cap.table under a request that is off (noteTableWaiting). reloadMu guards it.
+	// tableNoted holds the log's last line on requested's cap.table under a request that waits for no exit (noteTableWaiting). reloadMu guards it.
 	tableNoted exitWaiting
 	// reloadMu protects record, whose directory is fixed by New
 	record exitRecord
@@ -446,19 +446,28 @@ func warnStart(cfg *config.Config, requested exitSelection, record exitRecord, b
 }
 
 // warnExit says at each start and each reload where the host's traffic does not
-// go by an exit the node was told to use.
+// go by an exit the node was told to use, and as information alone where it was
+// told of none, or a saved clear outranks the file's default.
 func warnExit(cfg *config.Config, requested exitSelection, record exitRecord) {
 	if requested.resolution.State == "held" {
 		slog.Warn("exit choice held", "reason", requested.resolution.Reason)
-	} else if exit := cfg.Cap.Exit; exit != nil && exit.Default == nil && exit.Fallback == nil &&
-		record.saved == nil && record.readErr == nil {
-		// the tun still refuses traffic that needs a default
-		ways := `run ranet3 exit use or set default to choose an exit, or run ranet3 exit clear or set fallback = "uplink" to keep direct egress without this warning`
+		return
+	}
+	exit := cfg.Cap.Exit
+	if exit == nil || requested.resolution.State != "none" {
+		return
+	}
+	const routes = "host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen"
+	switch {
+	case record.saved == nil:
+		ways := "run ranet3 exit use or set default to choose one"
 		if cfg.Cap.Table != nil && cfg.Cap.Table.Sourced != nil {
-			// refuseExit turns both commands down there
-			ways = `set default to choose an exit, or set fallback = "uplink" to keep direct egress without this warning`
+			// refuseExit turns the command down there
+			ways = "set default to choose one"
 		}
-		slog.Warn("no exit is chosen, host traffic leaves by its uplink and fallback holds nothing until an exit is chosen (" + ways + ")")
+		slog.Info("no exit is chosen, " + routes + " (" + ways + ")")
+	case exit.Default != nil:
+		slog.Info("the choice saved by ranet3 exit clear outranks cap.exit default, "+routes+" (run ranet3 exit use default to follow the file)", "default", *exit.Default)
 	}
 }
 

@@ -45,11 +45,13 @@ func TestWaitingTUNEmptyDefault(t *testing.T) {
 		for _, next := range []struct {
 			name   string
 			file   *exitchoice.File
+			saved  *exitchoice.Choice
 			path   []netip.Addr
 			refuse bool
 		}{
 			{name: "path", file: &exitchoice.File{Paths: paths, Default: &name}, path: []netip.Addr{a, b}},
-			{name: "refusal", file: &exitchoice.File{Paths: paths}, refuse: true},
+			{name: "refusal", file: &exitchoice.File{Paths: paths}, saved: &exitchoice.Choice{Kind: "path", Name: "removed"}, refuse: true},
+			{name: "none chosen", file: &exitchoice.File{Paths: paths}},
 			{name: "absent"},
 		} {
 			t.Run(from.name+"/"+next.name, func(t *testing.T) {
@@ -62,7 +64,7 @@ func TestWaitingTUNEmptyDefault(t *testing.T) {
 				if from.refuse {
 					current = current.WithRefusal()
 				}
-				s, err := prepareExit(cfg, nil, nil, 1)
+				s, err := prepareExit(cfg, next.saved, nil, 1)
 				if err != nil {
 					t.Fatal(err)
 				}

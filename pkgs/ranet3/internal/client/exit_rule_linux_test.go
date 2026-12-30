@@ -53,7 +53,7 @@ func ruleStates() []ruleState {
 	gone := &exitchoice.Choice{Kind: "path", Name: "gone"}
 	return []ruleState{
 		{name: "off", by: "the mesh"},
-		{name: "none", block: block(nil, "uplink")},
+		{name: "none", block: block(nil, "uplink"), by: "the mesh"},
 		{name: "auto", block: block(new("auto"), "none"), by: "the mesh", leads: true, kills: true},
 		{name: "near", block: block(new("near"), "none"), by: "near", leads: true, kills: true},
 		{name: "far", block: block(new("far"), "none"), by: "far", leads: true, kills: true},
@@ -446,13 +446,19 @@ func (w *ruleWalk) opensAlone() {
 // unasked reports a state that has the tun send a default by the mesh's own choice, though it names no exit.
 func (s ruleState) unasked() bool { return s.direct() && s.by == "the mesh" }
 
+// same reports two states that are one request for the tun, as each that has it follow the mesh with no exit asked for is.
+func (s ruleState) same(other ruleState) bool {
+	return s.name == other.name || s.unasked() && other.unasked()
+}
+
 // reads is the client reading the last published report. Without an exit asked for, what the tun still holds for the one before would
 // leave by the mesh's own choice, so a tun that comes to that waits for a drain that began behind the report. One that no exit led into
-// since it last did has none of that. No route can lead to an exit without its rule, so a turn that failed at a route alone opens it too.
+// since it last did has none of that. No route can lead to an exit without its rule, so a turn that failed at a route alone opens it too on a
+// node without cap.exit. One with the block that is to leave an exit keeps closed until a turn failed at nothing.
 func (r *ruleTun) reads(seen ruleTurn, since int, slow bool) {
 	counts := seen.began > since && seen.table.number == r.number && !seen.left
 	whole := counts && seen.good && !seen.bare
-	if !whole && !(counts && seen.ruled && r.asked.unasked()) {
+	if !whole && !(counts && seen.ruled && r.asked.block == nil) {
 		r.settled, r.draining = false, nil
 		return
 	}
@@ -502,7 +508,7 @@ func (r *ruleTun) proposes(next ruleState) {
 	settled := r.settled
 	r.settled, r.draining, r.led = false, nil, r.led || next.catches()
 	switch {
-	case next.name == r.asked.name:
+	case next.same(r.asked):
 	case settled && r.asked.leads && next.direct():
 		r.carries = new(r.asked)
 	default:
@@ -564,7 +570,7 @@ func (w *ruleWalk) note(format string, args ...any) {
 // not, where gone says that the kernel took its table out again. One that keeps
 // the exit leaves the tun as it is where the table before is back, too.
 func (w *ruleWalk) accepted() {
-	same := w.proposed.name == w.before.asked.name
+	same := w.proposed.same(w.before.asked)
 	w.rule.asked, w.rule.number, w.pending = w.proposed, w.last, false
 	if !same {
 		w.rule.open = false
@@ -576,7 +582,7 @@ func (w *ruleWalk) refused(gone bool) {
 	if w.handedBack && (w.back == ruleNotTaken || w.back == ruleRefused || w.back == ruleUnrestored) {
 		w.cost, w.row = w.asked, w.asked
 	}
-	same := w.proposed.name == w.before.asked.name
+	same := w.proposed.same(w.before.asked)
 	switch {
 	case same && (gone || w.handedBack && !w.refusedBack):
 	case w.staysOpen(), gone && w.before.carries == nil && !w.before.asked.kills && !(w.before.asked.unasked() && w.rule.led):
@@ -1137,7 +1143,7 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			asks(w, "none")
 			turns(w, false)
 			reads(w)
-		}, "", ""},
+		}, "", "the mesh"},
 		{"auto is given up for no exit at all", "off", func(w *ruleWalk) {
 			asks(w, "auto")
 			turns(w, false)
@@ -1149,7 +1155,7 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			asks(w, "near")
 			turns(w, true)
 			asks(w, "none")
-		}, "near", ""},
+		}, "near", "the mesh"},
 		{"a pass puts in off, and none reads it", "far", func(w *ruleWalk) {
 			asks(w, "off")
 			turns(w, true)
@@ -1261,7 +1267,7 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			asks(w, "none")
 			turns(w, false)
 			reads(w)
-		}, "near", ""},
+		}, "near", "the mesh"},
 		{"a settled exit is left for no exit at all", "near", func(w *ruleWalk) {
 			asks(w, "off")
 			turns(w, false)
@@ -1555,7 +1561,7 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			w.publishes()
 			w.starts(true)
 			w.ends(true, nil)
-		}, "", ""},
+		}, "", "the mesh"},
 		{"a stop comes ahead of the refusal of the last of 2 tables, which moves the device back", "near", func(w *ruleWalk) {
 			asksNarrower(w, "off")
 			w.starts(true)
@@ -1596,7 +1602,10 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			turns(w, false)
 			reads(w)
 		}, "the mesh", "the mesh"},
-		{"no exit at all is asked for, and a reload behind it is refused ahead of any pass", "none", func(w *ruleWalk) {
+		{"a held choice is left for no exit at all, and a reload behind it is refused ahead of any pass", "near", func(w *ruleWalk) {
+			asks(w, "held under uplink")
+			turns(w, true)
+			reads(w)
 			asks(w, "off")
 			w.asks(ruleStateOf("none"), ruleOrdinary, ruleOrdinary, true)
 			w.check()

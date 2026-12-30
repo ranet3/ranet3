@@ -49,33 +49,72 @@ func exitFixtures() map[string]ExitStatus {
 		e.Verified, e.Stopped = false, stopped
 	}
 	none, off, north := ExitChoice{Kind: ExitKindNone}, ExitChoice{Kind: ExitKindOff}, ExitChoice{Kind: ExitKindPath, Name: "north"}
+	// both is a mesh that selects one exit for both families, and neither one that selects none
+	both := []ExitMesh{{"ipv4", "0123456789abcdef", "example/exit@0"}, {"ipv6", "0123456789abcdef", "example/exit@0"}}
+	neither := []ExitMesh{{Family: "ipv4"}, {Family: "ipv6"}}
 	const taken, busy = "another route holds the key 0.0.0.0/1", "device or resource busy"
 	const unread = "chain output does not read back as written"
 	const refused = "the host's traffic is refused where no rule ahead takes it, by priority 5450 iif lo family ipv4 unreachable protocol 156"
 	const unlisted = "the policy rules could not be read, so one may still refuse the host's traffic: no buffer space available"
 	return map[string]ExitStatus{
-		"off":                       {Requested: off, Applied: off, Traffic: ExitTrafficUplink, Defaults: 1},
-		"default":                   east,
-		"path":                      of(func(e *ExitStatus) { choose(e, exitWest) }),
-		"path the default names":    of(func(e *ExitStatus) { choose(e, exitEast) }),
-		"path without a default":    of(func(e *ExitStatus) { choose(e, exitWest); e.Default = "" }),
-		"list":                      of(func(e *ExitStatus) { choose(e, exitListed) }),
-		"auto":                      of(func(e *ExitStatus) { choose(e, ExitChoice{Kind: ExitKindAuto}) }),
-		"clear":                     of(func(e *ExitStatus) { choose(e, none); without(e, ExitTrafficUplink, "deleted") }),
-		"clear without a default":   of(func(e *ExitStatus) { choose(e, none); without(e, ExitTrafficUplink, "deleted"); e.Default = "" }),
+		"off":                    {Requested: off, Applied: off, Traffic: ExitTrafficUplink, Defaults: 1},
+		"default":                east,
+		"path":                   of(func(e *ExitStatus) { choose(e, exitWest) }),
+		"path the default names": of(func(e *ExitStatus) { choose(e, exitEast) }),
+		"path without a default": of(func(e *ExitStatus) { choose(e, exitWest); e.Default = "" }),
+		"list":                   of(func(e *ExitStatus) { choose(e, exitListed) }),
+		"auto":                   of(func(e *ExitStatus) { choose(e, ExitChoice{Kind: ExitKindAuto}) }),
+		"clear": of(func(e *ExitStatus) {
+			choose(e, none)
+			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = both
+		}),
+		"clear without a default": of(func(e *ExitStatus) {
+			choose(e, none)
+			without(e, ExitTrafficUplink, "deleted")
+			e.Default, e.MeshExits = "", both
+		}),
+		"clear beside the uplink and more defaults": of(func(e *ExitStatus) {
+			choose(e, none)
+			without(e, ExitTrafficUplink, "deleted")
+			e.Default, e.Fallback, e.Defaults, e.MeshExits = "", "uplink", 10, both
+		}),
+		"clear on a mesh without an exit": of(func(e *ExitStatus) {
+			choose(e, none)
+			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = neither
+		}),
+		"clear beside a kill switch of another run": of(func(e *ExitStatus) {
+			choose(e, none)
+			without(e, "", "deletion failed")
+			waits(e, "kill switch", refused)
+		}),
 		"uplink":                    of(func(e *ExitStatus) { choose(e, exitWest); e.Fallback, e.Switch = "uplink", "deleted" }),
 		"default beside the uplink": of(func(e *ExitStatus) { e.Fallback, e.Switch = "uplink", "deleted" }),
 		"unchosen": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default = none, "", ""
 			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = both
+		}),
+		"unchosen with an exit for each family": of(func(e *ExitStatus) {
+			e.Requested, e.By, e.Default = none, "", ""
+			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = []ExitMesh{both[0], {"ipv6", "fedcba9876543210", "example/other@0"}}
+		}),
+		"unchosen with an exit for one family": of(func(e *ExitStatus) {
+			e.Requested, e.By, e.Default = none, "", ""
+			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = []ExitMesh{neither[0], both[1]}
 		}),
 		"unchosen under a sourced key": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default, e.Sourced = none, "", "", true
 			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = both
 		}),
 		"unchosen beside the uplink": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default, e.Fallback = none, "", "", "uplink"
 			without(e, ExitTrafficUplink, "deleted")
+			e.MeshExits = both
 		}),
 		"held": of(func(e *ExitStatus) {
 			choose(e, north)
@@ -244,7 +283,7 @@ func exitFixtures() map[string]ExitStatus {
 		"clear beside another fault": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.Fault = "kernel: lookup of 192.0.2.0 is taken by table 300"
+			e.Fault, e.MeshExits = "kernel: lookup of 192.0.2.0 is taken by table 300", both
 		}),
 		"held on a node that is down": of(func(e *ExitStatus) { choose(e, north); stops(e, ExitStoppedDown); e.Held = "path no longer defined" }),
 		"held beside the uplink on a disabled node": of(func(e *ExitStatus) {
@@ -327,6 +366,39 @@ func TestExitTextsNameNoExitThatCarriesNothing(t *testing.T) {
 				t.Errorf("%s: %q breaks its line", name, text)
 			}
 		}
+	}
+}
+
+// With no exit chosen the list, the answer of exit clear and the status name the exit the mesh selects for what the host sends from an overlay
+// address, or say that it selects none. A change under way and a kill switch that is left take the place of that.
+func TestExitTextsNameTheMeshsExitWhereNoneIsChosen(t *testing.T) {
+	const from = "from an overlay address can leave by the exit the mesh selects, "
+	const one = from + "now router ID 0123456789abcdef via example/exit@0"
+	for name, want := range map[string]string{
+		"clear":                                     one,
+		"clear without a default":                   one,
+		"clear on a mesh without an exit":           from + "which is none now",
+		"unchosen":                                  one,
+		"unchosen under a sourced key":              one,
+		"unchosen beside the uplink":                one,
+		"unchosen with an exit for each family":     from + "now router ID 0123456789abcdef via example/exit@0 for IPv4 and router ID fedcba9876543210 via example/other@0 for IPv6",
+		"unchosen with an exit for one family":      from + "now none for IPv4 and router ID 0123456789abcdef via example/exit@0 for IPv6",
+		"clear beside a kill switch of another run": "",
+		"pending clear":                             "",
+		"off":                                       "",
+		"default":                                   "",
+		"held":                                      "",
+	} {
+		exit := exitFixtures()[name]
+		for _, text := range []string{strings.Join(ExitText(exit), " "), strings.Join(exitNotes(exit), " ")} {
+			if named := strings.Contains(text, from); named != (want != "") || !strings.Contains(text, want) {
+				t.Errorf("%s: %q, want %q in it", name, text, want)
+			}
+		}
+	}
+	left := exitFixtures()["clear beside a kill switch of another run"]
+	if text := strings.Join(ExitText(left), " "); !strings.Contains(text, "a kill switch may still refuse its internet traffic") || !strings.Contains(text, left.Pending.Error) {
+		t.Errorf("beside a kill switch of another run the list reads %q, want it named", text)
 	}
 }
 
