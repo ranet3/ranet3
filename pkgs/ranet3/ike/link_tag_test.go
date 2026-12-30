@@ -907,6 +907,25 @@ func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 	})(t)
 }
 
+// the octet goes four times and no more, however long the end of the attempt is held up
+func TestOctetGoesFourTimesAtMost(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		l, began := newLink(t, true, asConfigured), time.Now()
+		ended := l.attempt(t, t.Context())
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		l.mu.Lock()
+		var got []time.Duration
+		for _, at := range l.octets {
+			got = append(got, at.Sub(began))
+		}
+		l.mu.Unlock()
+		if want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second}; !slices.Equal(got, want) || len(ended) != 0 {
+			t.Errorf("the octets went at %v and %d attempts ended, want %v and none", got, len(ended), want)
+		}
+	})(t)
+}
+
 // an octet the kernel refuses from the pair's source starts no attempt, or ends one, and leaves nothing expected
 func TestRefusedOctetEndsTheAttempt(t *testing.T) {
 	for name, after := range map[string]time.Duration{"first": 0, "second": requestTimeout} {

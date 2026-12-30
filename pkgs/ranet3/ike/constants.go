@@ -65,6 +65,8 @@ const (
 	maxListedLinks = 4
 	// linkLifetime leaves 12 seconds for the attempt on the link after a question that comes with its third send
 	linkLifetime = 20 * time.Second
+	// linkOctets is how often an attempt sends the octet that opens this host's firewall, and the last goes 14 seconds after the first, within linkLifetime
+	linkOctets = 4
 	// linkCloseWait is one wait for the answer to the Delete of a link exchange
 	linkCloseWait = requestTimeout
 	// RFC 2104 section 3 asks for a key at least as long as the hash's output, and that of SHA2-384 is the longest of the PRFs offered
