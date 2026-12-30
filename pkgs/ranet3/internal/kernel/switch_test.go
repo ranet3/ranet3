@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -301,6 +302,16 @@ func TestSwitchWithoutRulesWritesTheRejectsOfBothFamilies(t *testing.T) {
 	}
 	if len(fallback.Captured) != 0 || len(fallback.Public) != 0 {
 		t.Errorf("beside a public connected network the switch names %v captured and %v public, want none", fallback.Captured, fallback.Public)
+	}
+}
+
+// The fix for rejects begins with a start on darwin, so their warning says that it opens the host and not that all of it goes by hand
+func TestPassThatCannotDeleteTheRejectsCallsNoStartByHand(t *testing.T) {
+	r, k := fallbackHarness(t, &ExitMode{Fallback: FallbackUplink})
+	k.switchForm, k.failFallback = fakeRejectsForm, syscall.EBUSY
+	line := saidOf(t, warnsOfLeft, func() { _ = passOf(r) })
+	if want := `fix="to open the host, ` + fakeRejectsForm.fix + `"`; !strings.Contains(line, want) {
+		t.Errorf("the pass said\n%s\nwant %s", line, want)
 	}
 }
 
