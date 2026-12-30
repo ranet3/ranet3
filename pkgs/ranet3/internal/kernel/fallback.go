@@ -786,7 +786,7 @@ type switchManager interface {
 // chains a process that still manages the switch claims it all the same, since a
 // rule of it may stand yet, or an older version may have written chains since.
 func (r *Reconciler) enterSwitch(asked bool) error {
-	r.sourcesLeft = false
+	r.sourcesLeft, r.switchUnread = false, false
 	manager, ok := r.sw.(switchManager)
 	if !ok {
 		return nil
@@ -797,7 +797,7 @@ func (r *Reconciler) enterSwitch(asked bool) error {
 		return nil
 	}
 	managed, err := manager.claimSwitch(asked)
-	r.switchElsewhere = !managed && err == nil
+	r.switchElsewhere, r.switchUnread = !managed && err == nil, err != nil
 	if !managed {
 		// the listing lacks these for that reason, not since another writer deleted them
 		r.standing = slices.DeleteFunc(slices.Clone(r.standing), isSwitchRule)
@@ -890,12 +890,13 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 	slog.Warn("kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone", "rules", rules, "fix", ways+fix)
 }
 
-// mayLeaveSwitchRules is whether a rule of the switch this process manages
-// stands, or may since none could be listed. A kernel without policy rules
-// refuses the listing with EOPNOTSUPP and holds none.
+// mayLeaveSwitchRules is whether a rule of the switch this process manages, or
+// could not tell whether it does (switchUnread), stands, or may since none could
+// be listed. A kernel without policy rules refuses the listing with EOPNOTSUPP
+// and holds none.
 func (r *Reconciler) mayLeaveSwitchRules() bool {
 	manager, ok := r.sw.(switchManager)
-	if !ok || !manager.managesSwitch() {
+	if !ok || !manager.managesSwitch() && !r.switchUnread {
 		return false
 	}
 	rules, _, err := manager.standingSwitchRules()
