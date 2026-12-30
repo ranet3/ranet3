@@ -408,11 +408,12 @@ func (t *Table) Cancel(id identity.Identity) *Attempt {
 
 // Release frees the place or the refusal a holds, once its exchange is closed.
 // An attempt without an outcome ends here without a failure.
+// The caller can keep a beside the session it led to, so what its question named goes here.
 func (t *Table) Release(a *Attempt) {
 	if !a.released && a.Answer != Addresses {
 		t.refusals--
 	}
-	a.over, a.released = true, true
+	a.over, a.released, a.listed = true, true, nil
 }
 
 // Change takes a change of the network.

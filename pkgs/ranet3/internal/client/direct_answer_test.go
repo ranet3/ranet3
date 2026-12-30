@@ -133,7 +133,7 @@ func (n *directNode) givesUp(t *testing.T, peer *directNode) {
 	t.Fatalf("%s has no attempt with %s", n.id, peer.id)
 }
 
-// left fails the test where anything of an attempt is still there, or of a session that ended
+// left fails the test where anything of an attempt is still there, or of a session that ended, and where a session keeps the exchange that led to it
 func (n *directNode) left(t *testing.T) {
 	t.Helper()
 	n.sessions.mu.Lock()
@@ -145,6 +145,11 @@ func (n *directNode) left(t *testing.T) {
 		}
 		if live := n.sessions.live[session.peer.ID]; !closing && (live == nil || live.direct != session) {
 			t.Errorf("%s still knows the peer of a session that ended", n.id)
+		}
+	}
+	for path, live := range n.sessions.live {
+		if live.direct != nil && live.direct.attempt.exchange != nil {
+			t.Errorf("%s keeps the closed exchange beside the session at %s", n.id, path)
 		}
 	}
 	n.sessions.mu.Unlock()
@@ -1191,10 +1196,11 @@ func TestPlaceOutlastsAnExchangeStoppedAtItsLifetime(t *testing.T) {
 			start := time.Now()
 			exchange := m.opened(t, near, far)
 			a := far.only(t)
+			answering := a.exchange
 			_ = exchange.Mux().Close()
 			time.AfterFunc(time.Until(start.Add(20*time.Second)), a.end)
 			after(start, 20*time.Second)
-			if held := far.underWay(); held != 1 && !a.exchange.Mux().IsClosed() {
+			if held := far.underWay(); held != 1 && !answering.Mux().IsClosed() {
 				t.Fatalf("the place is free while the exchange is open, with %d attempts held", held)
 			}
 			sent := false
