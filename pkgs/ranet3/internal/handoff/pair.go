@@ -186,12 +186,18 @@ func (t *Table) List(a *Attempt, h Host, now time.Duration) []netip.Addr {
 		return nil
 	}
 	a.listed = nil
+	var listed []netip.Addr
 	for _, l := range a.candidates(h) {
-		if address := l.prefix.Addr(); len(a.listed) < maxListed && !slices.Contains(a.listed, address) {
-			a.listed = append(a.listed, address)
+		if address := l.prefix.Addr(); len(listed) < maxListed && !slices.Contains(listed, address) {
+			a.listed, listed = append(a.listed, l), append(listed, address)
 		}
 	}
-	return a.listed
+	return listed
+}
+
+// Lists reports whether this end's question names an address of an interface that matches holds for.
+func (a *Attempt) Lists(matches func(link string) bool) bool {
+	return slices.ContainsFunc(a.listed, func(l local) bool { return matches(l.link) })
 }
 
 // Choose answers the other end's question with the first listed address that is on a network of this host.
@@ -214,7 +220,7 @@ func (t *Table) Choose(a *Attempt, h Host, listed []netip.Addr) (Pair, bool) {
 // lost is whether this host can no longer use its own one. The attempt has then ended without a failure,
 // and the next demand waits as long as after one.
 func (t *Table) Accept(a *Attempt, h Host, own, remote netip.Addr, now time.Duration) (pair Pair, lost, ok bool) {
-	if a.over || !slices.Contains(a.listed, own) {
+	if a.over || !slices.ContainsFunc(a.listed, func(l local) bool { return l.prefix.Addr() == own }) {
 		return Pair{}, false, false
 	}
 	usable := h.at(own)

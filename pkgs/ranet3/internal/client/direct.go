@@ -74,7 +74,7 @@ type stopReason int
 
 const (
 	notStopped stopReason = iota
-	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude match its interface
+	// byForbidden has the trust document or the lists of cap.crypto no longer let the two ends prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude match its interface, one whose address its question names or each one it could name an address of
 	byForbidden
 	// byLostAddress has this host lose the address of its end or have none left to name, or the link under it go down
 	byLostAddress
@@ -453,7 +453,7 @@ func (d *direct) excludesHolder(address netip.Addr) bool {
 	return held
 }
 
-// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude matches the interface it has
+// forbids reports whether the trust document or the lists of cap.crypto no longer let the ends of a prove themselves, those lists refuse an SA of its exchange, or link.direct.exclude matches the interface it has or one whose address its question names
 // a key that goes ends no exchange proved under another one, but a handshake under way, which may use it
 // the set's mu is held
 func (d *direct) forbids(a *directAttempt) bool {
@@ -461,6 +461,9 @@ func (d *direct) forbids(a *directAttempt) bool {
 	local, remote := d.keys(x, a.Node)
 	switch {
 	case !d.proves(x, a.Node), d.excludes(a.link.name):
+		return true
+	// up to its answer the question goes out again with the addresses it names
+	case a.link == directLink{} && a.Lists(d.excludes):
 		return true
 	case a.exchange == nil && a.own.IsValid() && d.places(x, a.Node, a.own, a.other) != nil:
 		return true
@@ -632,7 +635,13 @@ func (d *direct) self() identity.Identity { return d.client.config().Node }
 
 // host is the network of this host as an attempt reads it, without the interfaces link.direct.exclude matches, whose addresses stay among those held
 func (d *direct) host() handoff.Host {
-	view, network := d.client.serving.Load(), d.client.networkState()
+	view := d.client.serving.Load()
+	return without(d.whole(view), view.cfg.Link.Direct.Excludes)
+}
+
+// whole is host by view, with the interfaces link.direct.exclude matches
+func (d *direct) whole(view *servingState) handoff.Host {
+	network := d.client.networkState()
 	host := handoff.Host{
 		Held:    slices.Concat(network.IPv4.Addresses, network.IPv6.Addresses, assignedAddresses(view.cfg)),
 		Overlay: slices.Clone(view.index.Overlay()),
@@ -646,13 +655,21 @@ func (d *direct) host() handoff.Host {
 		}
 		out := handoff.Family{Default: family.Default.Interface}
 		for _, link := range family.Links {
-			if _, ok := linkInterface(d.interfaceOf, link.Name); ok && !view.cfg.Link.Direct.Excludes(link.Name) {
+			if _, ok := linkInterface(d.interfaceOf, link.Name); ok {
 				out.Links = append(out.Links, handoff.Link{Name: link.Name, Prefixes: link.Prefixes})
 			}
 		}
 		return out
 	}
 	host.IPv4, host.IPv6 = links("ip4", network.IPv4), links("ip6", network.IPv6)
+	return host
+}
+
+// without is host without the interfaces excluded holds for, and leaves host as it was
+func without(host handoff.Host, excluded func(name string) bool) handoff.Host {
+	for _, family := range []*handoff.Family{&host.IPv4, &host.IPv6} {
+		family.Links = slices.DeleteFunc(slices.Clone(family.Links), func(link handoff.Link) bool { return excluded(link.Name) })
+	}
 	return host
 }
 

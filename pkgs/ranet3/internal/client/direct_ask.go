@@ -206,12 +206,17 @@ func (d *direct) dialing(a *directAttempt, hub *transport.Hub, local, remote ide
 // learn asks the other end of a's exchange for its address on a link the two share, and returns the pair to dial there
 func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, ike.TagKey, error) {
 	fail := func(err error) (transport.Pair, ike.TagKey, error) { return transport.Pair{}, ike.TagKey{}, err }
-	set, host := d.client.sessions, d.host()
+	set, whole := d.client.sessions, d.whole(d.client.serving.Load())
 	set.mu.Lock()
-	addresses := d.table.List(a.Attempt, host, d.now())
+	// the list in force by now decides, and one that comes later finds the interfaces the question names
+	addresses := d.table.List(a.Attempt, without(whole, d.excludes), d.now())
 	if len(addresses) == 0 {
-		// there was one as the attempt began, and one that is over by now has its reason
-		d.stop(a, byLostAddress)
+		// there was one as the attempt began, so it went or the list came since. An attempt that is over by now has its reason
+		why := byLostAddress
+		if whole.Usable() {
+			why = byForbidden
+		}
+		d.stop(a, why)
 	}
 	set.mu.Unlock()
 	if len(addresses) == 0 {
@@ -226,7 +231,7 @@ func (d *direct) learn(ctx context.Context, a *directAttempt) (transport.Pair, i
 		d.unrouted(a, err)
 		return fail(err)
 	}
-	host = d.host()
+	host := d.host()
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	switch answer.Result {

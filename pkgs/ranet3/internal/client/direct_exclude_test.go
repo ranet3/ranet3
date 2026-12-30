@@ -181,6 +181,213 @@ func TestExclusionAheadOfTheChoiceEndsTheAttempt(t *testing.T) {
 	}
 }
 
+// a list that comes once a node read its interfaces for the question and ahead of the question has it name the address of the other link alone
+func TestExclusionAheadOfTheQuestionKeepsTheAddressBack(t *testing.T) {
+	for family, name := range []string{"IPv6", "IPv4"} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			near, far := m.nodes[0], m.nodes[1]
+			sharesTwoLinks(m, family)
+			var comes atomic.Bool
+			near.direct.interfaceOf = func(name string) (*net.Interface, error) {
+				if comes.CompareAndSwap(true, false) {
+					near.excludes("exchange")
+				}
+				return near.interfaceOf(name)
+			}
+			m.within(func() {
+				m.passed = func(message exchangeMessage) {
+					if directSteps[stepProved].is(message, near) {
+						comes.Store(true)
+					}
+				}
+			})
+			m.runs(t)
+			near.wants(far.in6())
+			if len(near.config().Link.Direct.Exclude) == 0 {
+				t.Fatal("the exclusion never came")
+			}
+			// the end that is asked takes the first address it shares, which is that of the exchange where the question names it
+			at, _ := paired(t, near, far)
+			if on := at.direct.attempt.link.name; on != "lan" {
+				t.Errorf("the session is on %s, want lan", on)
+			}
+			if results, _, _ := near.counted(t); !maps.Equal(results, map[string]int{"session": 1}) {
+				t.Errorf("the attempt counts as %v, want a session", results)
+			}
+		}))
+	}
+}
+
+// a question that got lost goes out again with the addresses it names, so a list that comes in between and matches an interface of theirs ends the attempt ahead of that
+// it is no failure, and the next demand has its session on the other link
+func TestExclusionStopsTheRepeatOfAQuestion(t *testing.T) {
+	for family, name := range []string{"IPv6", "IPv4"} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			near, far := m.nodes[0], m.nodes[1]
+			sharesTwoLinks(m, family)
+			lost := 0
+			m.within(func() {
+				m.lose = func(message exchangeMessage) bool {
+					if lost != 0 || !directSteps[stepQuestion].is(message, near) {
+						return false
+					}
+					lost++
+					return true
+				}
+			})
+			m.runs(t)
+			near.wants(far.in6())
+			if lost != 1 {
+				t.Fatal("no question got lost")
+			}
+			time.Sleep(time.Second)
+			came := time.Now()
+			near.excludes("exchange")
+			// the other end can hold the place of the first exchange up to here
+			after(came, 24*time.Second)
+			for _, message := range m.sent() {
+				if message.by == near && !message.at.Before(came) {
+					t.Errorf("%s after the exclusion the node sent a message of exchange type %d with %d octets", message.at.Sub(came), message.kind, message.size)
+				}
+			}
+			near.left(t)
+			if results, _, _ := near.counted(t); !maps.Equal(results, map[string]int{"forbidden": 1}) {
+				t.Errorf("the attempt counts as %v, want forbidden", results)
+			}
+			near.wants(far.in6())
+			at, _ := paired(t, near, far)
+			if on := at.direct.attempt.link.name; on != "lan" {
+				t.Errorf("the session is on %s, want lan", on)
+			}
+		}))
+	}
+}
+
+// a list that leaves the question no address forbids the attempt, whether it comes ahead of the read of the interfaces or during it, and an address that went is a change of the network
+// no question goes out in any of them, and none is a failure
+func TestQuestionWithoutAnAddressTellsWhy(t *testing.T) {
+	excluded := func(m *directMesh) { m.nodes[0].excludes("lan") }
+	for name, test := range map[string]struct {
+		// proved runs once the exchange is proved, and read as the node reads its interfaces behind that
+		proved, read func(m *directMesh)
+		want         string
+	}{
+		"a list ahead of the read": {proved: excluded, want: "forbidden"},
+		"a list during the read":   {read: excluded, want: "forbidden"},
+		"an address that went":     {proved: func(m *directMesh) { m.setLinks(m.nodes[0], nil) }, want: "network"},
+	} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			m := newDirectMesh(t, nodeSpecs(2)...)
+			m.wire(t)
+			m.flight = messageFlight
+			near, far := m.nodes[0], m.nodes[1]
+			var proved, reads atomic.Bool
+			near.direct.interfaceOf = func(name string) (*net.Interface, error) {
+				if reads.CompareAndSwap(true, false) && test.read != nil {
+					test.read(m)
+				}
+				return near.interfaceOf(name)
+			}
+			m.within(func() {
+				m.passed = func(message exchangeMessage) {
+					if !directSteps[stepProved].is(message, near) || !proved.CompareAndSwap(false, true) {
+						return
+					}
+					if test.proved != nil {
+						test.proved(m)
+					}
+					reads.Store(true)
+				}
+			})
+			m.runs(t)
+			near.wants(far.in6())
+			after(time.Now(), 22*time.Second)
+			if !proved.Load() || test.read != nil && reads.Load() {
+				t.Fatal("the change never came")
+			}
+			// the Delete of the exchange has the Message ID of the question and no address in it
+			if slices.ContainsFunc(m.sent(), func(message exchangeMessage) bool {
+				return directSteps[stepQuestion].is(message, near) && message.size > bareSize
+			}) {
+				t.Error("a question went out")
+			}
+			if results, _, _ := near.counted(t); !maps.Equal(results, map[string]int{test.want: 1}) {
+				t.Errorf("the attempt counts as %v, want %s", results, test.want)
+			}
+			if near.failed(t, far) {
+				t.Error("the attempt counts as a failure")
+			}
+			near.left(t)
+		}))
+	}
+}
+
+// once the two have chosen a link, a list that matches another interface whose address the question named leaves the dial alone
+func TestExclusionOfAnotherNamedInterfaceLeavesTheDialAlone(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m := newDirectMesh(t, nodeSpecs(2)...)
+		m.wire(t)
+		m.flight = messageFlight
+		near, far := m.nodes[0], m.nodes[1]
+		links := maps.Clone(near.links)
+		links["spare"] = link(2, sharedLink, "3fff:9::1/64")
+		m.setLinks(near, links)
+		var came atomic.Bool
+		m.within(func() {
+			m.passed = func(message exchangeMessage) {
+				if directSteps[stepQuestion+2].is(message, near) && came.CompareAndSwap(false, true) {
+					near.excludes("spare")
+				}
+			}
+		})
+		m.runs(t)
+		near.wants(far.in6())
+		after(time.Now(), 10*time.Second)
+		if !came.Load() {
+			t.Fatal("the exclusion never came")
+		}
+		if results, _, _ := near.counted(t); !maps.Equal(results, map[string]int{"session": 1}) {
+			t.Errorf("the attempt counts as %v, want a session", results)
+		}
+		at, _ := paired(t, near, far)
+		if on := at.direct.attempt.link.name; on != "lan" {
+			t.Errorf("the session is on %s, want lan", on)
+		}
+	})(t)
+}
+
+// an address that moves to an interface the list matches, with no reload and between the question that names it and the answer, is still there, so the list ends the attempt and not the network
+func TestAddressMovedToAnExcludedInterfaceIsForbidden(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m := newDirectMesh(t, nodeSpecs(2)...)
+		m.wire(t)
+		m.flight = messageFlight
+		near, far := m.nodes[0], m.nodes[1]
+		near.excludes("spare")
+		moved := map[string]fakeLink{"spare": near.links["lan"]}
+		var came atomic.Bool
+		m.within(func() {
+			m.passed = func(message exchangeMessage) {
+				if directSteps[stepQuestion+1].is(message, near) && came.CompareAndSwap(false, true) {
+					m.setLinks(near, moved)
+				}
+			}
+		})
+		m.runs(t)
+		near.wants(far.in6())
+		after(time.Now(), 22*time.Second)
+		if !came.Load() {
+			t.Fatal("the address never moved")
+		}
+		if results, _, _ := near.counted(t); !maps.Equal(results, map[string]int{"forbidden": 1}) {
+			t.Errorf("the attempt counts as %v, want forbidden", results)
+		}
+		near.left(t)
+	})(t)
+}
+
 // an exclusion that comes between the question and its answer loses no address, so the attempt ends as forbidden and the next demand has its session on the other link without a delay
 func TestExclusionAheadOfTheAnswerStartsNoDelay(t *testing.T) {
 	for family, name := range []string{"IPv6", "IPv4"} {
