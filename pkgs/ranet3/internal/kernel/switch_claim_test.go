@@ -130,7 +130,7 @@ func TestStartWhoseEveryClaimFailsSaysWhyOnce(t *testing.T) {
 						t.Errorf("pass %d behind %q left %d warnings of the switch, want %d:\n%s", pass, cause, got, want, said)
 					}
 				}
-				if want := c.commands + ", and then " + fakeTableForm.fix; strings.Count(said.String(), want) != n+1 {
+				if want := c.commands + thenChains + fakeTableForm.fix; strings.Count(said.String(), want) != n+1 {
 					t.Errorf("the warning behind %q does not give the commands %q, the rules ahead of the chains:\n%s", cause, want, said)
 				}
 			}

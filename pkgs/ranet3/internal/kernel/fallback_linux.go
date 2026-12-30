@@ -825,10 +825,10 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 		plat.deleteFallbackRules()
 	}
 	if err = deleteFailure(err); err != nil && !errors.Is(err, errNoNFTables) {
-		return tableForm, err
+		return leftForm(plat, proto, err), err
 	}
 	if err := deleteFailure(owner.remains()); err != nil || owner.elsewhere() {
-		return tableForm, err
+		return leftForm(plat, proto, err), err
 	}
 	dumped, err := DumpRules()
 	form, left := refusalsUnder(dumped, err, proto)
@@ -842,13 +842,36 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 	return tableForm, nil
 }
 
+// leftForm is tableForm for a switch that stands past a delete for err, whose
+// rules can stand beside the chains. Its fix is the way err names for a switch
+// this process leaves alone, and otherwise the commands for the rules under
+// proto, by a listing of p where it is not nil, ahead of those for the chains,
+// since a process that asks for no switch opens the host.
+func leftForm(p *netlinkPlatform, proto uint8, err error) fallbackForm {
+	form, rules := tableForm, unlistedRules(proto)
+	if err == nil {
+		return form
+	}
+	if foreign, ok := errors.AsType[foreignRefusal](err); ok {
+		form.fix = foreign.fix
+		return form
+	}
+	if p != nil {
+		if _, fix, listErr := p.standingSwitchRules(); listErr == nil {
+			rules = fix
+		}
+	}
+	form.fix = openByHand + rulesThenChains(rules, form.fix)
+	return form
+}
+
 // leftRefusals names a switch this process leaves alone ahead of any rule, and
 // leaves out the rules of another process that holds the switch, which are that
 // process's to delete. While this process does not manage the switch no pass
 // deletes a rule of its own protocol either.
 func (p *netlinkPlatform) leftRefusals() (fallbackForm, error) {
 	if err := deleteFailure(p.switched.remains()); err != nil || p.switched.elsewhere() {
-		return tableForm, err
+		return leftForm(p, p.table.Proto, err), err
 	}
 	dumped, err := p.dumpRules()
 	if !p.switched.manages() {

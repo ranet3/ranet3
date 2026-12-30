@@ -453,7 +453,7 @@ const (
 	closedClaim         = "the host's own traffic leaves by no link outside the mesh"
 	refusedDetail       = "the last pass read the switch's chains back as written, so while nothing changes them " + closedClaim + " but for what they pass"
 	refusedFix          = "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
-		"or deletes it if that start asks for none. With RANet3 stopped: "
+		"or deletes it if that start asks for none. To open the host by hand instead, with RANet3 stopped: "
 )
 
 // stopLines are the warnings of a failure's stop that leaves the switch: the

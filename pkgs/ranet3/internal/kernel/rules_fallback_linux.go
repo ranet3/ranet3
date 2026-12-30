@@ -54,13 +54,14 @@ func (p *netlinkPlatform) rulesAlone() (*switchConflict, error) {
 	}
 	return &switchConflict{
 		why: "policy rules of a kill switch stand without its chains, " + rules + ", so which instance wrote them is not known",
-		fix: "once no other instance runs, " + fix,
+		fix: openByHand + fix,
 	}, nil
 }
 
 // standingSwitchRules names the switch's rules of p's protocol, and gives the
-// commands that delete them or, where a command would take another rule in
-// their place, those that list them
+// commands that delete them. It names the family where a command would take
+// another rule in their place, and where that is each family with a rule of the
+// switch, gives the commands that list them.
 func (p *netlinkPlatform) standingSwitchRules() (rules, fix string, err error) {
 	all, err := p.dumpRules()
 	if err != nil {
@@ -71,7 +72,13 @@ func (p *netlinkPlatform) standingSwitchRules() (rules, fix string, err error) {
 		return "", "", nil
 	}
 	if fix = p.deleteCommands(all, ours); fix == "" {
-		fix = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
+		return ruleNames(ours), "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place", nil
+	}
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		of := slices.DeleteFunc(slices.Clone(ours), func(rule Rule) bool { return rule.Family != family })
+		if len(of) != 0 && p.deleteCommands(all, of) == "" {
+			fix += fmt.Sprintf(", but no command for those of family %s, since a delete would take another rule that stands ahead of one of them", family)
+		}
 	}
 	return ruleNames(ours), fix, nil
 }
@@ -135,7 +142,7 @@ func (p *netlinkPlatform) deleteFallbackRules() {
 	}
 	attrs := []any{"protocol", p.table.Proto, "rules", ruleNames(left), "err", errors.Join(errs...)}
 	if fix != "" {
-		attrs = append(attrs, "fix", fix)
+		attrs = append(attrs, "fix", openByHand+fix)
 	}
 	slog.Warn("kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic", attrs...)
 }

@@ -183,7 +183,7 @@ func TestFallbackRulesDeleteKeepsWhatA5450ThatStandsLetsOut(t *testing.T) {
 	if n := strings.Count(text, rulesLeftLine); n != 1 || !strings.Contains(text, unix.EPERM.Error()) {
 		t.Errorf("the delete warned of the rules it leaves %d times, want once with %q:\n%s", n, unix.EPERM, text)
 	}
-	const fix = `fix="ip -4 rule del priority 5450 protocol 155 iif eth7 unreachable && ` +
+	const fix = `fix="` + openByHand + `ip -4 rule del priority 5450 protocol 155 iif eth7 unreachable && ` +
 		`ip -4 rule del priority 5445 protocol 155 to 192.0.2.0/24 lookup main && ip -4 rule del priority 5445 protocol 155 to 198.51.100.0/24 lookup main"`
 	if !strings.Contains(text, fix) {
 		t.Errorf("the warning lacks %s:\n%s", fix, text)
@@ -342,7 +342,7 @@ func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 }
 
 // Rules of the switch that stand without a chain are named one by one with the commands that delete them. A family where a command
-// would take another writer's rule gets none, and where neither family has one the fix says why.
+// would take another writer's rule gets none and is named, and where neither family has one the fix says why.
 func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {
 	plat, _ := killedKernel(DefaultProtocol, killedRules(false))
 	if alone, err := plat.rulesAlone(); alone != nil || err != nil {
@@ -352,6 +352,7 @@ func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {
 		inIPv4 = "ip -4 rule del priority 5450 protocol 155 iif lo unreachable"
 		inIPv6 = "ip -6 rule del priority 5450 protocol 155 iif lo unreachable"
 		none   = "which a delete would take in their place"
+		hidden = "but no command for those of family ipv4, since a delete would take another rule that stands ahead of one of them"
 	)
 	rules := killedRules(true)
 	for _, c := range []struct {
@@ -362,10 +363,10 @@ func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {
 		// has and lacks are parts of the fix
 		has, lacks []string
 	}{
-		{name: "none ahead", has: []string{inIPv4, inIPv6}, lacks: []string{none}},
-		{name: "one ahead in IPv4", ahead: []Family{FamilyIPv4}, has: []string{inIPv6}, lacks: []string{"ip -4", none}},
-		{name: "one between two copies in IPv4", ahead: []Family{FamilyIPv4}, copied: true, has: []string{inIPv6}, lacks: []string{"ip -4", none}},
-		{name: "one ahead in both families", ahead: []Family{FamilyIPv4, FamilyIPv6}, has: []string{none}, lacks: []string{"rule del"}},
+		{name: "none ahead", has: []string{openByHand, inIPv4, inIPv6}, lacks: []string{none, "no command"}},
+		{name: "one ahead in IPv4", ahead: []Family{FamilyIPv4}, has: []string{openByHand, inIPv6, hidden}, lacks: []string{"ip -4", none}},
+		{name: "one between two copies in IPv4", ahead: []Family{FamilyIPv4}, copied: true, has: []string{openByHand, inIPv6, hidden}, lacks: []string{"ip -4", none}},
+		{name: "one ahead in both families", ahead: []Family{FamilyIPv4, FamilyIPv6}, has: []string{none}, lacks: []string{"rule del", "no command"}},
 	} {
 		plat, conn := killedKernel(DefaultProtocol, rules)
 		for _, family := range c.ahead {

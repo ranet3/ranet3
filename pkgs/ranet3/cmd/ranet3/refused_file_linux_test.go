@@ -114,8 +114,8 @@ func TestStartRefusedForItsFileLeavesAKilledOwnersKillSwitch(t *testing.T) {
 		ownNamespace(t, func(t *testing.T) {
 			s, file := refused(t)
 			sourced := chainsHeld(t, sourcedChains...)
-			deleteSwitchChains(t)
 			deleteSwitchRules(t)
+			deleteSwitchChains(t)
 			s.goes(t, "past the delete by hand", sourced)
 			clears(t, s.owner.files, file)
 		})

@@ -365,8 +365,8 @@ func TestDownOwnerLeavesAnOlderVersionsKillSwitch(t *testing.T) {
 			t.Errorf("the owner warned %d times of the kill switch it leaves, want once with %q", n, noMark)
 		}
 		namesSwitchRules(t, s.owner.said.String(), rulesLeft)
-		deleteSwitchChains(t)
 		deleteSwitchRules(t)
+		deleteSwitchChains(t)
 		if silent := s.end.silent(); len(silent) != 0 {
 			t.Errorf("past the commands the stop gives nothing arrives of the senders %q, want both to arrive", silent)
 		}
@@ -640,8 +640,8 @@ func TestOwnerLeavesAKillSwitchThatLostItsMark(t *testing.T) {
 		}
 		namesSwitchRules(t, s.owner.said.String(), allLeft)
 		// what the stop says to do opens the host
-		deleteSwitchChains(t)
 		deleteSwitchRules(t)
+		deleteSwitchChains(t)
 		if silent := s.end.silent(); len(silent) != 0 {
 			t.Errorf("past the commands the stop gives nothing arrives of the senders %q, want both to arrive", silent)
 		}

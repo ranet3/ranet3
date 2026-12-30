@@ -34,6 +34,8 @@ type managedKernel struct {
 	// says one has, from which on a claim for the switch finds them too. On linux only a process that holds the lock remembers them,
 	// while seen is set for any.
 	lost, seen bool
+	// blurred has the look for the chains not tell that they are an older version's, as where they do not read or no socket owns the lock
+	blurred bool
 	// failLists fails that many of the next listings of the rules
 	failLists int
 	// reserved says a reload took the switch and no claim that asks for it has followed
@@ -126,6 +128,10 @@ func (k *managedKernel) standingSwitchRules() (rules, fix string, err error) {
 }
 
 func (k *managedKernel) switchManagedElsewhere() bool { return k.elsewhere }
+
+func (k *managedKernel) switchChains() (stand, older bool) {
+	return k.fallback != nil, k.fallback != nil && k.lost && !k.blurred
+}
 
 func (k *managedKernel) DelRule(rule Rule) error {
 	if err := k.failDelRule; err != nil && isSwitchRule(rule) {
@@ -338,8 +344,18 @@ func TestStopLeavesASwitchThatIsFreeAgainAsItEnds(t *testing.T) {
 		if got := k.switchRulesHeld(); k.fallback == nil || !slices.Equal(got, held) {
 			t.Errorf("the stop for %v left the chains %v and the rules %v, want both with %v", cause, k.fallback != nil, got, held)
 		}
-		if n := strings.Count(said.String(), "kernel is leaving the rules of a kill switch"); n != 1 || !strings.Contains(said.String(), ruleCommands) {
-			t.Errorf("the stop for %v names the rules that stay %d times, want once with the commands that delete them:\n%s", cause, n, said)
+		const names = "kernel is leaving the rules of a kill switch"
+		if n := strings.Count(said.String(), names); n != 1 {
+			t.Errorf("the stop for %v names the rules that stay %d times, want once:\n%s", cause, n, said)
+		}
+		// the next start keeps the host closed until it has the switch, so it stands ahead of the commands, which open the host
+		_, ways, _ := strings.Cut(said.String(), names)
+		for _, way := range []string{"start RANet3 again", "to open the host by hand", ruleCommands, fakeTableForm.fix} {
+			_, behind, found := strings.Cut(ways, way)
+			if !found {
+				t.Errorf("the stop for %v does not give %q in its place:\n%s", cause, way, said)
+			}
+			ways = behind
 		}
 		_, leaves := StopLeaves(cause)
 		if (r.left != nil) != leaves || leaves && !strings.Contains(r.left.Error(), "does not manage may still stand, "+fakeTableForm.where) {
@@ -478,7 +494,7 @@ func TestStopThatCannotReadWhoManagesTheSwitchCallsItNobodys(t *testing.T) {
 				delete(k.rules, rule)
 			}
 			k.failClaim = unread
-			wants := []string{unread.Error(), "which takes the switch over or says why it leaves it", fakeTableForm.fix}
+			wants := []string{unread.Error(), "start RANet3 again, which takes the switch over", "or says why it leaves it", "since no rule of it stands: " + fakeTableForm.fix}
 			if sourced {
 				// the fake has no sourced part, so the withdrawal ends there
 				r.table.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}
@@ -1302,7 +1318,7 @@ func TestDownNodeLeavesAnOlderVersionsSwitch(t *testing.T) {
 	}
 }
 
-// Each stop that leaves a rule of the switch and withdraws the rest says so once with the commands that delete it, ahead of them those for
+// Each stop that leaves a rule of the switch and withdraws the rest says so once with the commands that delete it, behind them those for
 // the chains where any stands, and how to find the rules where they do not list. A retry of a stop over the control socket does not say it
 // again, the daemon's own stop behind it does, and a stop that leaves no such rule says nothing of any.
 func TestStopNamesTheSwitchsRulesItLeaves(t *testing.T) {
@@ -1313,7 +1329,7 @@ func TestStopNamesTheSwitchsRulesItLeaves(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		leave func(*managedKernel)
-		// says is the warning's text and ways its commands, and chains has those for the chains come ahead of them
+		// says is the warning's text and ways its commands, and chains has those for the chains come behind them
 		says, ways string
 		chains     bool
 	}{
@@ -1349,8 +1365,8 @@ func TestStopNamesTheSwitchsRulesItLeaves(t *testing.T) {
 					continue
 				}
 				ways, chains := strings.Index(line, c.ways), strings.Index(line, fakeTableForm.fix)
-				if !strings.Contains(line, c.says) || ways < 0 || chains >= 0 != c.chains || chains > ways {
-					t.Errorf("the stop said\n%s\nwant %q with %q, and the commands for the chains ahead of it %v", line, c.says, c.ways, c.chains)
+				if !strings.Contains(line, c.says) || ways < 0 || chains >= 0 != c.chains || c.chains && chains < ways {
+					t.Errorf("the stop said\n%s\nwant %q with %q, and the commands for the chains behind it %v", line, c.says, c.ways, c.chains)
 				}
 			}
 			_ = r.withdraw(nil)

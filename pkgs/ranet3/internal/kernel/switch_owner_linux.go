@@ -39,6 +39,9 @@ func (c *switchConflict) warn() {
 	slog.Warn("kernel is leaving the kill switch there alone, since "+c.why, "where", tableForm.where, "fix", c.fix)
 }
 
+// writersRules is unlistedRules for a switch another instance wrote, whose protocol this process does not know
+var writersRules = rulesUnder("N") + fmt.Sprintf(", where N is %d or the cap.table.proto of the file that instance ran with", DefaultProtocol)
+
 var (
 	errOwned = &switchConflict{
 		why: "another instance owns the kill switch, by " + lockWhere,
@@ -51,11 +54,11 @@ var (
 	errUnmarked = &switchConflict{
 		why: "the kill switch that stands, " + tableForm.where + ", does not carry this version's mark, so an older version that wrote it may still run, " +
 			"and its chains and the rules at 5450 and 5445 stay as they are",
-		fix: "once no other instance runs, " + tableForm.fix,
+		fix: "once no other instance runs, " + pastUnmarked(writersRules, tableForm.fix),
 	}
 	errEnded = &switchConflict{
 		why: "the kill switch of an instance that has ended stands, " + tableForm.where + ", and this one leaves it to that instance's next start",
-		fix: "start RANet3 again, which takes the switch over or deletes it, or once no other instance runs, " + tableForm.fix,
+		fix: "start RANet3 again, which takes the switch over or deletes it, or " + openByHand + rulesThenChains(writersRules, tableForm.fix),
 	}
 )
 
@@ -433,9 +436,9 @@ func (o *SwitchOwner) remains() error {
 		return err
 	}
 	if conflict := o.conflict(mark, nil); conflict != nil {
-		return foreignRefusal{text: conflict.Error(), told: o.left}
+		return foreignRefusal{text: conflict.Error(), fix: conflict.fix, told: o.left}
 	}
-	return foreignRefusal{text: errEnded.Error()}
+	return foreignRefusal{text: errEnded.Error(), fix: errEnded.fix}
 }
 
 // manages is whether this process holds the switch and may delete it, which a
@@ -473,6 +476,25 @@ func (o *SwitchOwner) elsewhere() bool {
 	}
 	lock, err := nftables.TableOwnership(o.conn, unix.NFPROTO_INET, switchTable)
 	return err == nil && lock.Owned && !lock.Ours
+}
+
+// chains is whether chains of a switch stand, also where that does not read,
+// and whether they read as ones no start takes, for want of this version's mark
+// and of nothing else
+func (o *SwitchOwner) chains() (stand, older bool) {
+	if o == nil {
+		return true, false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.conn == nil {
+		return !lacksNFTables(o.unopened), false
+	}
+	mark, err := o.mark()
+	if err != nil {
+		return true, false
+	}
+	return mark != switchAbsent, o.conflict(mark, nil) == errUnmarked
 }
 
 // giveUp has this process leave alone a switch that stopped being its own
@@ -669,6 +691,8 @@ func (p *netlinkPlatform) managesSwitch() bool { return p.switched.manages() }
 func (p *netlinkPlatform) switchReserved() bool { return p.switched.waits() }
 
 func (p *netlinkPlatform) switchManagedElsewhere() bool { return p.switched.elsewhere() }
+
+func (p *netlinkPlatform) switchChains() (stand, older bool) { return p.switched.chains() }
 
 // settleSwitch lets the switch go once neither a chain nor a rule of it is
 // left, for a capability that asks for none, and as it stands past a reload that no pass took up

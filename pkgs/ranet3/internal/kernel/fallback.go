@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 
@@ -401,6 +402,7 @@ func (r *Reconciler) clearFallback() (ExitSwitch, string) {
 		form := sw.form()
 		if err := sw.deleteFallback(); err != nil && !errors.Is(err, errNoNFTables) {
 			r.forgetRefusals()
+			form.fix = openByHand + form.fix
 			warnFallbackLeft(form, err)
 			return ExitSwitchDeletionFailed, exitFailure(err)
 		}
@@ -443,10 +445,10 @@ type refusalFinder interface {
 
 // foreignRefusal is the error of leftRefusals where it found such a rule or
 // switch, in place of one that kept it from looking. told says that a line of the
-// log has named it already.
+// log has named it already, and fix gives an operator the ways past a switch.
 type foreignRefusal struct {
-	text string
-	told bool
+	text, fix string
+	told      bool
 }
 
 func (e foreignRefusal) Error() string { return e.text }
@@ -579,8 +581,12 @@ func (rec *switchRecord) record(sets fallbackSets, clean bool) {
 // for a rule that refuses the host's traffic behind one that did not, but where
 // the log has told of that rule
 func warnFallbackLeft(form fallbackForm, err error) {
-	if foreign, ok := errors.AsType[foreignRefusal](err); ok && foreign.told {
-		return
+	if foreign, ok := errors.AsType[foreignRefusal](err); ok {
+		if foreign.told {
+			return
+		}
+		// its text ends in its fix, which the line gives apart
+		err = errors.New(strings.TrimSuffix(foreign.text, ": "+foreign.fix))
 	}
 	slog.Warn("kernel could not delete a kill switch an earlier instance may have left, and one that is there can go on refusing the host's traffic until it is deleted",
 		"where", form.where, "err", err, "fix", form.fix)
@@ -773,6 +779,9 @@ type switchManager interface {
 	standingSwitchRules() (rules, fix string, err error)
 	// switchManagedElsewhere is whether another process holds the switch now, so the rules that stand are its own
 	switchManagedElsewhere() bool
+	// switchChains is whether chains of the switch stand, also where that does not read, and whether they read as an older version's or as
+	// ones without a mark, which no start takes
+	switchChains() (stand, older bool)
 	// settleSwitch lets the switch go once nothing of it stands, and one taken for a reload that no pass took up at once, whole as
 	// it stands
 	settleSwitch() error
@@ -840,18 +849,17 @@ func (r *Reconciler) leaveUnread(unread error, takes func() bool) (whole bool, e
 	if unread != nil {
 		left = fmt.Errorf("find who manages the kill switch, %s: %w", form.where, unread)
 	}
-	const ways = "start RANet3 again, which takes the switch over or says why it leaves it, or once no other instance runs, "
 	rules, fix, err := manager.standingSwitchRules()
 	switch {
 	case unread == nil && err == nil && rules == "":
 		return false, nil
 	case err != nil:
-		return true, fmt.Errorf("%w: the stop leaves any chains of it and every rule and route as they stand, since its rules did not list either (%w): %s%s, and %s",
-			left, err, ways, form.fix, unlistedRules(r.table.Proto))
+		return true, fmt.Errorf("%w: the stop leaves any chains of it and every rule and route as they stand, since its rules did not list either (%w): %s",
+			left, err, r.waysOut(manager, unlistedRules(r.table.Proto), unread != nil))
 	case rules != "":
-		return true, fmt.Errorf("%w: the stop leaves any chains of it, its rules %s and every other rule and route as they stand: %s%s, and %s", left, rules, ways, form.fix, fix)
+		return true, fmt.Errorf("%w: the stop leaves any chains of it, its rules %s and every other rule and route as they stand: %s", left, rules, r.waysOut(manager, fix, unread != nil))
 	}
-	return false, fmt.Errorf("%w: the stop leaves any chains of it as they stand: %s%s", left, ways, form.fix)
+	return false, fmt.Errorf("%w: the stop leaves any chains of it as they stand, and no rule of it stands: %s", left, r.waysOut(manager, "", unread != nil))
 }
 
 // takesRules is whether a withdrawal by the listing held deletes a rule from ahead of the switch's, of either family. The down rules stand
@@ -862,15 +870,17 @@ func takesRules(held []Rule) bool {
 
 // unlistedRules is how an operator takes away the switch's rules of protocol proto that did not list, each known by its whole line, since
 // another program's rule can stand at its priority, also ahead of it, where a delete takes that one (ruleAhead)
-func unlistedRules(proto uint8) string {
+func unlistedRules(proto uint8) string { return rulesUnder(fmt.Sprint(proto)) }
+
+func rulesUnder(proto string) string {
 	return fmt.Sprintf("read ip rule and ip -6 rule whole first, since a delete takes the first rule it matches, and stop where another rule of the same "+
-		"priority and protocol stands ahead of one of these: delete each at 5450 that reads from all iif LINK unreachable proto %[1]d, and then each "+
-		"at 5445 that reads from all to PREFIX lookup main proto %[1]d, and no other rule", proto)
+		"priority and protocol stands ahead of one of these: delete each at 5450 that reads from all iif LINK unreachable proto %[1]s, and then each "+
+		"at 5445 that reads from all to PREFIX lookup main proto %[1]s, and no other rule", proto)
 }
 
-// nameSwitchRules warns of the switch's rules a withdrawal for cause left, with the commands that open the host again: those for the
-// chains, where they stand, open nothing while a 5450 does. Rules that do not list it says how to find. Rules another process manages
-// are that process's, so it names none of them. The retries of a stop over the control socket do not warn again.
+// nameSwitchRules warns of the switch's rules a withdrawal for cause left, with the ways out (waysOut). Rules that do not list it says how to
+// find. Rules another process manages are that process's, so it names none of them. The retries of a stop over the control socket do not
+// warn again.
 func (r *Reconciler) nameSwitchRules(cause error) {
 	manager, ok := r.sw.(switchManager)
 	if !ok || cause == errStopped && r.rulesNamed || manager.switchManagedElsewhere() {
@@ -881,16 +891,42 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 		return
 	}
 	r.rulesNamed = true
-	ways := "with RANet3 stopped and no other instance running, "
-	if held, listErr := r.sw.holdsFallback(); held || listErr != nil {
-		ways += r.sw.form().fix + ", and then "
-	}
 	if err != nil {
-		slog.Warn("kernel could not list the rules of a kill switch that its stop may leave", "err", err,
-			"fix", ways+unlistedRules(r.table.Proto))
+		slog.Warn("kernel could not list the rules of a kill switch that its stop may leave", "err", err, "fix", r.waysOut(manager, unlistedRules(r.table.Proto), false))
 		return
 	}
-	slog.Warn("kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone", "rules", rules, "fix", ways+fix)
+	slog.Warn("kernel is leaving the rules of a kill switch, and a 5450 refuses the host's traffic also once the chains are gone", "rules", rules, "fix", r.waysOut(manager, fix, false))
+}
+
+// openByHand stands ahead of the commands that open the host
+const openByHand = "to open the host by hand, once no other instance runs, "
+
+// waysOut gives an operator the ways past a switch that a stop leaves, each named by what it is for. rules deletes its rules, empty where
+// none stands, and unread says that nobody could tell who manages it. The way that keeps the host closed comes first wherever the next
+// start can take what stands: a start takes marked chains with their rules, to go on with them or, where it asks for no switch, to delete
+// them, and rules alone only where it asks for the switch and runs a pass. A node that is down does not, and is to leave the host open.
+func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) string {
+	chains := r.sw.form().fix
+	stand, older := manager.switchChains()
+	switch {
+	case !stand && rules != "" && r.table.writesFallback() && r.enabled.Load():
+		return "start RANet3 again, which takes these rules over, or " + openByHand + rules
+	case !stand && rules != "":
+		return openByHand + rules
+	case older && !unread:
+		return "once no other instance runs, " + pastUnmarked(rules, chains)
+	}
+	return "start RANet3 again, which takes the switch over, deletes it where its file asks for none or the node is down, or says why it leaves it, or " +
+		openByHand + rulesThenChains(rules, chains)
+}
+
+// pastUnmarked gives an operator the two ways past chains no start takes, an older version's. The one that keeps the host closed deletes the
+// chains alone, since a 5450 beside them goes on refusing the host's traffic until the next start takes it over. Without one it has a gap,
+// which it names.
+func pastUnmarked(rules, chains string) string {
+	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over: " + chains +
+		". Until that start has written the switch a rule at 5450 keeps the host closed, and where none stands the host is open. To open the host instead, " +
+		rulesThenChains(rules, chains)
 }
 
 // mayLeaveSwitchRules is whether a rule of the switch this process manages, or
@@ -917,11 +953,24 @@ func (r *Reconciler) tellUnread(fix string) string {
 	form, cause := r.switchForm(), exitFailure(r.switchUnread)
 	if r.unreadPasses++; r.unreadPasses > 1 && cause != r.unreadTold {
 		r.unreadTold = cause
-		const both = "once no other instance runs, delete its rules and only then its chains, since each refuses the host's traffic without the other and no later start takes the rules away once the chains are gone: "
-		warnFallbackLeft(fallbackForm{where: form.where, fix: both + fix + ", and then " + form.fix}, r.switchUnread)
+		warnFallbackLeft(fallbackForm{where: form.where, fix: openByHand + rulesThenChains(fix, form.fix)}, r.switchUnread)
 	}
 	return fmt.Sprintf("find who manages the kill switch, %s: %s", form.where, cause)
 }
+
+// rulesThenChains tells an operator to run the commands rules and then the commands chains, which opens the host, and the second alone where
+// rules is empty, since none stands. A start that asks for no switch takes marked chains without a rule and leaves rules without a chain, so
+// the other order can end in a host that stays refused, and so can chains that go beside a rule no command deletes.
+func rulesThenChains(rules, chains string) string {
+	if rules == "" {
+		return "delete its chains alone, since no rule of it stands: " + chains
+	}
+	return "delete its rules and only then its chains, since each refuses the host's traffic without the other, and once the chains are gone a start that asks for no switch leaves the rules: " +
+		rules + thenChains + chains
+}
+
+// thenChains stands between the commands for the rules and those for the chains
+const thenChains = ", and then, once no rule of it stands, "
 
 // letSwitchGo lets the switch go behind a pass or a withdrawal under a
 // capability that asks for none, unless one waits that does, for which SetTable
