@@ -200,9 +200,12 @@ func TestUseExitMovesTheNodeOnceAPassAppliedTheTable(t *testing.T) {
 	}
 	waits := publishWant{sids: publishRefuses, mtu: 1320, owed: true}
 	v.want(t, "before any pass", waits)
-	v.decided(t, v.settle(before, nil))
+	// the command reads reports beside the loop, so a report read is not yet one the tun was judged by, and publish judges it here
+	v.settle(before, nil)
+	v.publish()
 	v.want(t, "after a pass on the older table", waits)
-	v.decided(t, v.settle(table.ExitChange(), func(r *kernel.ExitReport) { r.Switch = kernel.ExitSwitchNotHolding }))
+	v.settle(table.ExitChange(), func(r *kernel.ExitReport) { r.Switch = kernel.ExitSwitchNotHolding })
+	v.publish()
 	v.want(t, "after a pass that left out the kill switch", waits)
 	select {
 	case got := <-answer:
@@ -506,7 +509,8 @@ func TestExitCommandByTheSegmentsInForceInterruptsNothing(t *testing.T) {
 		if v.refused || v.steersTo() != 1 {
 			t.Errorf("%s: as the table goes out the tun refuses a default %t and steers to %d segments, want it to go on", step.kind, v.refused, v.steersTo())
 		}
-		v.decided(t, v.settle(table.ExitChange(), func(r *kernel.ExitReport) { r.RouteError = "the write failed" }))
+		v.settle(table.ExitChange(), func(r *kernel.ExitReport) { r.RouteError = "the write failed" })
+		v.publish()
 		if got := v.steersTo(); got != 1 {
 			t.Errorf("%s: behind a failed pass the tun steers to %d segments, want 1", step.kind, got)
 		}
@@ -805,6 +809,27 @@ func TestExitCommandBehindALongReloadStartsNothing(t *testing.T) {
 	if len(v.tables) != 0 || v.stored(t) != nil {
 		t.Error("the late command reached the reconciler or the record")
 	}
+}
+
+// The end of the wait alone has a command answer that its change is not in place yet, with a caller that stays and no pass on its table.
+func TestExitCommandAnswersAtTheEndOfItsWait(t *testing.T) {
+	v := verbOf(t, publishExitOf("near", "none", "near", "far"))
+	v.follow(t)
+	const left = 2 * time.Second
+	asked := time.Now().Add(left - control.ExitWait)
+	answer := v.ask(func() (control.Result, error) {
+		return v.c.chooseExit(context.Background(), "exit use", exitAsked("far"), asked)
+	})
+	table := v.taken(t)
+	if detail := v.answered(t, answer, control.ExitWaits, "saved"); !strings.Contains(detail, "The change is not in place yet, ") {
+		t.Errorf("the command says %q, want it to say that the change is not in place yet", detail)
+	}
+	if early := time.Until(asked.Add(control.ExitWait)); early > 0 {
+		t.Errorf("the command answered %v ahead of the end of its wait", early)
+	}
+	// the change goes on past the answer
+	v.settle(table.ExitChange(), verifies(table))
+	v.until(t, "the change to take place", func(exit control.ExitStatus) bool { return exit.Verified })
 }
 
 // A turn that a reload keeps from the kill switch finds one gone that an earlier turn deleted, so a change that asks for none is in place.

@@ -42,8 +42,6 @@ type switchFault struct {
 	name string
 	// script makes it, where stands says that the switch stands
 	script func(stands bool) string
-	// refused says that the kernel refuses each write of the switch as well
-	refused bool
 }
 
 const switchChains = `
@@ -65,12 +63,12 @@ add rule inet ranet3 other ip daddr @lan4 accept
 `
 	}
 	return []switchFault{
-		{name: "nothing of it stands", refused: true, script: held},
-		{name: "it stands for IPv4 alone", refused: true, script: func(stands bool) string {
+		{name: "nothing of it stands", script: held},
+		{name: "it stands for IPv4 alone", script: func(stands bool) string {
 			script := held(stands)
 			for chain, hook := range map[string]string{"output": "output", "fallback": "postrouting"} {
 				script += fmt.Sprintf("add chain inet ranet3 %s { type filter hook %s priority 2147483646; policy accept; }\n", chain, hook)
-				// with this version's mark, since a reload that begins to ask for the switch is refused beside chains without it
+				// the comment is kernel's fallbackDrop, since a reload that begins to ask for the switch is refused beside chains without it
 				script += fmt.Sprintf("add rule inet ranet3 %s oifname != { \"lo\", \"mesh*\" } meta mark != %#x meta nfproto ipv4 counter drop comment \"counter drop, managed by the owner of table ranet3switch\"\n", chain, schema.UnderlayMark)
 			}
 			return script

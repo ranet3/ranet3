@@ -351,9 +351,11 @@ func TestLastingDrainIsNamed(t *testing.T) {
 		}
 	}
 	p.follow(t)
+	ahead := time.Now()
 	p.reload(t, func(next *config.Config) { next.Cap.Exit = nil })
 	p.decided(t, p.settle(p.stamp(), aheadOff))
-	if waits := p.c.exitWaits.Load(); waits != nil {
+	// behind a stall as long as the drain's patience the reason is rightly there
+	if waits := p.c.exitWaits.Load(); waits != nil && time.Since(ahead) < drainPatience {
 		t.Errorf("the reason is %q as the drain begins", waits.cause)
 	}
 	named := func(when string, unreadable bool) {

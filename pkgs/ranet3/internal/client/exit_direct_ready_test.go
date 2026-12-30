@@ -6,6 +6,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"strings"
@@ -23,6 +24,7 @@ func TestExitDirectReady(t *testing.T) {
 	refused := errors.New("final table refused")
 	unjudged := errors.New("config: this node stopped before the reconciler had judged the reload's cap.table")
 	detail := errors.New("additional table error")
+	wrapped := func(cause error) error { return fmt.Errorf("final cap.table: %w", cause) }
 	for _, tc := range []struct {
 		name    string
 		answer  chan error
@@ -47,6 +49,8 @@ func TestExitDirectReady(t *testing.T) {
 			answer: ready(errors.Join(kernel.ErrTableLeft, detail)),
 			want:   errors.Join(unjudged, kernel.ErrTableLeft, detail),
 		},
+		{name: "wrapped stop reply", answer: ready(wrapped(kernel.ErrStopping)), want: errors.Join(unjudged, wrapped(kernel.ErrStopping))},
+		{name: "wrapped table left reply", answer: ready(wrapped(kernel.ErrTableLeft)), want: errors.Join(unjudged, wrapped(kernel.ErrTableLeft))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := directFinal(t, tc.answer, tc.atOffer, false)
@@ -83,6 +87,9 @@ func TestExitDirectReady(t *testing.T) {
 				}
 				if h.c.serving.Load() != h.run.oldView {
 					t.Error("an unjudged reply changed the serving state")
+				}
+				if h.run.back != nil {
+					t.Error("an unjudged reply left the old table's answer outstanding")
 				}
 				want["err"] = tc.want.Error()
 			}

@@ -180,7 +180,8 @@ func TestSweepWaitsForASessionThatLeftBeforeIt(t *testing.T) {
 	}
 }
 
-// a sweep takes the peer of each session it refuses off the mesh as it returns, ahead of any close, that of a live session and that of one a redial was already closing
+// a sweep has the peer of each session it refuses off the mesh as it returns, ahead of the closes it hands back
+// that holds for a live session and for one whose close a redial began before and has not ended
 func TestSweepTakesAClosingSessionsPeerOffTheMesh(t *testing.T) {
 	set, _ := revokingSet()
 	set.trust = adoptedTrust{refuseAll}
