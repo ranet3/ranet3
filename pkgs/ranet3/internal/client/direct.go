@@ -47,7 +47,7 @@ type direct struct {
 	interfaceOf func(string) (*net.Interface, error)
 	interfaceAt func(int) (*net.Interface, error)
 	addressesAt func(*net.Interface) ([]net.Addr, error)
-	// oneHolder is whether a session loses an IPv4 address that a second interface of this host takes too, as on darwin, which then sends from either
+	// oneHolder is whether no session has an IPv4 address that two interfaces of this host hold, as on darwin, which then sends from either
 	oneHolder bool
 	// takePayload is (*netstack.Peer).TakePayload, which a test replaces
 	takePayload func(peer *netstack.Peer) bool
@@ -507,21 +507,27 @@ func (d *direct) stateOf(link directLink) linkState {
 	}) {
 		return linkGone
 	}
-	if d.oneHolder && link.address.Is4() {
-		holders := 0
-		for _, other := range d.client.networkState().IPv4.Links {
-			if slices.ContainsFunc(other.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == link.address }) {
-				holders++
-			}
-		}
-		if holders > 1 {
-			return linkGone
-		}
+	if d.twiceHeld(d.client.networkState().IPv4, link.address) {
+		return linkGone
 	}
 	if iface.Flags&net.FlagUp == 0 {
 		return linkDown
 	}
 	return linkUp
+}
+
+// twiceHeld reports whether address is one oneHolder rules out, since two interfaces of family hold it
+func (d *direct) twiceHeld(family kernel.NetworkFamily, address netip.Addr) bool {
+	if !d.oneHolder || !address.Is4() {
+		return false
+	}
+	holders := 0
+	for _, link := range family.Links {
+		if slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == address }) {
+			holders++
+		}
+	}
+	return holders > 1
 }
 
 // sourceHeld is SourceHeld for the session of a, and what it finds gone has ended a or that session by the time it returns
@@ -639,7 +645,7 @@ func (d *direct) host() handoff.Host {
 	return without(d.whole(view), view.cfg.Link.Direct.Excludes)
 }
 
-// whole is host by view, with the interfaces link.direct.exclude matches
+// whole is host by view, with the interfaces link.direct.exclude matches, which count as holders of an address too
 func (d *direct) whole(view *servingState) handoff.Host {
 	network := d.client.networkState()
 	host := handoff.Host{
@@ -656,7 +662,8 @@ func (d *direct) whole(view *servingState) handoff.Host {
 		out := handoff.Family{Default: family.Default.Interface}
 		for _, link := range family.Links {
 			if _, ok := linkInterface(d.interfaceOf, link.Name); ok {
-				out.Links = append(out.Links, handoff.Link{Name: link.Name, Prefixes: link.Prefixes})
+				prefixes := slices.DeleteFunc(slices.Clone(link.Prefixes), func(prefix netip.Prefix) bool { return d.twiceHeld(family, prefix.Addr()) })
+				out.Links = append(out.Links, handoff.Link{Name: link.Name, Prefixes: prefixes})
 			}
 		}
 		return out
