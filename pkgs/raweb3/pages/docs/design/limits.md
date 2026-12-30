@@ -1808,8 +1808,9 @@ key of their own. Each takes about 0.2 MB with 1 receive worker and 0.4 MB with
   hold, since a send on the socket all sessions share cannot name one of them.
   After 2 failures the node prefers another of its addresses, where it has one.
   A session ends as a second interface takes its IPv4 address.
-- On Linux a session on an IPv6 address keeps to its interface among the routes
-  of the lowest metric alone. Its source address holds in any case.
+- On Linux a session on an IPv6 address keeps to its interface only among the
+  best routes to the other address, those of the longest prefix and then of the
+  lowest metric. Its source address holds in any case.
 - A UDP datagram from port 29584 to port 29584 of a node's own overlay address
   that comes over a session is taken as one of an exchange. No application on
   that host gets it.
