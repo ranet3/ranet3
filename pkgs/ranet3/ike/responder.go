@@ -122,7 +122,8 @@ type ResponderConfig struct {
 	// nil leaves such a send lost, as any other that fails at this host
 	SourceHeld func() bool
 
-	// Excluded reports whether an Attempt leaves each request unanswered that comes in on the interface with index, zero for one the hub cannot name
+	// Excluded reports whether an Attempt begins no handshake with a request that comes in on the interface with index, zero for one the hub cannot name
+	// on Linux a handshake that began goes on wherever its messages come in
 	// nil answers on every interface
 	Excluded func(index int) bool
 

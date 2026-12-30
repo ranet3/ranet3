@@ -382,7 +382,8 @@ datagrams from port 29584 to port 29584, in IP packets of 1280 octets at most,
 which every session carries. They follow RFC 7296 and the `cap.crypto` lists as
 any handshake does, and the Child SA of the exchange carries no packet. The IKE
 SA takes no rekey, follows its peer to no other address and ends 20 seconds
-after `IKE_AUTH`. Its `IKE_AUTH` messages carry the Vendor ID
+after `IKE_AUTH`. A reload whose `cap.crypto` lists leave out a cipher, PRF or
+`kex` entry of it ends it at once. Its `IKE_AUTH` messages carry the Vendor ID
 `ranet3.com link address` in place of
 [`ranet3.com peer address`](#the-address-a-peer-sees), under the same conditions
 and of the same length.
@@ -398,7 +399,7 @@ the two, 3 for an end with no place for the attempt and 4 for any other refusal.
 Behind a 0 follow the entry the answering end chose from the list, the entry of
 its own address and a secret of 48 random octets. A second question ends the IKE
 SA with `INVALID_SYNTAX`, and so does any request but a liveness check, a Delete
-and an `IKE_FOLLOWUP_KE`. That one draws the `STATE_NOT_FOUND` of
+of the IKE SA and an `IKE_FOLLOWUP_KE`. That one draws the `STATE_NOT_FOUND` of
 [RFC 9370 section 2.2.4](https://www.rfc-editor.org/rfc/rfc9370.html#section-2.2.4),
 and the IKE SA goes on.
 
@@ -436,9 +437,15 @@ message under the keys of the handshake comes:
   at a higher major version falls outside this bound.
 - An attempt has one handshake, and ahead of it at most one request whose key
   exchange group is refused. Each copy of that request draws the refusal again
-  until the attempt ends, with the exchange at the latest.
+  until the handshake begins or the attempt ends, which it does with the
+  exchange at the latest. Another request in a refused group draws nothing and
+  ends the attempt. Where a reload permits the group in between and a copy of
+  the refused request then arrives ahead of the corrected one, the handshake
+  begins with that copy and the attempt fails.
 - A repeat of the answered request draws the answer again within the octets of
-  the repeats, that notification aside, and at most 20 times.
+  the repeats, that notification aside, and at most 20 times. On Linux it does
+  so on an [interface left out](../routing.md#interfaces-left-out) too, since a
+  handshake that began on a permitted interface goes on there.
 - A message of the handshake from another address or port, or to another address
   of this end, draws nothing and moves nothing.
 - A node answers one attempt of another node at a time, and the next one 10
@@ -601,12 +608,15 @@ once the last check could no longer move the session.
 The answer to a check is judged in this order:
 
 1. One that does not decode, or that holds `INVALID_SYNTAX`, ends the IKE SA, as
-   it does for any request.
+   it does for any request. That notification does not count beside a critical
+   payload this end does not support, since
+   [RFC 7296 section 2.5](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.5)
+   has such a message rejected.
 2. A `COOKIE2` with other data than the one sent, or with an SPI, closes the IKE
    SA. RFC 4555 section 3.7 says "If the values do not match, the IKE_SA MUST be
    closed."
 3. Any other error, one RANet3 does not know included, ends the check, which
-   moves nothing.
+   moves nothing. A critical payload this end does not support counts as one.
 4. An answer without the `COOKIE2` that was sent closes the IKE SA too. That is
    a rule of this check, not of the RFC.
 5. While the check can move the session, an answer from another address than the
