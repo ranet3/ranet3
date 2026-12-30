@@ -1018,6 +1018,10 @@ type Reconciler struct {
 	// this one let its own go and claims none, so no line of this one calls it
 	// its own and no pass changes its rules, the pass's goroutine's
 	switchElsewhere bool
+	// switchUnread says the claim ahead of the pass's listing of the rules failed,
+	// so that listing can lack rules of the switch that stand (enterSwitch), the
+	// pass's goroutine's
+	switchUnread bool
 	// sourcesLeft says a pass in mode off has found 5405 or 5435 beside rules
 	// of a switch it leaves alone, and leaves them too to its end
 	sourcesLeft bool
@@ -2324,9 +2328,9 @@ func (r *Reconciler) settleSwitch(report *ExitReport) {
 	if !report.AskedKnown || report.Asked || r.sw == nil || report.Switch != "" {
 		return
 	}
-	// A pass that came to no rule or failed to write one keeps the chains beside a rule of the switch that stands, since without them no
-	// later start knows that rule for this version's and it stays.
-	if (!report.RulesJudged || report.RuleError != "") && r.mayLeaveSwitchRules() {
+	// A pass that came to no rule, failed to write one or could not claim the switch ahead of its listing keeps the chains beside a rule
+	// of the switch that stands, since without them no later start knows that rule for this version's and it stays.
+	if (!report.RulesJudged || report.RuleError != "" || r.switchUnread) && r.mayLeaveSwitchRules() {
 		return
 	}
 	report.Switch, report.SwitchError = r.guardedClear()
