@@ -192,7 +192,7 @@ func TestFallbackRulesDeleteKeepsWhatA5450ThatStandsLetsOut(t *testing.T) {
 
 // A rule of another writer ahead of one of the switch's, which Linux would delete in its place, stays, and so does the switch's, also
 // where a copy of that one stands ahead of both. Behind such a 5450 the 5445 of its family stay too. The warning gives no command for
-// that family, since one would take the other writer's rule.
+// that family, since one would take the other writer's rule, and says so.
 func TestFallbackRulesDeleteLeavesARuleAheadOfTheSwitchs(t *testing.T) {
 	rules := killedRules(true)
 	for _, hidden := range []Rule{
@@ -220,12 +220,39 @@ func TestFallbackRulesDeleteLeavesARuleAheadOfTheSwitchs(t *testing.T) {
 					plat.deleteFallbackRules()
 					holdsExactly(t, conn, want)
 					text := said.String()
-					if strings.Count(text, rulesLeftLine) != 1 || !strings.Contains(text, errRuleAhead.Error()) || strings.Contains(text, "fix=") {
-						t.Errorf("the delete logged %q, want one warning with %q and no command", text, errRuleAhead)
+					const none = "ip rule and ip -6 rule list them and the other rules ahead of them, which a delete would take in their place"
+					if strings.Count(text, rulesLeftLine) != 1 || !strings.Contains(text, errRuleAhead.Error()) || !strings.Contains(text, `fix="`+openByHand+none+`"`) {
+						t.Errorf("the delete logged %q, want one warning with %q and %q in place of a command", text, errRuleAhead, none)
 					}
 				})
 			}
 		}
+	}
+}
+
+// Where another writer's rule stands ahead in IPv4 and the kernel keeps the 5450 of IPv6, the warning has the commands for IPv6 and says that
+// IPv4 has none, since whoever runs them still has IPv4 closed.
+func TestFallbackRulesDeleteNamesTheFamilyWithoutACommand(t *testing.T) {
+	said := logged(t)
+	plat, conn := killedKernel(DefaultProtocol, killedRules(true))
+	refusal := Rule{Family: FamilyIPv4, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}
+	conn.held = slices.Insert(conn.held, 0, lookalikes(plat, refusal)["an inverted copy"])
+	conn.refuse = func(rule DumpedRule) bool { return rule.Family == FamilyIPv6 }
+	plat.deleteFallbackRules()
+	text := said.String()
+	if n := strings.Count(text, rulesLeftLine); n != 1 || !strings.Contains(text, errRuleAhead.Error()) || !strings.Contains(text, unix.EPERM.Error()) {
+		t.Errorf("the delete warned of the rules it leaves %d times, want once with %q and %q:\n%s", n, errRuleAhead, unix.EPERM, text)
+	}
+	for _, part := range []string{
+		`fix="` + openByHand + "ip -6 rule del priority 5450 protocol 155 iif lo unreachable",
+		"but no command for those of family ipv4, since a delete would take another rule that stands ahead of one of them",
+	} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the warning lacks %s:\n%s", part, text)
+		}
+	}
+	if strings.Contains(text, "ip -4 rule del ") {
+		t.Errorf("the warning gives a command that takes the other writer's rule:\n%s", text)
 	}
 }
 
@@ -281,37 +308,8 @@ func TestFallbackRulesDeleteReadsTheOrderAheadOfADelete(t *testing.T) {
 	}
 }
 
-// The commands that delete the switch's rules are those of a listing alone: none for a rule it does not show, and none for a family with
-// a 5450 that nobody names, which would stand without its 5445. The other family keeps its own.
-func TestSwitchRulesGetNoCommandAListingDoesNotCarry(t *testing.T) {
-	plat, conn := killedKernel(DefaultProtocol, killedRules(true))
-	before, err := plat.dumpRules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var named []Rule
-	for _, rule := range plat.switchRules(before) {
-		if rule.Family == FamilyIPv6 || rule.Priority == priorityOwnPastMesh {
-			named = append(named, rule)
-		}
-	}
-	const inIPv4, inIPv6 = "ip -4 rule del priority 5445 protocol 155 to 192.0.2.0/24 lookup main", "ip -6 rule del priority 5450 protocol 155 iif lo unreachable"
-	if fix := plat.deleteCommands(before, named); strings.Contains(fix, "ip -4 ") || !strings.Contains(fix, inIPv6) {
-		t.Errorf("with a 5450 in IPv4 that nobody names the commands are %q, want those of IPv6 alone", fix)
-	}
-	gone := plat.ruleMessage(Rule{Family: FamilyIPv4, Priority: priorityOwnPastMesh, To: schema.MustPrefix("192.0.2.0/24"), Table: schema.TableMain})
-	conn.held = slices.DeleteFunc(conn.held, func(held []byte) bool { return bytes.Equal(held, gone) })
-	now, err := plat.dumpRules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fix := plat.deleteCommands(now, plat.switchRules(before)); fix == "" || strings.Contains(fix, inIPv4) || !strings.Contains(fix, inIPv6) {
-		t.Errorf("with one 5445 gone the commands are %q, want them without that rule's", fix)
-	}
-}
-
-// A delete that cannot read the rules, at once or ahead of its first delete, takes none and says so. Of the rules a listing showed before,
-// it says how to find them and gives no command.
+// A delete that cannot read the rules, at once or ahead of its first delete, takes none and says so. It says how to find them, since the
+// chains are gone by then and no later line of the start tells of a rule under its own protocol, and gives no command.
 func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -334,8 +332,8 @@ func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 			if strings.Contains(said.String(), "rule del ") {
 				t.Errorf("the warning gives a command with the rules unread:\n%s", said)
 			}
-			if c.line == rulesLeftLine && !strings.Contains(said.String(), unlistedRules(DefaultProtocol)) {
-				t.Errorf("the warning does not say how to find the rules it leaves:\n%s", said)
+			if !strings.Contains(said.String(), `fix="`+openByHand+unlistedRules(DefaultProtocol)+`"`) {
+				t.Errorf("the warning does not say how to find the rules it leaves, and that their delete opens the host:\n%s", said)
 			}
 		})
 	}

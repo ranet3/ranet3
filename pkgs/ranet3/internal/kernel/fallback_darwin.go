@@ -240,7 +240,14 @@ func unreadRoutes(err error) error {
 // at the keys of overlay. No rule stands beside them, so the protocol names
 // nothing.
 func deleteLeftFallback(_ *SwitchOwner, _ uint8, overlay []schema.Prefix) (fallbackForm, error) {
-	return rejectsForm, deleteRejects(runningKernel{}, slices.Concat(rejectKeys, overlayKeys(overlay)))
+	return deleteLeftRejects(runningKernel{}, overlay)
+}
+
+// deleteLeftRejects is deleteLeftFallback on host
+func deleteLeftRejects(host Host, overlay []schema.Prefix) (fallbackForm, error) {
+	form := rejectsForm
+	form.fix = opensHost + form.fix
+	return form, deleteRejects(host, slices.Concat(rejectKeys, overlayKeys(overlay)))
 }
 
 // deleteRejects deletes the routes of the rejects' shape on host's lo0 at keys

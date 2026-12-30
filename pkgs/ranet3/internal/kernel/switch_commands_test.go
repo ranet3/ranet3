@@ -88,7 +88,8 @@ func stopsBehindEach(t *testing.T, left handedSwitch, words ...string) {
 			way = open
 		}
 		// the process that said so has ended, and what failed for it does not fail for the next
-		k.failClaim, k.failRules, k.failDelRule, k.managed, k.elsewhere = nil, nil, nil, false, false
+		// and what it knew of an older version's chains or held for a reload ends with it
+		k.failClaim, k.failRules, k.failDelRule, k.managed, k.elsewhere, k.seen, k.reserved = nil, nil, nil, false, false, false, false
 		commands, stand := byHand(k, way, words...), len(k.switchRulesHeld())
 		if k.fallback != nil {
 			stand += 3

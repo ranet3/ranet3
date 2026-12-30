@@ -897,8 +897,9 @@ func refusalsUnder(dumped []DumpedRule, err error, proto uint8) (fallbackForm, e
 // 0, and where err left the rules unread. A rule ahead of 5450 can still take
 // that traffic, as an exit's own does. A kernel without policy rules holds none
 // and answers EOPNOTSUPP (rtnetlink_rcv_msg in net/core/rtnetlink.c). The
-// form's fix deletes a rule only where dumped holds no other that the delete
-// matches, since Linux takes the first, and lists the rules everywhere else.
+// form's fix deletes a rule, and says that this opens the host, only where
+// dumped holds no other that the delete matches, since Linux takes the first,
+// and lists the rules everywhere else.
 func refusalsAmong(dumped []DumpedRule, err error, own uint8) (fallbackForm, error) {
 	form := fallbackForm{where: fmt.Sprintf("policy rules of priority %d", priorityRefused), fix: fmt.Sprintf("ip -4 rule show priority %d && ip -6 rule show priority %[1]d", priorityRefused)}
 	switch {
@@ -908,6 +909,7 @@ func refusalsAmong(dumped []DumpedRule, err error, own uint8) (fallbackForm, err
 		return form, fmt.Errorf("the policy rules could not be read, so one may still refuse the host's traffic: %w", err)
 	}
 	var rules, fix []string
+	opens := ""
 	for _, held := range dumped {
 		rule := Rule{Family: held.Family, Priority: priorityRefused, IIF: linuxLoopback, action: actionUnreachable}
 		if held != rule.dumped(held.Protocol) || own != 0 && held.Protocol == own {
@@ -922,12 +924,14 @@ func refusalsAmong(dumped []DumpedRule, err error, own uint8) (fallbackForm, err
 		if matched := slices.DeleteFunc(slices.Clone(dumped), func(other DumpedRule) bool { return !deleteMatches(other, held) }); len(matched) > 1 {
 			name += " (a delete of it can take another rule)"
 			command = fmt.Sprintf("ip -%s rule show priority %d", version, rule.Priority)
+		} else {
+			opens = openByHand
 		}
 		rules, fix = append(rules, name), append(fix, command)
 	}
 	if len(rules) == 0 {
 		return form, nil
 	}
-	form.fix = strings.Join(slices.Compact(fix), " && ")
+	form.fix = opens + strings.Join(slices.Compact(fix), " && ")
 	return form, foreignRefusal{text: "the host's traffic is refused where no rule ahead takes it, by " + strings.Join(rules, " and ")}
 }

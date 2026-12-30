@@ -405,7 +405,7 @@ func (r *Reconciler) clearFallback() (ExitSwitch, string) {
 			opens := openByHand
 			if form.keys != nil {
 				// the fix for darwin's rejects begins with a start
-				opens = "to open the host, "
+				opens = opensHost
 			}
 			form.fix = opens + form.fix
 			warnFallbackLeft(form, err)
@@ -905,6 +905,9 @@ func (r *Reconciler) nameSwitchRules(cause error) {
 
 // openByHand stands ahead of the commands that open the host
 const openByHand = "to open the host by hand, once no other instance runs, "
+
+// opensHost stands ahead of the ways to delete darwin's rejects, the first of which is a start
+const opensHost = "to open the host, "
 
 // waysOut gives an operator the ways past a switch that a stop leaves, each named by what it is for. rules deletes its rules, empty where
 // none stands, and unread says that nobody could tell who manages it. The way that keeps the host closed comes first wherever the next
