@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -372,6 +373,45 @@ func TestLossByADirectClaimIsRepeated(t *testing.T) {
 			f.want("the claim", f.updateBehind(f.direct, tc.ahead, 4, 0), "direct 6")
 			wantHop(t, f.Speaker, f.key, nil)
 			f.want("a minute of passes", f.repeats(), "3 direct 6", "6 direct 6", "12 direct 6", "24 direct 6")
+		})
+	}
+}
+
+// The last ordinary route is lost while the link of the direct neighbor costs infinity, so nobody asks that neighbor then. The repeats go to it as to every other
+// one with a route whose Hellos arrive, but not while a direct route carries the packets.
+func TestRepeatsReachADirectNeighborOfInfiniteCost(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hears, carried bool
+	}{
+		{"it hears this node again ahead of the first", true, false},
+		{"it hears this node in none of them", false, false},
+		{"another direct route carries the packets", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDirectLoss(t)
+			second := addDirectPath(t, f.Speaker, "second", f.direct.identity).state
+			second.addr = f.linkLocal
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.update(f.transit, 5, 96)
+			f.advertiseTo(f.stale, f.key, true, *f.now)
+			f.update(f.stale, 5, 200)
+			f.update(f.direct, 4, 0)
+			*f.now = f.now.Add(seqnoRequestSuppress)
+			f.direct.ihuHoldExpiry = neighborHoldNow() - 1
+			f.want("the loss", f.update(f.transit, 5, MetricInfinity), "stale 6")
+			want := []string{"3 direct 6", "3 stale 6", "3 transit 6", "6 direct 6", "6 stale 6", "6 transit 6",
+				"12 direct 6", "12 stale 6", "12 transit 6", "24 direct 6", "24 stale 6", "24 transit 6"}
+			if tc.hears {
+				f.direct.ihuHoldExpiry = neighborHoldNow() + time.Hour
+			}
+			if tc.carried {
+				f.update(second, 5, 0)
+				wantHop(t, f.Speaker, f.key, second)
+				want = slices.DeleteFunc(want, func(ask string) bool { return strings.HasSuffix(ask, "direct 6") })
+			}
+			f.want("a minute of passes", f.repeats(), want...)
 		})
 	}
 }

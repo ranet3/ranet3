@@ -853,10 +853,14 @@ func (s *Speaker) retryStarvedLocked(now time.Time) []sendAction {
 			if !n.alive {
 				continue
 			}
-			if n.direct != nil {
-				continue // see retryDirectLocked
-			}
 			if s.routes.route(n, retry.key) == nil {
+				continue
+			}
+			if n.direct != nil {
+				// retryDirectLocked knows of no loss that began while this link cost infinity
+				if !s.carried(retry.key) {
+					actions = s.askDirect(actions, n, retry.key, retry.routerID, retry.seqno, now)
+				}
 				continue
 			}
 			if !s.allowAsk(n, retry.key, retry.routerID, retry.seqno, now) {
