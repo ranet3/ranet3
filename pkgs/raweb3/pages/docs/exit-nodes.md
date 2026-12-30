@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-28
+updated: 2026-12-30
 order: 50
 ---
 
@@ -57,14 +57,15 @@ than any `/0`, so wherever it is installed it wins over every `/0` exit by
 longest prefix, whatever the metric, and Babel no longer chooses among exits.
 The lower half, `0.0.0.0/1` or `::/1`, also contains its family's zero address,
 so a Mac in [mode 2](routing.md#choosing-the-exit), in a family the tun holds an
-overlay address of, installs it as the 7 members of the zero-free cover it
-contains, which leave that address to the host's own default. In mode 3 it
-declines the half, and in a family the tun holds no overlay address of it scopes
-the half to the tun, as [routing](routing.md#the-zero-free-cover-on-macos)
-gives. A node that does advertise both halves of a family is still listed by
-`ranet3 exit list`, as an exit for that family. It egresses as an exit does, and
-so does a node advertising a split such as four `/2`s, since each of those
-prefixes [counts as a default](routing.md#routes-that-count-as-a-default).
+overlay address of, installs it as the members of the zero-free cover it
+contains, 7 in IPv4 and 9 in IPv6, which leave that address to the host's own
+default. In mode 3 it declines the half, and in a family the tun holds no
+overlay address of it scopes the half to the tun, as
+[routing](routing.md#the-zero-free-cover-on-macos) gives. A node that does
+advertise both halves of a family is still listed by `ranet3 exit list`, as an
+exit for that family. It egresses as an exit does, and so does a node
+advertising a split such as four `/2`s, since each of those prefixes
+[counts as a default](routing.md#routes-that-count-as-a-default).
 
 [The zero-free cover](routing.md#the-zero-free-cover-on-macos) gives which `/0`
 a Mac under [`cap.exit`](configuration-reference.md#capexit) takes and how it

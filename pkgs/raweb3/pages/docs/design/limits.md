@@ -530,8 +530,10 @@ live, after `cap.table.grace`, while the mesh's defaults are retracted, in mode
 with the utun. Under the kill switch it meets the rejects of
 [the kill switch on macOS](#the-kill-switch-on-macos) instead, with the costs
 that section gives. A family the tun holds no overlay address of is left out of
-the mode, its routes scoped to the utun as in mode off, so its traffic stays on
-the host's own routes, and `status --long` names it.
+the mode, its routes scoped to the utun as in mode off, and `status --long`
+names it. Its traffic stays on the host's own routes under
+`fallback = "uplink"`. Under the kill switch the rejects, which hold both
+families, refuse its unbound traffic.
 
 macOS refuses a route out of an interface that holds no address of the route's
 family, scoped or not, with `ENETUNREACH`
