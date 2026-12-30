@@ -31,6 +31,7 @@ let
   inherit (import ../common/daemon.nix { inherit lib cfg options; })
     generated
     exitDefault
+    exitRefused
     etcName
     configPath
     controlSocket
@@ -45,6 +46,7 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       exitDefault
+      exitRefused
       {
         assertion = cfg.openFirewall -> generated;
         message = "networking.ranet3.openFirewall reads the port from settings, which a configFile set by hand replaces.";
