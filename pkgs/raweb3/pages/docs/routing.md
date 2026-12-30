@@ -1637,11 +1637,13 @@ this run last stood it, and one the pass cannot read or whose write is refused.
 It logs `kernel leaves its sourced filter as it found it while the node is down`
 at `warn`, and again only where the `reason` changed, the filter was whole or
 the node ran in between. A filter an earlier run left, which this one has not
-stood, it leaves with no such line. An ordinary stopped pass whose withdrawal
-fails, as where it cannot read who manages the kill switch, ends there and is
-retried, so a deleted filter stays away at least until one succeeds. The put
-back moves no policy rule and no route. The next running pass writes whatever is
-missing.
+stood, it leaves with no such line. Each pass decides anew, so the next one, at
+the latest the periodic one, tries a refused write again where the filter still
+counts as deleted by another writer and as this run's. An ordinary stopped pass
+whose withdrawal fails, as where it cannot read who manages the kill switch,
+ends there and is retried, so a deleted filter stays away at least until one
+succeeds. The put back moves no policy rule and no route. The next running pass
+writes whatever is missing.
 
 A stopped pass is not an ordinary one where it judges a
 [reload that hands the reconciler `cap.table`](reloading.md#captable) or puts
