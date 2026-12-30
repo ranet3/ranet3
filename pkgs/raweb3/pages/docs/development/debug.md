@@ -1251,9 +1251,10 @@ for the request checks.
 
 For a pending reload the node sets the status first, then emits the deferred
 `daemon.reload` before releasing the lock. The initial event names the file in
-`path` and reports `state=pending`. It carries neither `err` nor `applied`. Only
-this event carries `state`. For this request only a later successful completion
-can supply `applied`.
+`path` and reports `state=pending`. It carries neither `err` nor `applied`.
+Beside this event only that of an applied reload whose saved exit choice did not
+end carries `state`, which reads `applied`. For this request only a later
+successful completion can supply `applied`.
 
 If shutdown leaves the proposed table of a pending reload unjudged, the outcome
 records the stop in `err` without a `stage` or a `trust.refused` event for the

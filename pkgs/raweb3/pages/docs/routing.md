@@ -1115,10 +1115,13 @@ path is the one asked for. A change waits:
 - on macOS, while a route of the mesh stays at a key of the kill switch, since
   one that replaces it is not in yet
 - on macOS, while a pass leaves out a route of the mesh for want of an address
-  that `cap.table` asks for and the tun does not hold, or finds that one it left
-  out so had taken the place of one the mesh needs. The tun then refuses what
+  that `cap.table` asks for and the tun does not hold. The tun then refuses what
   the host sends to the internet in both families, for as long as macOS refuses
   that address
+- on macOS, while a route of the mesh with a source prefix in which neither the
+  tun nor `cap.table` has an address has displaced a piece of the cover or of a
+  route the new exit needs, and no other route of the daemon holds that piece.
+  The tun then refuses the same traffic, for as long as that lasts
 - while the kill switch cannot be written or does not read back as written.
   `kernel.exit.fallback` then gives the switch as `not holding` with the reason
 - after an answer that the state before a refused reload

@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-28
+updated: 2026-12-30
 order: 40
 ---
 
@@ -236,8 +236,10 @@ The unit sets no `User`, so the daemon runs as root with only those
 capabilities. A `configFile` set by hand gets no `CAP_NET_BIND_SERVICE`, so its
 `link.port` has to be 1024 or above.
 
-The module refuses 3 configurations at evaluation:
+The module refuses 4 configurations at evaluation:
 
+- `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
+  which the daemon [refuses as well](configuration-reference.md#capexit).
 - `openFirewall` with a `configFile` set by hand, because the module reads the
   port from `settings`.
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
@@ -542,8 +544,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/org.nixos.ranet3.plist
 A reboot does it as well, since macOS clears `/var/run` as it starts and the
 daemon makes the directory afresh.
 
-The daemon keeps the flag `ranet3 down` writes, the exit `ranet3 exit use` saves
-in `exit`, `trust.store` and `babel.json`, as
+The daemon keeps the flag `ranet3 down` writes, the choice `ranet3 exit use` or
+`ranet3 exit clear` saves in `exit`, `trust.store` and `babel.json`, as
 [the state directory](#the-state-directory) describes each, in `/var/db/ranet3`,
 its default state directory on macOS, and makes the directory at mode 0700 the
 first time, which leaves the job no `--state-dir` to pass.
@@ -577,8 +579,10 @@ activation, a rollback among them, can ask again even with the same files. An
 activation never meets a [pending reload](reloading.md#a-pending-reload): only
 `cap.table.sourced` brings one, and a node on macOS refuses that key.
 
-The module refuses 2 configurations at evaluation:
+The module refuses 3 configurations at evaluation:
 
+- `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
+  which the daemon [refuses as well](configuration-reference.md#capexit).
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
   module links it to.
 - `--control ""` in `extraArgs`, which leaves the activation's reload nothing to
