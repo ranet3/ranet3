@@ -172,9 +172,19 @@ func (p *netlinkPlatform) deleteCommands(all []DumpedRule, rules []Rule) string 
 			version = "6"
 		}
 		if rule.Priority == priorityRefused {
-			selector = "iif " + rule.IIF + " unreachable"
+			selector = "iif " + shellWord(rule.IIF) + " unreachable"
 		}
 		commands = append(commands, fmt.Sprintf("ip -%s rule del priority %d protocol %d %s", version, rule.Priority, p.table.Proto, selector))
 	}
 	return strings.Join(commands, " && ")
+}
+
+// shellWord is text as one word of a shell's command, in quotes where it holds
+// a character that a shell may read as its own
+func shellWord(text string) string {
+	const plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._@"
+	if strings.Trim(text, plain) == "" {
+		return text
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
