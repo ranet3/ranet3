@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-30
+updated: 2026-12-31
 order: 10
 ---
 
@@ -1346,12 +1346,14 @@ recorded in an `ike.send.failed` event.
 
 The errors the third row limits are `INVALID_MAJOR_VERSION`,
 `UNSUPPORTED_CRITICAL_PAYLOAD` and `NO_PROPOSAL_CHOSEN`, sent in the clear to a
-request that no IKE SA protects. Each of them ends the exchange. A `COOKIE`, an
-`INVALID_KE_PAYLOAD` and an `IKE_SA_INIT` response that carries the handshake
-forward are outside the limit: an initiator goes on after each of them, and one
-source that spends the limit cannot stop another's dial. A `COOKIE` is 69 IKE
-octets, no larger than the request it answers. It is the defense against a flood
-of `IKE_SA_INIT` requests that
+request that no IKE SA protects. None of them ends the handshake of a RANet3
+initiator or takes it further: they are not authenticated, so it goes on sending
+and waiting as if none had come. A `COOKIE`, an `INVALID_KE_PAYLOAD` and an
+`IKE_SA_INIT` response that carries the handshake forward are outside the limit:
+an initiator goes on after each of them, and one source that spends the limit
+cannot stop another's dial. A `COOKIE` is 69 IKE octets, no larger than the
+request it answers. It is the defense against a flood of `IKE_SA_INIT` requests
+that
 [RFC 7296 section 2.6](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.6)
 gives a responder. An `INVALID_KE_PAYLOAD` is 1 IKE message of 38 octets
 answering a request of at least 102 octets, and it gives its half-open slot back
@@ -1802,8 +1804,8 @@ them is taken from what configured dials and their answers have.
 | Hello interval on a direct session                              | 2 seconds, whatever `cap.babel.hello`             | A link lost without a sign on this host is found after 7 seconds                                                |
 
 The number of direct sessions has no other bound than those 1,024 nodes. Each
-takes about 0.2 MB with 1 receive worker and 0.4 MB with 8. The Babel speaker
-keeps at most 64 routes over each.
+takes about 0.2 MB with 1 receive worker. The Babel speaker keeps at most 64
+routes over each.
 
 - Two nodes with a configured session between them stay on it, on a link they
   share too.

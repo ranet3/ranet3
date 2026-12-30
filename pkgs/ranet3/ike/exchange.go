@@ -149,7 +149,7 @@ func higherVersion(budget *Budget, send func([]byte, transport.Endpoint) error, 
 	return true
 }
 
-// statelessErrors is the one limit, that of a Budget aside, on the error notifies this node sends in the clear, from no IKE SA, that end the exchange: INVALID_MAJOR_VERSION, UNSUPPORTED_CRITICAL_PAYLOAD and NO_PROPOSAL_CHOSEN
+// statelessErrors is the one limit, that of a Budget aside, on the error notifies this node sends in the clear, from no IKE SA, that refuse the exchange: INVALID_MAJOR_VERSION, UNSUPPORTED_CRITICAL_PAYLOAD and NO_PROPOSAL_CHOSEN
 // RFC 7296 section 2.21.4: "A node needs to limit the rate at which it will send messages in response to unprotected messages."
 // section 2.6.1: "There are two common reasons why the initiator may have to retry the IKE_SA_INIT exchange: the responder requests a cookie or wants a different Diffie-Hellman group than was included in the KEi payload."
 // COOKIE and INVALID_KE_PAYLOAD, the two answers an initiator retries after, are outside it, so one source that spends it cannot stop another's dial
