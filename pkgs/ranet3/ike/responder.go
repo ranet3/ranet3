@@ -288,8 +288,13 @@ func (r *Responder) Serve(ctx context.Context, onSession func(*Session, Accepted
 					r.noteHandshakeFailure(datagram.Endpoint, err)
 					return
 				}
-				// the half-open place goes only now, so whatever onSession counts the session under takes over from it without a gap
-				defer r.leaveHalfOpen(datagram.Endpoint.AddrPort().Addr())
+				source := datagram.Endpoint.AddrPort().Addr()
+				if r.cfg.Budget == nil {
+					r.leaveHalfOpen(source)
+				} else {
+					// the place goes behind the callback, so whatever that counts the session under takes over from the Budget without a gap
+					defer r.leaveHalfOpen(source)
+				}
 				if accepted.take != nil {
 					accepted.take(session, accepted)
 					return

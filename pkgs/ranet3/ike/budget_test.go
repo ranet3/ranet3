@@ -467,6 +467,36 @@ func TestCallerHoldsAHandshakeFromItsRequestOn(t *testing.T) {
 	}
 }
 
+// a responder without a Budget gives the half-open place back as the handshake ends, however long the callback that takes the session lasts
+func TestHalfOpenPlaceEndsWithTheHandshakeWithoutABudget(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		near, far := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+		m := newMesh(t, []netip.Addr{near}, []netip.Addr{far})
+		h := serveMesh(t, m, func(*ResponderConfig) {})
+		held := func() int {
+			synctest.Wait()
+			h.responder.mu.Lock()
+			defer h.responder.mu.Unlock()
+			return h.responder.halfOpen
+		}
+		// the harness's callback waits for room here
+		h.sessions <- nil
+		s, _ := openScriptedOn(t, h, m.mux(near, far), ikeOffer(), nil, false)
+		if got := held(); got != 1 {
+			t.Fatalf("a handshake under way holds %d places, want 1", got)
+		}
+		s.authenticate(1, 1)
+		if got := held(); got != 0 {
+			t.Errorf("%d places are held before the callback returned, want none", got)
+		}
+		<-h.sessions
+		s.accepted(1, 0)
+		if got := held(); got != 0 {
+			t.Errorf("%d places are held once the callback returned, want none", got)
+		}
+	})(t)
+}
+
 // a session is half-open for the sum until the callback that takes it returned, so whatever that counts it under takes over without a gap
 func TestHalfOpenPlaceLastsUntilTheSessionIsTaken(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
