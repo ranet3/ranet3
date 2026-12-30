@@ -174,7 +174,7 @@ func (r *Responder) Attempt(pair transport.Pair, key TagKey) (*Attempt, error) {
 }
 
 // Serve answers one handshake, after at most one correction of its key exchange group, and returns the session it led to
-// until a tagged request comes, it repeats the octet as the peer's dial repeats that request
+// until a tagged request comes, it repeats the octet as the peer's dial repeats that request, up to linkOctets in all
 // one from an interface the responder's Excluded names counts as none, since the peer's next copy can come in on another
 // once ctx ends it answers nothing more, those already queued included, and the pair is expected no more before a handshake under way ends
 // a handshake whose last answer went to the socket ahead of that leads to its session all the same and without an error, since the peer may hold it
@@ -200,8 +200,9 @@ func (a *Attempt) Serve(ctx context.Context) (*Session, Accepted, error) {
 			if err := a.open(); err != nil {
 				return nil, Accepted{}, cmp.Or(ctx.Err(), err)
 			}
-			opened++
-			reopens.Reset(retransmitDelay(requestTimeout, opened))
+			if opened++; opened < linkOctets {
+				reopens.Reset(retransmitDelay(requestTimeout, opened))
+			}
 		case request := <-a.expected.Unclaimed():
 			if ctx.Err() != nil {
 				return nil, Accepted{}, ctx.Err()
