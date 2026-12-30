@@ -105,11 +105,14 @@ func (p *netlinkPlatform) deleteSwitchRule(rule Rule) error {
 // still manages the switch and may run no pass. It leaves every other rule.
 // Where a 5450 stays, its family's 5445 stay too, since without them it would
 // also refuse this node's own prefixes and the carve-outs. It warns of each of
-// the switch's rules it leaves.
+// the switch's rules it leaves, with the ways to delete what then stands
+// (standingSwitchRules). Where they do not list, it says how to find them, since
+// the start takes one it finds later under p's protocol as told of
+// (refusalsUnder).
 func (p *netlinkPlatform) deleteFallbackRules() {
 	all, err := p.dumpRules()
 	if err != nil {
-		warnFallbackRulesUnlisted(err)
+		warnFallbackRulesUnlisted(err, "fix", openByHand+unlistedRules(p.table.Proto))
 		return
 	}
 	var gone, left []Rule
@@ -135,8 +138,7 @@ func (p *netlinkPlatform) deleteFallbackRules() {
 		return
 	}
 	// by a listing of its own, since another writer can have changed the rules behind the first
-	now, err := p.dumpRules()
-	fix := p.deleteCommands(now, left)
+	_, fix, err := p.standingSwitchRules()
 	if err != nil {
 		errs, fix = append(errs, err), unlistedRules(p.table.Proto)
 	}
@@ -147,26 +149,22 @@ func (p *netlinkPlatform) deleteFallbackRules() {
 	slog.Warn("kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic", attrs...)
 }
 
-func warnFallbackRulesUnlisted(err error) {
-	slog.Warn("kernel could not list the policy rules to find those of a kill switch an earlier instance may have left", "err", err)
+func warnFallbackRulesUnlisted(err error, more ...any) {
+	slog.Warn("kernel could not list the policy rules to find those of a kill switch an earlier instance may have left", append([]any{"err", err}, more...)...)
 }
 
-// deleteCommands gives the commands that delete the switch's rules in their
-// order, none for one that all does not list. It gives none for a family where
-// another rule of all stands ahead of one of them, or where all lists a 5450
-// that is not among them, since a command there would take that rule or leave a
-// 5450 without its 5445.
+// deleteCommands gives the commands that delete rules, the switch's rules that
+// all lists of one family or of both, in their order. It gives none for a family
+// where another rule of all stands ahead of one of them, since a command there
+// would take that rule or leave a 5450 without its 5445.
 func (p *netlinkPlatform) deleteCommands(all []DumpedRule, rules []Rule) string {
 	hidden := map[Family]bool{}
 	for _, rule := range rules {
 		hidden[rule.Family] = hidden[rule.Family] || p.ruleAhead(all, rule)
 	}
-	for _, held := range p.switchRules(all) {
-		hidden[held.Family] = hidden[held.Family] || held.Priority == priorityRefused && !slices.Contains(rules, held)
-	}
 	var commands []string
 	for _, rule := range rules {
-		if hidden[rule.Family] || !slices.Contains(all, rule.dumped(p.table.Proto)) {
+		if hidden[rule.Family] {
 			continue
 		}
 		version, selector := "4", "to "+rule.To.String()+" lookup main"

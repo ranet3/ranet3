@@ -286,6 +286,20 @@ func TestDarwinDeleteFallbackTakesTheRejectsAlone(t *testing.T) {
 	}
 }
 
+// The start with no reconciler that cannot take the rejects away says that its
+// advice opens the host, as a pass does
+func TestDarwinDeleteFallbackSaysThatItsAdviceOpensTheHost(t *testing.T) {
+	host := &switchHost{t: t, unread: unix.ENOMEM}
+	form, err := deleteLeftRejects(host, nil)
+	if !errors.Is(err, unix.ENOMEM) {
+		t.Fatalf("the start's delete answered %v, want %v", err, unix.ENOMEM)
+	}
+	line := saidOf(t, warnsOfLeft, func() { warnFallbackLeft(form, err) })
+	if want := `to open the host, start ranet3 with cap.exit fallback = `; !strings.Contains(line, `fix="`+want) {
+		t.Errorf("the start said\n%s\nwant its fix to begin with %q", line, want)
+	}
+}
+
 // A route on lo0 with the rejects' flags and gateway that carries RTF_HOST and
 // RTF_WASCLONED as well, as XNU's clone of a route does, or RTF_IFSCOPE, is no
 // reject or hold of ranet3's: the start with no reconciler deletes none of

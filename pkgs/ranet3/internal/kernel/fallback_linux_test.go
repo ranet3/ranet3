@@ -1158,7 +1158,8 @@ func TestNetlinkFallbackTableListsAsNftsOwnAndOutlivesItsWriter(t *testing.T) {
 
 // A listing that failed leaves open whether a rule at 5450 refuses the host's traffic, but for the answer of a kernel that has no
 // policy rules. Of those listed, only the shape a pass writes counts, and not under the pass's own protocol. The fix is the delete of each
-// rule named, but a listing where the delete can take another rule and where the rules were not read, and the error then says why.
+// rule named, behind words that it opens the host, but a listing where the delete can take another rule and where the rules were not read,
+// and the error then says why.
 func TestRefusalsAmongListedRules(t *testing.T) {
 	const own, other = 99, 155
 	marked := refusalOf(FamilyIPv4, linuxLoopback)
@@ -1179,11 +1180,12 @@ func TestRefusalsAmongListedRules(t *testing.T) {
 		says, fix string
 	}{
 		"its own protocol and another shape": {[]DumpedRule{ours4, marked.dumped(other)}, nil, own, "", showsAll},
-		"another protocol":                   {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, own, refused + name6, delete6},
-		"any protocol":                       {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, 0, refused + name4 + "99 and " + name6, delete4 + " && " + delete6},
+		"another protocol":                   {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, own, refused + name6, openByHand + delete6},
+		"any protocol":                       {[]DumpedRule{ours4, marked.dumped(other), theirs6}, nil, 0, refused + name4 + "99 and " + name6, openByHand + delete4 + " && " + delete6},
 		"another rule the delete matches": {[]DumpedRule{marked.dumped(other), theirs4, theirs6}, nil, own,
-			refused + name4 + "155 (a delete of it can take another rule) and " + name6, shows + " && " + delete6},
-		"rules that were not read": {nil, unix.ENOBUFS, own, "the policy rules could not be read, so one may still refuse the host's traffic: " + unix.ENOBUFS.Error(), showsAll},
+			refused + name4 + "155 (a delete of it can take another rule) and " + name6, openByHand + shows + " && " + delete6},
+		"another rule each delete matches": {[]DumpedRule{marked.dumped(other), theirs4}, nil, own, refused + name4 + "155 (a delete of it can take another rule)", shows},
+		"rules that were not read":         {nil, unix.ENOBUFS, own, "the policy rules could not be read, so one may still refuse the host's traffic: " + unix.ENOBUFS.Error(), showsAll},
 	} {
 		if form, err := refusalsAmong(tc.listed, tc.err, tc.own); exitFailure(err) != tc.says || form.fix != tc.fix {
 			t.Errorf("%s answers %v with the fix %q, want %q with %q", name, err, form.fix, tc.says, tc.fix)
