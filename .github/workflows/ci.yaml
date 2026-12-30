@@ -4,7 +4,7 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!test-macos-exit*"]
   pull_request:
   workflow_dispatch:
 
