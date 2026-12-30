@@ -312,7 +312,7 @@ func TestPayloadAloneMarksASession(t *testing.T) {
 	}
 }
 
-// a node can hold a direct session with each other node that has a key of its own, and each end of one takes less than the bound here
+// a node can hold a direct session with each of the 1,024 nodes its table has room for, and each end of one takes less than the bound here
 // the neighbor it is to the speaker is not in that
 func TestDirectSessionsHoldBoundedMemory(t *testing.T) {
 	// the runtime takes stacks in whole spans, so what one session alone seems to take varies by more than half

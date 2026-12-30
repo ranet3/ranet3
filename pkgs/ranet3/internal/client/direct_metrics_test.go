@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"regexp"
@@ -151,19 +152,36 @@ func TestMetricsCountEachAttemptOnce(t *testing.T) {
 				if !maps.Equal(results, want) || series != len(stopResults)+2+len(endingCauses) {
 					t.Errorf("%s counts %v in %d series, want %v", n.id, results, series, want)
 				}
-				ended := make(map[string]int)
-				for _, event := range recorded(n.events, "handoff.attempt.ended") {
-					ended[event.Attrs["result"]]++
+				other := map[*directNode]*directNode{near: far, far: near}[n]
+				// open is how many attempts of each role began and have not ended, as the events go by
+				ended, open := make(map[string]int), make(map[string]int)
+				for _, event := range n.events.Recorded(func(kind, _ string, _ []slog.Attr) bool { return strings.HasPrefix(kind, "handoff.attempt.") }, 0) {
+					role, result := event.Attrs["role"], event.Attrs["result"]
+					if event.Peer != directPath(other.id, n.id) {
+						t.Errorf("%s has an event of an attempt with %s", n.id, event.Peer)
+					}
+					if event.Kind == "handoff.attempt.started" {
+						open[role]++
+						continue
+					}
+					if open[role]--; open[role] < 0 {
+						t.Errorf("%s has an end as %s ahead of the start in the role %s", n.id, result, role)
+					}
+					// near alone asks, but for the attempt of far that gives way
+					if want := ikeRole(n == near || result == stopResults[byCrossing]); role != want {
+						t.Errorf("%s has an end as %s in the role %s, want %s", n.id, result, role, want)
+					}
+					ended[result]++
 				}
-				started := len(recorded(n.events, "handoff.attempt.started"))
 				for result, count := range ended {
-					if started -= count; results[result] != count {
+					if results[result] != count {
 						t.Errorf("%s has %d ends as %s in the events", n.id, count, result)
 					}
 				}
 				delete(results, resultTurnedAway)
-				if started != 0 || len(ended) != len(results) {
-					t.Errorf("%s has %d starts more than ends in the events, which are %v", n.id, started, ended)
+				maps.DeleteFunc(open, func(_ string, count int) bool { return count == 0 })
+				if len(open) != 0 || len(ended) != len(results) {
+					t.Errorf("%s has the ends %v in the events, and %v began and never ended", n.id, ended, open)
 				}
 			}
 		}))
