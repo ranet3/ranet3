@@ -57,7 +57,7 @@ type followModel struct {
 	check *modelCheck
 	// doubt says whether a doubt of at is open, and askedIn whether it was as the request outstanding, which is no check of waiting, started
 	doubt, askedIn bool
-	// heard is the place the last request from elsewhere came from while the end did not follow
+	// heard is the place the last request from elsewhere came from
 	heard  int
 	places []transport.Endpoint
 	events []string
@@ -98,13 +98,12 @@ func (m *followModel) sweep() {
 
 func (m *followModel) request(from int) {
 	m.sweep()
+	if from != m.at {
+		m.heard = from
+	}
 	switch {
 	case !m.follows:
-		if from == m.at {
-			break
-		}
-		m.heard = from
-		if !m.doubt {
+		if from != m.at && !m.doubt {
 			m.doubt = true
 			m.record("doubted", m.at, m.places[from].String())
 		}
@@ -179,7 +178,7 @@ func (m *followModel) answer(from int, holds string) (taken, forged bool) {
 // the model: a fresh request from a new place names it, one from the place the session sends to drops the name, and only an answer from the named place to a check that went nowhere else moves the session
 // the dialing end follows only while its NAT is none, which an observation sets and a change of the network takes back, and the answering end always follows
 // a session that does not follow opens a doubt at a fresh request from a place it does not send to, and the answer to a request other than such a check that started since ends it, and so does a move once the session follows, and nothing else does either
-// a view reads the place the last such request came from while the doubt is open, and none otherwise
+// a view reads the place the last such request came from while the doubt is open, also once the session follows, and none otherwise
 // RFC 7296 section 2.23: "dynamic address update should only be done in response to a new packet"
 // and: "A host behind a NAT SHOULD NOT do this type of dynamic address update"
 // RFC 4555 section 3.7: "By default, the return routability check SHOULD be done before updating the IPsec SAs"

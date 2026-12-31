@@ -213,7 +213,10 @@ func TestEndsThatMovedMeetInOneSession(t *testing.T) {
 		{"the end that answered moves, and both reach the other", bravoMoves, true, true, movedEndsMeet},
 		{"the end that answered moves, and it alone reaches the other", bravoMoves, false, true, bothGiveUp},
 		{"the end that answered moves, and neither reaches the other", bravoMoves, false, false, bothGiveUp},
-		{"the end that dialed moves, and both reach the other", func(m *roamingMesh) { m.move(m.alpha) }, true, true, 0},
+		{"the end that dialed moves, and both reach the other", func(m *roamingMesh) {
+			m.move(m.alpha)
+			m.followed(m.bravo, m.alpha)
+		}, true, true, 0},
 		{"both move at once, and both reach the other", bothMove, true, true, movedEndsMeet},
 		{"both move at once, and the end that dialed alone reaches the other", bothMove, true, false, movedEndsMeet},
 		{"both move at once, and the end that answered alone reaches the other", bothMove, false, true, movedEndsMeet},
