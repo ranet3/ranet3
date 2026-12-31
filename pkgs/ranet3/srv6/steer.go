@@ -31,6 +31,9 @@ type Policy struct {
 	// Path is in the order the packet visits, so an operator writes the
 	// waypoints and then the exit.
 	Path []netip.Addr
+	// Capture has the reconciler lead what the host sends to To into the tun.
+	// The table steers alike without it.
+	Capture bool
 	// name is the line a diagnostic prints, built once so a report costs no
 	// formatting per read.
 	name string
@@ -101,6 +104,9 @@ type Steer struct {
 	// Via is the segments the packet visits, in that order, so an operator
 	// writes the waypoints and then the exit.
 	Via []schema.Addr `yaml:"via" json:"via" toml:"via"`
+	// Capture has the kernel send what this host sends to To into the mesh,
+	// where it would take a route of the host's own shorter than To.
+	Capture bool `yaml:"capture,omitempty" json:"capture,omitempty" toml:"capture,omitempty"`
 }
 
 // policy is the entry as the dataplane takes it, the block's source filled in
@@ -114,7 +120,7 @@ func (s Steer) policy(fallback schema.Addr) Policy {
 	for _, hop := range s.Via {
 		path = append(path, hop.Addr)
 	}
-	return Policy{From: s.From.Prefix, To: s.To.Prefix, Source: source.Addr, Path: path}
+	return Policy{From: s.From.Prefix, To: s.To.Prefix, Source: source.Addr, Path: path, Capture: s.Capture}
 }
 
 // SteerTable is an immutable snapshot. A nil table has no entries or default.

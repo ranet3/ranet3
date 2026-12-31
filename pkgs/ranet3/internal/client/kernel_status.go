@@ -51,6 +51,8 @@ type Reconciler struct {
 	SwitchConflict func() error
 	// SegmentsChanged wakes mode 3 after the local SID table changes
 	SegmentsChanged func()
+	// CaptureChanged wakes it once the list of captured steer entries is another
+	CaptureChanged func()
 	// Network wakes it for a change of the host's network
 	Network func(kernel.NetworkChange)
 	// Endpoints wakes it for a change of the addresses the underlay sends to
@@ -83,6 +85,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Leave:           routes.LeaveTable,
 		SwitchConflict:  routes.SwitchConflict,
 		SegmentsChanged: routes.SegmentsChanged,
+		CaptureChanged:  routes.CaptureChanged,
 		Network:         routes.NetworkChanged,
 		Endpoints:       routes.EndpointsChanged,
 		Rules:           routes.DerivedRules,

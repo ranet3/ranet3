@@ -58,6 +58,7 @@ func (c *Client) exitReported(cfg *config.Config) bool {
 // needs the routes too, so a change to that which failed keeps the tun closed.
 // The caller holds reloadMu, and a reload still pending is its own.
 func (c *Client) publishExit(read exitRead) {
+	c.drainLeaving(read)
 	if c.awaitsNone() && (read.emptied || !read.report.Outdated && read.report.InPlace(read.change, false)) {
 		c.exitLeft = false
 		defer c.noteExit()
@@ -82,7 +83,7 @@ func (c *Client) publishExit(read exitRead) {
 		}
 		return
 	}
-	if c.awaitDrain(read.change) {
+	if c.awaitDrain(read) {
 		return
 	}
 	// A stop and a start have the tun take the same request again.
@@ -233,10 +234,11 @@ func (c *Client) growTUN(mtu int, steering *srv6.SteerTable) error {
 }
 
 // followExit finishes each publication a reload left waiting for the
-// reconciler, ends the choice a start without cap.exit found, and notes when
-// nothing of an exit is left, until ctx ends. It finishes the turn it is in, and
-// waits no longer for a reload that holds the lock, since the one that stopped
-// the node still has its end to record.
+// reconciler, lets go of the captured entries that leave, ends the choice a start
+// without cap.exit found, and notes when nothing of an exit is left, until ctx
+// ends. It finishes the turn it is in, and waits no longer for a reload that
+// holds the lock, since the one that stopped the node still has its end to
+// record.
 func (c *Client) followExit(ctx context.Context) {
 	for c.lockUntil(ctx) {
 		read := c.readExit()
@@ -265,11 +267,11 @@ func (c *Client) followExit(ctx context.Context) {
 	}
 }
 
-// followed reports that read settles the request, that the tun follows it and
-// that nothing of an exit is left to wait for, so that a later turn gives the
-// tun nothing. The caller holds reloadMu.
+// followed reports that read settles the request, that the tun follows it, that
+// nothing of an exit is left to wait for and that no captured entry leaves, so
+// that a later turn gives the tun nothing. The caller holds reloadMu.
 func (c *Client) followed(read exitRead) bool {
-	return (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone()
+	return (read.settles || read.emptied) && !c.steeringPending && !c.awaitsNone() && len(c.leaving) == 0
 }
 
 // publishDuring runs waits and publishes what the turns settle until it has

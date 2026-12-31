@@ -17,8 +17,11 @@ type deviceBefore struct {
 	resized  bool
 }
 
+// moveDevice marks the captured entries that the table of run lacks as leaving
+// ahead of that table, which publishReload can put in as well.
 func (c *Client) moveDevice(run *reloadRun) (refused, restoreErr error) {
 	tun := run.tun
+	c.leaveCaptured(tun.steering)
 	if tun.to == tun.from {
 		if run.table.final != nil && tun.tables {
 			run.device = deviceBefore{steering: c.Mesh.Steering(), saved: true}
@@ -35,6 +38,7 @@ func (c *Client) moveDevice(run *reloadRun) (refused, restoreErr error) {
 			}
 		}
 		c.Mesh.SetSteering(before.steering)
+		c.keepCaptured()
 		return refused, restoreErr
 	}
 	run.device = before
@@ -42,6 +46,7 @@ func (c *Client) moveDevice(run *reloadRun) (refused, restoreErr error) {
 }
 
 func (c *Client) restoreDevice(run *reloadRun) error {
+	defer c.keepCaptured()
 	before := run.device
 	run.device = deviceBefore{}
 	if !before.saved {

@@ -203,10 +203,14 @@ type Client struct {
 	// where carries is not empty. reloadMu guards it.
 	carriedAs string
 	// led says that the kernel can have sent the host's default into the tun since that last followed the mesh, by a table handed over or by
-	// what an earlier process left (ledBefore). drain is the tun's drain requested waits for once it is settled, nil where none is under
-	// way. reloadMu guards both.
+	// what an earlier process left (ledBefore). drain is the tun's drain requested waits for once it is settled, or an entry of leaving, nil
+	// where none is under way. reloadMu guards both.
 	led   bool
 	drain *tunDrain
+	// captured is the list of captured steer entries the reconciler derives its rules from, and leaving the entries out of it that the tun goes
+	// on steering by (capture.go). reloadMu guards leaving and orders the writers of captured.
+	captured atomic.Pointer[kernel.Captured]
+	leaving  []leavingEntry
 	// exitLeft says that the kernel can hold a route, a rule or the kill switch of an exit, by a table handed over or by what an earlier
 	// process left, with no report on a file without cap.exit since that showed none. reloadMu guards it.
 	exitLeft bool
@@ -601,6 +605,7 @@ func newClientWith(cfg *config.Config, requested exitSelection, privateKey trust
 	c.sessions.events = bus
 	c.sessions.trust = liveTrust{c}
 	c.startExit(cfg)
+	c.capture()
 	c.sessions.steering = mesh.Steering()
 	c.dropReported.Store(-int64(espDropReportInterval))
 	c.serving.Store(&servingState{cfg: cfg, index: x})
@@ -1002,6 +1007,7 @@ func (c *Client) KernelRuntime() kernel.Runtime {
 		LocalSID:      func(sid netip.Addr) bool { return c.Mesh.Segments().Holds(sid) },
 		Sessions:      c.LiveSessions,
 		LocalPorts:    func() (kernel.Ports, error) { return kernel.ParsePorts(Sysctl("net/ipv4/ip_local_port_range")) },
+		Captured:      c.capturedNow,
 		Sends:         c.liveSends,
 		Host:          c.host,
 		Events:        c.events,

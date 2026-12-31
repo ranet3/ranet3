@@ -502,6 +502,8 @@ func (c *Client) settle(run *reloadRun, err error) {
 		slog.Info(fmt.Sprintf("reload of %s that outlasted its wait for the reconciler is applied", run.path))
 	}
 	c.lateReload.Store(late)
+	// steering can have been started meanwhile
+	c.capture()
 	// What an earlier request owes waited for this reload to end.
 	c.publishExit(c.readExit())
 }

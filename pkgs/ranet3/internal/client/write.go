@@ -188,7 +188,7 @@ func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on
 		}
 		return c.enableReconciler(wait, on)
 	case control.SubsystemSteering:
-		c.Mesh.SetSteeringEnabled(on)
+		c.enableSteering(on)
 	}
 	return nil
 }
