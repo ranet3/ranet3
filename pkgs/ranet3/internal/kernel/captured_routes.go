@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // On a platform without policy rules, which darwin is, a captured entry is one
@@ -32,8 +34,17 @@ func (r *Reconciler) routedEntries(entries []CapturedEntry) []Route {
 }
 
 // withEntries is routes with those of the captured entries, each once beside an
-// equal one of the mesh's. A hold stays, as it answers ahead of them on linux.
+// equal one of the mesh's, and without the holds at or inside an entry, which
+// linux passes for it too. One inside the overlay stays, since 5110 answers
+// ahead of an entry there.
 func (r *Reconciler) withEntries(routes []Route) []Route {
+	if len(r.leads) == 0 {
+		return routes
+	}
+	routes = slices.DeleteFunc(routes, func(route Route) bool {
+		return route.Unreachable && !schema.InsideOverlay(route.Destination, r.rt.Overlay) &&
+			slices.ContainsFunc(r.leads, func(lead Route) bool { return encloses(lead.Destination, route.Destination) })
+	})
 	for _, lead := range r.leads {
 		if !slices.Contains(routes, lead) {
 			routes = append(routes, lead)

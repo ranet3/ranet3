@@ -116,6 +116,40 @@ func TestCapturedEntryIsARouteWithoutRules(t *testing.T) {
 	holds("behind the entries", inside, equal)
 }
 
+// A hold of the mesh at or inside an entry is out while the entry is there. One beside every entry stays, and so does one inside the overlay,
+// where an entry's destination holds that too.
+func TestRoutedEntryGoesAheadOfAHold(t *testing.T) {
+	inside := []netip.Prefix{capturedTargets[FamilyIPv4], prefix("203.0.113.64/26"), capturedTargets[FamilyIPv6], prefix("2001:db8:c:1::/64")}
+	stay := []netip.Prefix{prefix("198.51.100.0/24"), prefix("2001:db8:d::/48"), prefix("3fff:c:5::/48")}
+	c := newCapturedRoutesCase(t, coverAddresses...)
+	for _, destination := range slices.Concat(inside, stay) {
+		c.table.Set(netip.Prefix{}, destination, netstack.Unreachable)
+	}
+	check := func(step string, all bool) {
+		t.Helper()
+		held := c.k.snapshot()
+		for i, destination := range slices.Concat(inside, stay) {
+			want := all || i >= len(inside)
+			if got := slices.ContainsFunc(held, func(route Route) bool { return route.Unreachable && route.Destination == destination }); got != want {
+				t.Errorf("%s the kernel refuses %s %v, want %v", step, destination, got, want)
+			}
+		}
+	}
+	c.turn(t, "no entry", false)
+	check("with no entry", true)
+	c.take(append(slices.Clone(capturedAny), CapturedEntry{To: prefix("3fff::/16")})...)
+	c.turn(t, "the entries come", false)
+	check("with the entries", false)
+	for _, address := range append(slices.Clone(capturedInside), addr("203.0.113.65"), addr("2001:db8:c:1::1")) {
+		if !c.leads(address) {
+			t.Errorf("a send to %s does not go into the tun", address)
+		}
+	}
+	c.take()
+	c.turn(t, "the entries go", false)
+	check("behind the entries", true)
+}
+
 // The report carries a change only once no route of an entry it took out is left. A default that stays does not hold it back.
 func TestCapturedReportWaitsForItsOwnRoutes(t *testing.T) {
 	fault := errors.New("refused")
