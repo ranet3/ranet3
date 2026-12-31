@@ -477,6 +477,8 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	}
 	var rekeys sync.WaitGroup
 	defer func() {
+		// a view can hold the session past its end
+		s.endDoubt()
 		_ = s.mux.Close() // unblock pending exchanges before joining them
 		rekeys.Wait()
 		// a concurrent Close may mark the mux closed before its hook runs
