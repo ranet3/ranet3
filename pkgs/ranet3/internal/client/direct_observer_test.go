@@ -535,21 +535,31 @@ func TestAddressOfTwoInterfacesHasNoOuterAddress(t *testing.T) {
 	}
 }
 
-// the looks at an exclusion between the question and its answer hold for a public pair as for one on a link, so the attempt loses no address, ends as forbidden and sends nothing there
-// learn finds an address the excluded interface has itself, ahead of its look at the port of the other end, which nothing signs here, and pair finds one a NAT has by the interface behind it
+// an exclusion between the question and its answer holds for a public pair as for one on a link, so the attempt loses no address, ends as forbidden and sends nothing there
+// a list that comes then ends the attempt at once, and learn finds an address that moved to an interface the list matches already, ahead of its look at the port of the other end, which nothing signs here
 func TestExclusionAheadOfTheAnswerForbidsAPublicPair(t *testing.T) {
-	for name, holds := range map[string]bool{"a NAT has the address": false, "the interface has it": true} {
+	for name, test := range map[string]struct{ holds, moves bool }{
+		"a NAT has the address": {},
+		"the interface has it":  {holds: true},
+		"the address moves":     {holds: true, moves: true},
+	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			m := newNATMesh(t)
-			if holds {
+			if test.holds {
 				m.moves(t, m.near, "203.0.113.65/27", "203.0.113.9")
+			}
+			comes := func() { m.near.excludes("lan") }
+			if test.moves {
+				m.near.excludes("spare")
+				moved := map[string]fakeLink{"spare": m.near.links["lan"]}
+				comes = func() { m.setLinks(m.near, moved) }
 			}
 			m.flight = messageFlight
 			var came atomic.Bool
 			m.within(func() {
 				m.passed = func(message exchangeMessage) {
 					if directSteps[stepQuestion+1].is(message, m.near) && came.CompareAndSwap(false, true) {
-						m.near.excludes("lan")
+						comes()
 					}
 				}
 			})
@@ -566,8 +576,8 @@ func TestExclusionAheadOfTheAnswerForbidsAPublicPair(t *testing.T) {
 				t.Errorf("the end counts %d attempts at a public address and sent %d datagrams there", public, crossed)
 			}
 			chosen := recorded(m.far.events, "handoff.public.chosen")
-			if want := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.65"), m.near.port).String(); len(chosen) != 1 || (chosen[0].Attrs["other"] == want) != holds {
-				t.Errorf("the other end pairs with %+v, want the address of the interface: %t", chosen, holds)
+			if want := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.65"), m.near.port).String(); len(chosen) != 1 || (chosen[0].Attrs["other"] == want) != test.holds {
+				t.Errorf("the other end pairs with %+v, want the address of the interface: %t", chosen, test.holds)
 			}
 		}))
 	}
