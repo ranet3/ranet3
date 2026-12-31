@@ -91,7 +91,7 @@ type Doubt struct {
 	Since time.Time
 }
 
-// OpenDoubt reads the doubt the session has open, the zero Doubt for none
+// OpenDoubt reads the doubt the session has open, the zero Doubt for none and once Run has returned
 func (s *Session) OpenDoubt() Doubt {
 	s.seenMu.Lock()
 	defer s.seenMu.Unlock()
