@@ -47,9 +47,12 @@ func (h Host) Public(address netip.Addr) bool {
 		!slices.ContainsFunc(h.Near, func(p netip.Prefix) bool { return p.Contains(address) })
 }
 
+// Reachable reports whether another host can send to seen, where a peer saw this one.
+func (h Host) Reachable(seen netip.AddrPort) bool { return seen.Port() != 0 && h.global(seen.Addr()) }
+
 // outers is the outer addresses of this host that another one can reach
 func (h Host) outers() []Outer {
-	return slices.DeleteFunc(slices.Clone(h.Outer), func(o Outer) bool { return !h.global(o.Address.Addr()) })
+	return slices.DeleteFunc(slices.Clone(h.Outer), func(o Outer) bool { return !h.Reachable(o.Address) })
 }
 
 // publicLimit is when each attempt of the last publicWindow at a public address began, by the node it is with, whichever end asked.
