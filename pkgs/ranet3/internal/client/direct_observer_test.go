@@ -547,6 +547,28 @@ func TestExcludedInterfaceHidesNoOuterAddress(t *testing.T) {
 	})(t)
 }
 
+// a host names no outer address where an excluded interface has the local one too, in either family and whichever of the two comes first
+func TestExcludedHolderLeavesNoOuterAddress(t *testing.T) {
+	for _, second := range []string{"exchange", "wlan"} {
+		for excluded, want := range map[string]int{"spare": 2, "lan": 0, second: 0} {
+			t.Run(fmt.Sprintf("lan and %s without %s", second, excluded), bubble.Run(func(t *testing.T) {
+				m := newNATMesh(t)
+				m.near.direct.oneHolder = false
+				m.dual(m.near)
+				m.adds(t, m.near, "3fff:9::1", "3fff:8::7", "3fff:1:1::2")
+				links := maps.Clone(m.near.links)
+				links[second] = link(2, sharedLink, "192.168.1.2/24", "3fff:1:1::2/64")
+				m.setLinks(m.near, links)
+				m.near.excludes(excluded)
+				<-m.near.direct.observes(t.Context())
+				if outer := m.near.direct.host().Outer; len(outer) != want {
+					t.Errorf("the host has the outer addresses %+v, want %d", outer, want)
+				}
+			}))
+		}
+	}
+}
+
 // a host that sends from an IPv4 address of two interfaces by either of them, as darwin does, names none that a peer saw behind it
 func TestAddressOfTwoInterfacesHasNoOuterAddress(t *testing.T) {
 	for oneHolder, want := range map[bool]int{false: 1, true: 0} {
