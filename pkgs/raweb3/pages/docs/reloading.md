@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-28
+updated: 2026-12-31
 order: 70
 ---
 
@@ -771,6 +771,29 @@ the IKE SA's rekey with its Delete, and the Child SA's rekey. A Child SA that an
 earlier reload already left out keeps the delay it drew then, and can rekey
 before an IKE SA that a later reload left out. A reload that only adds
 transforms or kex entries, a joined entry among them, starts no rekey.
+
+A rekey under way can also hold the removed cipher for minutes, where only 1 end
+reloads, its own rekey of the Child SA is outstanding and the peer's answers are
+lost. The request offered the old cipher, so the peer cannot tell that the new
+lists leave it out, and traffic goes on under it in both directions. The old SA
+and the removed cipher then end at different times:
+
+- **The old SA is retired** when an answer arrives, 62 seconds after the first
+  request where 5 answers in a row are lost. Each end then takes late packets on
+  it for 5 seconds more. Where none arrives, the peer first sends its Delete 2
+  minutes after the rekey, and the reloaded end drops the old SA once that
+  Delete arrives. If it is lost, the reloaded end goes on sending on the old SA
+  until a repeat of it or an answer arrives, at most to the SA's lifetime, and
+  what the peer sends on the new SA is lost meanwhile.
+- **The cipher changes later.** The new SA still has the removed cipher, and the
+  forced rekey behind it brings a listed one, after a delay of up to
+  `cap.crypto.rekey.jitter`, 1 minute at the default. Where the reload leaves
+  out the Child SA's cipher alone, that is 62 to 122 seconds after the first
+  request with 5 answers lost, and about 2 to 3 minutes after it where the
+  peer's first Delete ends the wait and the request sent again behind it is
+  answered. Where it leaves out a transform of the IKE SA too, that SA rekeys
+  first, which adds its rekey and up to 1 more delay. Where the forced rekey
+  keeps failing, the new SA's lifetime ends it, 1 hour at the default.
 
 A forced rekey the peer refuses is retried on the backoff of
 `cap.crypto.rekey.retry` for as long as the lists leave the SA out. Once a later
