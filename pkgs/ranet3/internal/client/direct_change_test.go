@@ -519,11 +519,11 @@ func TestDocumentEndsASessionItForbids(t *testing.T) {
 // strongerKex is lists of cap.crypto that no session of these tests meets
 var strongerKex = ike.IKESuites{Kex: []string{"p384+mlkem1024"}, PQ: ike.PQPolicy{Kex: "required"}}
 
-// lists has the node go by suites, as a reload does
-func (n *directNode) lists(suites ike.IKESuites) {
+// lists has the node go by the lists of crypto, as a reload does
+func (n *directNode) lists(crypto ike.Crypto) {
 	n.sessions.publishAndRevoke(nil, func() {
 		cfg := *n.config()
-		cfg.Cap.Crypto = &ike.Crypto{IKE: suites}
+		cfg.Cap.Crypto = &crypto
 		n.serving.Store(&servingState{cfg: &cfg, index: n.index()})
 	})
 }
@@ -534,9 +534,9 @@ func TestReloadTakesTheRoutesAheadOfTheClose(t *testing.T) {
 		"a document": func(t *testing.T, m *directMesh, near *directNode) {
 			near.serves(signedIndex(t, append(m.records(), signedRecord(t, directThird, m.nodes[1].keys, nil))...))
 		},
-		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) { near.lists(strongerKex) },
+		"the lists": func(_ *testing.T, _ *directMesh, near *directNode) { near.lists(ike.Crypto{IKE: strongerKex}) },
 		"lists without its PRF": func(_ *testing.T, _ *directMesh, near *directNode) {
-			near.lists(ike.IKESuites{PRF: []string{"sha256"}})
+			near.lists(ike.Crypto{IKE: ike.IKESuites{PRF: []string{"sha256"}}})
 		},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
@@ -567,7 +567,7 @@ func TestListsStopASessionThatAlreadyCloses(t *testing.T) {
 		near.sessions.mu.Lock()
 		near.sessions.retire(directPath(far.id, near.id), live)
 		near.sessions.mu.Unlock()
-		go func() { near.lists(strongerKex); close(done) }()
+		go func() { near.lists(ike.Crypto{IKE: strongerKex}); close(done) }()
 		synctest.Wait()
 		if losses := near.speaker.registered()[0].losses; !slices.Equal(losses, []babel.LinkLoss{babel.SessionForbidden}) || live.direct.carries.Load() {
 			t.Errorf("the speaker was told %v, and payload is taken: %t", losses, live.direct.carries.Load())
@@ -642,15 +642,16 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 			m.sign(m.records()...)
 		}
 	}
-	lists := func(suites ike.IKESuites) func(m *directMesh) {
+	lists := func(crypto ike.Crypto) func(m *directMesh) {
 		return func(m *directMesh) {
-			for _, suites := range []ike.IKESuites{suites, {}} {
+			for _, crypto := range []ike.Crypto{crypto, {}} {
 				for _, n := range m.nodes {
-					n.lists(suites)
+					n.lists(crypto)
 				}
 			}
 		}
 	}
+	chacha := []string{"chacha20poly1305"}
 	for name, test := range map[string]struct {
 		forbids func(m *directMesh)
 		from    int
@@ -665,11 +666,12 @@ func TestReloadForAMomentEndsAnAttempt(t *testing.T) {
 			return records
 		})},
 		"a record": {forbids: signs(func(_ *directMesh, records []trustdoc.Node) []trustdoc.Node { return slices.Delete(records, 1, 2) })},
-		"the lists leave out the algorithm of the keys": {forbids: lists(ike.IKESuites{Sig: []string{"mldsa65"}})},
+		"the lists leave out the algorithm of the keys": {forbids: lists(ike.Crypto{IKE: ike.IKESuites{Sig: []string{"mldsa65"}}})},
 		// the handshake reads the lists itself, with the ones before back by then, so no attempt ends ahead of the answer to the proof, and at that one the end that answers has an exchange to end
-		"the lists leave out the key exchange": {forbids: lists(strongerKex), from: stepQuestion},
-		// a session would rekey, and an exchange has no rekey
-		"the lists leave out the cipher": {forbids: lists(ike.IKESuites{Cipher: []string{"chacha20poly1305"}}), from: stepQuestion, counts: stepLinkProved},
+		"the lists leave out the key exchange": {forbids: lists(ike.Crypto{IKE: strongerKex}), from: stepQuestion},
+		// a session would rekey either of its SAs, and an exchange has no rekey
+		"the lists leave out the cipher of the IKE SA":   {forbids: lists(ike.Crypto{IKE: ike.IKESuites{Cipher: chacha}}), from: stepQuestion, counts: stepLinkProved},
+		"the lists leave out the cipher of the Child SA": {forbids: lists(ike.Crypto{ESP: ike.ESPSuites{Cipher: chacha}}), from: stepQuestion, counts: stepLinkProved},
 		// ahead of the dial one end has no interface yet
 		"its interface is excluded": {from: stepQuestion + 2, forbids: func(m *directMesh) {
 			for _, n := range m.nodes {

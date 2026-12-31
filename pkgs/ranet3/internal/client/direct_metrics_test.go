@@ -200,7 +200,7 @@ func TestMetricsCountEachSessionOnce(t *testing.T) {
 		"no payload":                       {change: func(m *directMesh) { m.nodes[0].sent.Store(true); m.nodes[1].sent.Store(true) }, wait: 12 * time.Minute, near: "used", far: "used"},
 		"a configured session at this end": {change: func(m *directMesh) { m.nodes[0].configures(m.t, m.nodes[1]) }, wait: 5 * time.Second, near: "dropped", far: "unused"},
 		"lists without its PRF": {change: func(m *directMesh) {
-			m.nodes[0].lists(ike.IKESuites{PRF: []string{"sha256"}})
+			m.nodes[0].lists(ike.Crypto{IKE: ike.IKESuites{PRF: []string{"sha256"}}})
 			m.nodes[0].sessions.resuite()
 		}, wait: 5 * time.Second, near: "dropped", far: "unused"},
 		"a lost address": {change: func(m *directMesh) {

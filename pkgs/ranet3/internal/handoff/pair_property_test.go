@@ -121,6 +121,24 @@ func TestAddressesProperty(t *testing.T) {
 				ht.Fatal(fmt.Errorf("listed %v of %+v", listed, hosts[0]))
 			}
 		}
+		// an address can be on several interfaces, and the question has it from one of them
+		matched := make(map[string]bool)
+		for n := range 12 {
+			matched[fmt.Sprintf("eth%d", n)] = hegel.Draw(ht, hegel.WeightedBooleans(0.2))
+		}
+		some, every := false, false
+		for _, address := range listed {
+			on, off := false, false
+			for _, l := range slices.Concat(hosts[0].IPv4.Links, hosts[0].IPv6.Links) {
+				if slices.ContainsFunc(l.Prefixes, func(p netip.Prefix) bool { return p.Addr() == address && onNetwork(address, p, hosts[0].Overlay) }) {
+					on, off = on || matched[l.Name], off || !matched[l.Name]
+				}
+			}
+			some, every = some || on, every || !off
+		}
+		if got := a.Lists(func(link string) bool { return matched[link] }); got && !some || !got && every {
+			ht.Fatal(fmt.Errorf("the question with %v of %+v names an interface of %v: %t", listed, hosts[0], matched, got))
+		}
 
 		arrived, _ := answering.Admit(lower, false, 0)
 		chosen, ok := answering.Choose(arrived, hosts[1], listed)

@@ -193,6 +193,8 @@ func BenchmarkReceiveHello(b *testing.B) {
 func BenchmarkDirectNeighbor(b *testing.B) {
 	for _, prefixes := range []int{1000, maxRouteKeys} {
 		b.Run(fmt.Sprintf("prefixes=%d", prefixes), func(b *testing.B) {
+			// the neighbor sends no Hello, so a clock that goes on would end it in a run past the time makeNeighborReachable gives it
+			directClock(b)
 			s := fillRouteTable(b, 8, prefixes)
 			s.SetDirectOwners(directIdentity(0), signedOwners(b, 1))
 			s.Originate(clockReadKey(2).dest)

@@ -1287,7 +1287,7 @@ func wantDirectSignals(t tester, s *Speaker, causes ...string) {
 	}
 }
 
-func directClock(t *testing.T) *time.Time {
+func directClock(t testing.TB) *time.Time {
 	now := time.Now()
 	oldWall, oldHold, oldLead := wallNow, neighborHoldNow, startLead
 	// Keep every synthetic hold reading below startLead so speakerClock adds no suspend time.

@@ -240,14 +240,14 @@ func TestNeighborHellosGoAtItsOwnInterval(t *testing.T) {
 // a direct neighbor is registered with its interval, so already the first Hello and IHU name it, and its next Hello is due on it
 func TestDirectPeerIsGreetedOnItsOwnInterval(t *testing.T) {
 	const speakerHello, own = 4 * time.Second, 2 * time.Second
+	now := directClock(t)
 	speaker, err := New(Config{Hello: dur(speakerHello)}, Routes{}, Runtime{}, netstack.NewRoutesOnly())
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, before := newHeldPeer(t, "direct", nil), time.Now()
+	peer := newHeldPeer(t, "direct", nil)
 	t.Cleanup(speaker.AddDirectPeer(peer.Peer, directIdentity(1).At("0"), own).Close)
-	after := time.Now()
-	passAt(speaker, after)
+	passAt(speaker, *now)
 	want := []sentPair{{centis(own), centis(own)}}
 	if got := sentPairs(t, peer.sent(t)); !slices.Equal(got, want) {
 		t.Errorf("the first pass sent Hellos and IHUs naming %v, want %v", got, want)
@@ -255,11 +255,11 @@ func TestDirectPeerIsGreetedOnItsOwnInterval(t *testing.T) {
 	speaker.mu.Lock()
 	next, deadline := speaker.neighbors["direct"].nextHello, speaker.deadlineLocked()
 	speaker.mu.Unlock()
-	if early := sendPeriod(own); next.Before(before.Add(early)) || next.After(after.Add(early)) {
-		t.Fatalf("the next Hello is due %s after the registration, want %s", next.Sub(before), early)
+	if early := sendPeriod(own); !next.Equal(now.Add(early)) {
+		t.Fatalf("the next Hello is due %s after the registration, want %s", next.Sub(*now), early)
 	}
 	if deadline.After(next) {
-		t.Errorf("the run loop sleeps until %s after the registration, past the next Hello", deadline.Sub(before))
+		t.Errorf("the run loop sleeps until %s after the registration, past the next Hello", deadline.Sub(*now))
 	}
 	passAt(speaker, next)
 	if got := sentPairs(t, peer.sent(t)); !slices.Equal(got, append(want, want...)) {

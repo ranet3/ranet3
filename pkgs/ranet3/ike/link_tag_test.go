@@ -879,6 +879,7 @@ func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 			}
 			return after
 		}
+		_, answers := l.tapped()
 		ended := l.attempt(t, t.Context())
 		time.Sleep(3 * time.Second)
 		// a dial without a tag from the same address is none of the attempt's
@@ -888,8 +889,9 @@ func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 		if err := l.mux(linkNear, linkFar).SendIKE(l.key.tagged(encodeTestSAInit(t, 8, bytes.Repeat([]byte{7}, 32), twoGroups, nil), nil)); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(12 * time.Second)
-		want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second}
+		// one octet of the four is still to come
+		time.Sleep(4 * time.Second)
+		want := []time.Duration{0, 2 * time.Second, 6 * time.Second}
 		if got := sent(); !slices.Equal(got, want) {
 			t.Errorf("the octets went at %v, want %v", got, want)
 		}
@@ -897,12 +899,16 @@ func TestOctetGoesUntilATaggedRequestComes(t *testing.T) {
 			t.Errorf("%d requests count as refused for their interface, want 1", got)
 		}
 		excluded.Store(false)
+		before := len(answers())
 		if err := l.mux(linkNear, linkFar).SendIKE(l.key.tagged(encodeTestSAInit(t, 7, bytes.Repeat([]byte{7}, 32), twoGroups, nil), nil)); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Minute)
 		if got := sent(); !slices.Equal(got, want) || len(ended) != 0 {
-			t.Errorf("the octets went at %v with a tagged request at 15s and %d attempts ended, want %v and none", got, len(ended), want)
+			t.Errorf("the octets went at %v with a tagged request at 7s and %d attempts ended, want %v and none", got, len(ended), want)
+		}
+		if got := len(answers()) - before; got != 1 {
+			t.Errorf("the tagged request drew %d answers, want the refusal of its group", got)
 		}
 	})(t)
 }
