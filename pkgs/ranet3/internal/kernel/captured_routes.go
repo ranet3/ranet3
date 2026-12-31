@@ -42,15 +42,6 @@ func (r *Reconciler) withEntries(routes []Route) []Route {
 	return routes
 }
 
-// besideEntry reports whether a captured entry holds a part of route's
-// destination by another route, as one that widened or narrowed does. Such a
-// route goes behind the adds, so what both hold never misses the tun.
-func (r *Reconciler) besideEntry(route Route) bool {
-	return !route.Unreachable && slices.ContainsFunc(r.leads, func(lead Route) bool {
-		return lead.Destination != route.Destination && lead.Destination.Overlaps(route.Destination)
-	})
-}
-
 // routedLeft reports whether this pass may have left the route of an entry taken
 // out. The loader refuses an entry that counts as a default, so a route that does
 // and stays says nothing of them.

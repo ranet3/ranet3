@@ -67,26 +67,27 @@ const (
 	// for an unreachable, blackhole or prohibit /0, which suppression never
 	// refuses.
 	priorityMain = 5410
+	// priorityCapturedPast is the gotos of ownFlowRules's 5429 for each captured
+	// steer entry of an exit, to priorityCapturedEnd.
+	priorityCapturedPast = 5411
+	// priorityCapturedOwn looks up the table that leads into the tun, to a captured
+	// entry's destination from its own source or from this node's own prefixes.
+	priorityCapturedOwn = 5412
+	// priorityCapturedForeign is the gotos of an IPv6 lookup to a captured entry's
+	// destination that has a source already, to priorityCapturedEnd. The lookups
+	// ahead of it took the sources that are ours.
+	priorityCapturedForeign = 5414
+	// priorityCapturedUnsourced looks up what priorityCapturedOwn does for a send
+	// that has no source yet.
+	priorityCapturedUnsourced = 5416
+	// priorityCapturedEnd is the nop the gotos of the captured entries jump to. The
+	// mesh's table comes behind it, so no hold there refuses what an entry takes,
+	// and a chosen exit does too.
+	priorityCapturedEnd = 5418
 	// priorityMesh looks the mesh's table up for every route of it at its
 	// family's floor or longer, and for a hold of any length, which
 	// suppression never refuses.
 	priorityMesh = 5420
-	// priorityCapturedPast is the gotos of ownFlowRules's 5429 for each captured
-	// steer entry of an exit, to priorityCapturedEnd.
-	priorityCapturedPast = 5421
-	// priorityCapturedOwn looks up the table that leads into the tun, to a captured
-	// entry's destination from its own source or from this node's own prefixes.
-	priorityCapturedOwn = 5422
-	// priorityCapturedForeign is the gotos of an IPv6 lookup to a captured entry's
-	// destination that has a source already, to priorityCapturedEnd. The lookups
-	// ahead of it took the sources that are ours.
-	priorityCapturedForeign = 5424
-	// priorityCapturedUnsourced looks up what priorityCapturedOwn does for a send
-	// that has no source yet.
-	priorityCapturedUnsourced = 5426
-	// priorityCapturedEnd is the nop the gotos of the captured entries jump to. A
-	// chosen exit comes behind it.
-	priorityCapturedEnd = 5428
 	// priorityHostPastMesh is the gotos, on an exit that sends its own new flows
 	// over a path, that keep on main its BGP sessions and its TCP from each port
 	// outside the range of new flows, to priorityMeshEnd.

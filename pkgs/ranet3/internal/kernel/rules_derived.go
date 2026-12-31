@@ -199,13 +199,16 @@ func (l hostLead) rules(sources []netip.Prefix, unsourced bool, ports Ports) []R
 var noSource4 = netip.PrefixFrom(netip.IPv4Unspecified(), 32)
 
 // restsOn is each rule of derived that rule, a lookup of ownFlowRules or of a captured entry, needs ahead of it: the gotos that take
-// other traffic past it and the nop they land on, without which Linux passes them over. It is none for every other rule.
+// other traffic past it and the nop they land on, without which Linux passes them over. An entry's needs those that keep the marked
+// underlay out of the tun and main's longer routes ahead too, which stand for a chosen exit before its default goes in. It is none for
+// every other rule.
 func restsOn(rule Rule, derived []Rule) []Rule {
 	end := uint32(priorityMeshEnd)
+	captured := isCapturedRule(rule)
 	switch {
 	case rule.action != actionLookup:
 		return nil
-	case isCapturedRule(rule):
+	case captured:
 		end = priorityCapturedEnd
 	case rule.flow == (Flow{}):
 		return nil
@@ -213,7 +216,8 @@ func restsOn(rule Rule, derived []Rule) []Rule {
 	return slices.DeleteFunc(slices.Clone(derived), func(ahead Rule) bool {
 		lands := ahead.Priority == end
 		jumps := ahead.action == actionGoto && ahead.target == end && ahead.Priority < rule.Priority && ahead.To == rule.To
-		return ahead.Family != rule.Family || !lands && !jumps
+		keeps := captured && slices.Contains([]uint32{priorityUnderlayPastMesh, priorityMain, priorityMeshEnd}, ahead.Priority)
+		return ahead.Family != rule.Family || !lands && !jumps && !keeps
 	})
 }
 
@@ -324,7 +328,7 @@ func isDownRule(rule Rule) bool {
 // 5110.
 func withdrawOrder(rules []Rule) []Rule {
 	// at is the priority a rule goes at, each nop's that of its goto, and after it
-	// derivedRules writes three nops, 5190 for 5100, 5490 for 5400 and 5428 for 5421, and a fourth needs its case here, or
+	// derivedRules writes three nops, 5190 for 5100, 5490 for 5400 and 5418 for 5411, and a fourth needs its case here, or
 	// it goes at its own priority, ahead of the rules its goto jumps over
 	at := func(rule Rule) (uint32, int) {
 		switch rule.Priority {
@@ -396,8 +400,9 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // ownWaits holds back 5430 on an exit that left its path while a default is
 // still in the mesh's table.
 // captured is the captured steer entries, steer the table their rules look up,
-// and uncaptured each family they get no rule in, since the tun holds no overlay
-// address of it, all three whatever the mode.
+// and uncaptured each family they get no rule in, since the tun holds no
+// overlay address of it or bringSteer found the table not to lead there, all
+// three whatever the mode.
 type exitView struct {
 	on          bool
 	network     NetworkState

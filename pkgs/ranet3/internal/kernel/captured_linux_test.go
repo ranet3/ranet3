@@ -199,6 +199,24 @@ func TestNetlinkMainsRoutesGoAheadOfACapturedEntry(t *testing.T) {
 	}
 }
 
+// An entry leads into the tun where takenLab's mesh table refuses its destination, as one does for a route its peer took back
+func TestNetlinkCapturedEntryGoesAheadOfAHold(t *testing.T) {
+	held := map[Family]netip.Prefix{FamilyIPv4: prefix("203.0.113.128/26"), FamilyIPv6: prefix("2001:db8:200::/48")}
+	for name, view := range capturedLabViews() {
+		t.Run(name, func(t *testing.T) {
+			lab := openCapturedLab(t, view, []CapturedEntry{{To: held[FamilyIPv4]}, {To: held[FamilyIPv6]}})
+			for family, to := range held {
+				_, own, _ := flowLabHost(family)
+				for _, look := range capturedFlow(own) {
+					if got, err := lab.ask(t, look, to.Addr().Next()); got != capturedTable || err != nil {
+						t.Errorf("%s: %+v is answered from table %d, %v, want %d", family, look, got, err, capturedTable)
+					}
+				}
+			}
+		})
+	}
+}
+
 // An entry with a source takes what is sent from there alone, and leads beside one to the same destination without a source
 func TestNetlinkCapturedEntriesShareADestination(t *testing.T) {
 	var sourced []CapturedEntry
@@ -524,5 +542,32 @@ func TestNetlinkCapturedEntryBesideALostAddress(t *testing.T) {
 		if state.Fault != "" {
 			t.Errorf("the next pass finds %+v", state)
 		}
+	}
+}
+
+// A default of another program in the table of captured entries, out of the uplink, takes none of their traffic: in either family no rule
+// looks the table up while it is there, and the pass behind its end leads again
+func TestNetlinkCapturedEntryBesideAForeignDefault(t *testing.T) {
+	for family, gateway := range map[Family]netip.Addr{FamilyIPv4: addr("198.51.100.3"), FamilyIPv6: addr("2001:db8:1::3")} {
+		t.Run(string(family), func(t *testing.T) {
+			run := startCaptured(t, capturedHost(t), nil)
+			up, err := run.conn.link(0, "up0")
+			if err != nil {
+				t.Fatalf("look up up0: %v", err)
+			}
+			everything := netip.PrefixFrom(gateway, 0).Masked()
+			run.take(t, "the entries", capturedAny...)
+			run.ends(t, "the entries", capturedTable, capturedTable)
+			run.cut(t, capturedTable, everything.String())
+			writeBatchRoute(t, run.conn, capturedTable, everything, batchHop{index: up.index, gateway: gateway})
+			run.take(t, "beside the other default", capturedAny...)
+			run.ends(t, "beside the other default", unix.RT_TABLE_MAIN, unix.RT_TABLE_MAIN)
+			if rules, routes := run.left(t); len(rules) != 0 || len(routes) != 0 {
+				t.Errorf("beside the other default the kernel holds %+v and %v", rules, routes)
+			}
+			run.cut(t, capturedTable, everything.String())
+			run.take(t, "behind it", capturedAny...)
+			run.ends(t, "behind it", capturedTable, capturedTable)
+		})
 	}
 }

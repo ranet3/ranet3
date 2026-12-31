@@ -19,14 +19,16 @@ import (
 
 // steerFake is the table of captured entries in capturedKernel
 type steerFake struct {
-	k      *capturedKernel
-	id     schema.TableID
-	routes map[Route]bool
-	lists  int
-	fail   error
+	k        *capturedKernel
+	id       schema.TableID
+	routes   map[Route]bool
+	others   []string
+	lists    int
+	fail     error
+	failList error
 }
 
-func (s *steerFake) foreignWriters() ([]string, error) { return nil, nil }
+func (s *steerFake) foreignWriters() ([]string, error) { return s.others, s.failList }
 
 func (s *steerFake) Routes() ([]Route, error) {
 	s.lists++
@@ -211,6 +213,82 @@ func TestCapturedEntriesComeAndGo(t *testing.T) {
 	}
 }
 
+// No lookup of an entry stands while a rule is missing that keeps the marked underlay or a longer route of main out of the tun, neither
+// on the way through a first pass nor behind one that could not write it
+func TestCapturedLookupsWaitForTheRulesOfEveryNode(t *testing.T) {
+	for name, refused := range map[string]uint32{
+		"every rule goes in": 0, "the underlay's goto is refused": priorityUnderlayPastMesh, "its nop is refused": priorityMeshEnd, "main's lookup is refused": priorityMain,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCapturedCase(t, leadAddresses)
+			for _, rule := range derivedRules(DefaultTable, exitPassOverlay, SchemaPrefixes(leadAddresses), exitView{}) {
+				if rule.Priority == refused {
+					c.k.failAddRule[rule] = errors.New("refused")
+				}
+			}
+			c.k.watch = func(after string) {
+				held := c.k.heldNow()
+				for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+					for _, priority := range []uint32{priorityUnderlayPastMesh, priorityMain, priorityMeshEnd} {
+						if looksSteerUp(held, family) && !slices.ContainsFunc(held, func(rule Rule) bool { return rule.Family == family && rule.Priority == priority }) {
+							t.Errorf("after %s an %s lookup of an entry stands without a rule at %d", after, family, priority)
+						}
+					}
+				}
+			}
+			c.take(capturedAny...)
+			c.turn(t, "the first pass", refused != 0)
+			for _, to := range capturedInside {
+				if led := c.k.leads(to); led != (refused == 0) {
+					t.Errorf("a connect to %s goes into the tun %v", to, led)
+				}
+			}
+		})
+	}
+}
+
+// While another writer has a route in the table of captured entries no rule looks it up and none of ours is in it, and the pass behind that
+// route's end leads again. A pass that cannot list the table keeps to what the last one found. The log warns as the route comes and not at
+// each pass beside it.
+func TestCapturedEntryLeavesATableOfAnotherWriter(t *testing.T) {
+	said := logged(t)
+	c := newCapturedCase(t, leadAddresses)
+	c.take(capturedAny...)
+	check := func(step string, others []string, unlisted error, leads bool, warned int) {
+		t.Helper()
+		c.k.steer.others, c.k.steer.failList = others, unlisted
+		if report := c.turn(t, step, unlisted != nil); report.Captured != 1 {
+			t.Errorf("%s: the report carries change %d, want 1", step, report.Captured)
+		}
+		want := []string{"", ""}
+		if !leads {
+			fault := "table 202 holds routes of another writer, static (4)"
+			want = []string{fault, fault}
+			if held := c.k.heldNow(); slices.ContainsFunc(held, isCapturedRule) || len(c.k.steer.routes) != 0 {
+				t.Errorf("%s: the kernel holds %s and %d defaults", step, ruleNames(held), len(c.k.steer.routes))
+			}
+		}
+		if got := c.faults(); !slices.Equal(got, want) {
+			t.Errorf("%s: the pass finds the faults %q, want %q", step, got, want)
+		}
+		for _, to := range capturedInside {
+			if c.k.leads(to) != leads {
+				t.Errorf("%s: a connect to %s goes into the tun %v", step, to, !leads)
+			}
+		}
+		if got := strings.Count(said.String(), "holds routes of another writer"); got != warned {
+			t.Errorf("%s: the log has warned %d times, want %d", step, got, warned)
+		}
+	}
+	theirs, unlisted := []string{"static (4)"}, errors.New("no dump")
+	check("a route from the start", theirs, nil, false, 1)
+	check("the next pass beside it", theirs, nil, false, 1)
+	check("no listing beside it", nil, unlisted, false, 1)
+	check("the route gone", nil, nil, true, 1)
+	check("no listing without it", theirs, unlisted, true, 1)
+	check("the route back", theirs, nil, false, 2)
+}
+
 // A reload that widens an entry leaves no moment in which a connect to the part both hold misses the tun
 func TestWidenedEntryLeavesNoGap(t *testing.T) {
 	for name, announced := range map[string][]netip.Prefix{"a leaf": nil, "an exit": flowDefaults} {
@@ -314,9 +392,12 @@ func TestCapturedEntryTellsItsFault(t *testing.T) {
 			t.Errorf("the report is %+v, want the fault beside the routes and the rules an exit waits for", report)
 		}
 		for _, fault := range c.faults() {
-			if !strings.Contains(fault, "lacks its") {
+			if !strings.Contains(fault, "lacks a rule or the default") {
 				t.Errorf("the pass finds the fault %q", fault)
 			}
+		}
+		if held := c.k.heldNow(); slices.ContainsFunc(held, isCapturedRule) {
+			t.Errorf("without a default the kernel holds %s", ruleNames(held))
 		}
 		c.k.steer.fail = nil
 		c.turn(t, "the default goes in", false)

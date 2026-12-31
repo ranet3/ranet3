@@ -138,9 +138,9 @@ func TestCapturedRulesStandApart(t *testing.T) {
 		if others := slices.DeleteFunc(slices.Clone(with), isCapturedRule); !slices.Equal(others, without) {
 			t.Errorf("%s: captured entries change the other rules:\n%s\nwant\n%s", name, ruleNames(others), ruleNames(without))
 		}
-		four, six := []uint32{5422, 5426, 5428}, []uint32{5422, 5424, 5426, 5428}
+		four, six := []uint32{5412, 5416, 5418}, []uint32{5412, 5414, 5416, 5418}
 		if view.anExit {
-			four, six = slices.Insert(four, 0, 5421), slices.Insert(six, 0, 5421)
+			four, six = slices.Insert(four, 0, 5411), slices.Insert(six, 0, 5411)
 		}
 		if got := at(with, FamilyIPv4); !slices.Equal(got, four) {
 			t.Errorf("%s: IPv4 holds rules at %v, want %v", name, got, four)
@@ -171,8 +171,8 @@ func TestCapturedRulesStandApart(t *testing.T) {
 	}
 }
 
-// A lookup of an entry waits for the nop and the gotos of its own destination, a withdrawal takes it out ahead of them, and the nop goes
-// last
+// A lookup of an entry waits for the nop and the gotos of its own destination and for 5400, 5410 and 5490, a withdrawal takes it out ahead
+// of them, and the nop goes last
 func TestCapturedLookupsRestOnTheirOwnGotos(t *testing.T) {
 	second := CapturedEntry{To: prefix("2001:db8:d::/48")}
 	rules := derivedRules(DefaultTable, exitPassOverlay, flowOwn, withCaptured(exitView{on: true, anExit: true, ports: flowPorts}, append(slices.Clone(capturedAny), second)))
@@ -187,16 +187,17 @@ func TestCapturedLookupsRestOnTheirOwnGotos(t *testing.T) {
 			continue
 		}
 		seen++
-		// the nop, three gotos of ports, and ahead of an IPv6 lookup with no source the two that take every source there is
-		want := 4
+		// the nop, three gotos of ports, the three rules of every node, and ahead of an IPv6 lookup with no source the two that take every source there is
+		want := 7
 		if rule.Family == FamilyIPv6 && rule.Priority == priorityCapturedUnsourced {
-			want = 6
+			want = 9
 		}
 		if len(rests) != want {
 			t.Errorf("%s rests on %d rules, want %d: %s", rule, len(rests), want, ruleNames(rests))
 		}
 		for _, ahead := range rests {
-			if !isCapturedRule(ahead) || ahead.Family != rule.Family || ahead.action == actionGoto && ahead.To != rule.To {
+			every := slices.Contains([]uint32{priorityUnderlayPastMesh, priorityMain, priorityMeshEnd}, ahead.Priority)
+			if ahead.Family != rule.Family || !every && (!isCapturedRule(ahead) || ahead.action == actionGoto && ahead.To != rule.To) {
 				t.Errorf("%s rests on %s", rule, ahead)
 			}
 			if slices.Index(order, ahead) < slices.Index(order, rule) {

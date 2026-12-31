@@ -871,11 +871,12 @@ type Reconciler struct {
 	custody  custodian
 	sourcer  sourcer
 	// steer is the table of captured entries, opened by the first pass that needs
-	// it (steerRoutes), and steered each family whose default stands in it as the
-	// last listing and the writes since left it. Both belong to the reconcile
-	// goroutine.
-	steer   routeTable
-	steered []Family
+	// it (steerRoutes), steered each family whose default stands in it as the last
+	// listing and the writes since left it, and steerOthers each other writer that
+	// listing found there. All three belong to the reconcile goroutine.
+	steer       routeTable
+	steered     []Family
+	steerOthers []string
 	// leads is the route of each captured entry of this pass where there are no
 	// policy rules, and lacked and stale each route the last pass that listed the
 	// routes wanted and does not hold, and wanted out and holds. All three belong
@@ -1332,7 +1333,7 @@ func (r *Reconciler) use(plat platform) {
 	r.sw, _ = plat.(switcher)
 	r.custody, _ = plat.(custodian)
 	r.sourcer, _ = plat.(sourcer)
-	r.steer, r.steered = nil, nil
+	r.steer, r.steered, r.steerOthers = nil, nil, nil
 }
 
 // Where names the space this reconciler owns, for an operator reading a log
@@ -2645,7 +2646,7 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	}
 	var rulesErr, steerErr error
 	if rules != nil {
-		steerErr = r.bringSteer(rules.rules, exit)
+		steerErr = r.bringSteer(rules.rules, &exit)
 	}
 	report.RulesJudged, rulesErr = r.applyRules(rules, own, exit, judged)
 	if rules != nil && !rules.broken {
@@ -2839,21 +2840,14 @@ func (r *Reconciler) audit() {
 	if !ok {
 		return
 	}
-	r.auditTable(uint32(r.table.ID), audit)
-	if id, err := r.table.SteerTable(); err == nil && len(r.readCaptured().Entries) > 0 && r.steerRoutes() != nil {
-		r.auditTable(uint32(id), r.steer)
-	}
-}
-
-func (r *Reconciler) auditTable(id uint32, audit auditor) {
 	// An install refuses a key another writer already holds, so sharing a table
 	// with another daemon means the routes it refuses are routes the mesh
 	// wanted.
 	if writers, err := audit.foreignWriters(); err != nil {
-		slog.Warn("kernel could not check the table for other writers", "table", id, "err", err)
+		slog.Warn("kernel could not check the table for other writers", "err", err)
 	} else if len(writers) > 0 {
 		slog.Warn("kernel is sharing its table with another routing protocol",
-			"table", id, "protocols", strings.Join(writers, ", "),
+			"table", uint32(r.table.ID), "protocols", strings.Join(writers, ", "),
 			"detail", "an install refuses a key another writer already holds, so where both write a prefix the one that wrote it first keeps it",
 			"fix", "give this reconciler a table of its own")
 	}
@@ -3109,15 +3103,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 		}
 		add, del = slices.Delete(add, at, at+1), slices.Delete(del, old, old+1)
 	}
-	remove := func(route Route) {
-		if err := r.plat.DelRoute(route); err != nil {
-			errs = append(errs, fmt.Errorf("delete route %s: %w", route, err))
-			return
-		}
-		removed++
-		delete(held, route)
-	}
-	var late, behind []Route
+	var late []Route
 	for _, route := range del {
 		if holdBack(route, true) {
 			evaluated = false
@@ -3132,11 +3118,12 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 			delete(held, route)
 			continue
 		}
-		if !route.Cover && !scoped(route) && r.besideEntry(route) {
-			behind = append(behind, route)
-			continue
+		if err := r.plat.DelRoute(route); err != nil {
+			errs = append(errs, fmt.Errorf("delete route %s: %w", route, err))
+		} else {
+			removed++
+			delete(held, route)
 		}
-		remove(route)
 	}
 	heldRoutes := func() []Route { return slices.Collect(maps.Keys(held)) }
 	sample, _ := r.plat.(interface{ sampledAddrs() ([]netip.Prefix, bool) })
@@ -3246,9 +3233,6 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 			desiredCount += len(handed)
 			add = slices.Insert(add, i+1, handed...)
 		}
-	}
-	for _, route := range behind {
-		remove(route)
 	}
 	r.refused.end()
 	// A cover goes in whole or not at all: part of one would split its
@@ -4123,7 +4107,7 @@ func (r *Reconciler) withdraw(cause error) error {
 	r.report(nil)
 	r.reportExit(nil)
 	// what an earlier process left in the table of captured entries is read while a rule still tells of it
-	steerErr := r.bringSteer(listed, exitView{})
+	steerErr := r.bringSteer(listed, &exitView{})
 	kept, rules, added, errs := r.withdrawRules(cause, listed, listErr)
 	if sourcedErr != nil {
 		errs = append(errs, sourcedErr)

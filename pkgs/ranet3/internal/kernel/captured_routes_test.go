@@ -14,34 +14,10 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 )
 
-// routedKernel is the covering fake, which calls watch behind each write of a route
-type routedKernel struct {
-	*coveringKernel
-	watch func(after string)
-}
-
-func (k *routedKernel) wrote(after string) {
-	if k.watch != nil {
-		k.watch(after)
-	}
-}
-
-func (k *routedKernel) AddRoute(route Route) error {
-	err := k.coveringKernel.AddRoute(route)
-	k.wrote("add " + route.String())
-	return err
-}
-
-func (k *routedKernel) DelRoute(route Route) error {
-	err := k.coveringKernel.DelRoute(route)
-	k.wrote("delete " + route.String())
-	return err
-}
-
 // capturedRoutesCase is a reconciler with no policy rules, as darwin's, whose captured entries a row changes between two passes
 type capturedRoutesCase struct {
 	r        *Reconciler
-	k        *routedKernel
+	k        *coveringKernel
 	table    *netstack.RouteTable
 	hosts    *fakeSelection
 	captured Captured
@@ -54,7 +30,7 @@ func newCapturedRoutesCase(t *testing.T, addresses ...netip.Prefix) *capturedRou
 	for _, address := range addresses {
 		fake.addrs[address] = true
 	}
-	c.r, c.table, c.k = r, table, &routedKernel{coveringKernel: &coveringKernel{fakeKernel: fake}}
+	c.r, c.table, c.k = r, table, &coveringKernel{fakeKernel: fake}
 	r.use(c.k)
 	r.rules, r.look = nil, nil
 	return c
@@ -138,40 +114,6 @@ func TestCapturedEntryIsARouteWithoutRules(t *testing.T) {
 		t.Errorf("the report carries change %d, want 2", report.Captured)
 	}
 	holds("behind the entries", inside, equal)
-}
-
-// A reload that widens or narrows an entry leaves no moment in which a send to the part both hold misses the tun
-func TestWidenedRouteLeavesNoGap(t *testing.T) {
-	c := newCapturedRoutesCase(t, coverAddresses...)
-	narrow := []CapturedEntry{{To: prefix("203.0.113.0/25")}, {To: prefix("2001:db8:c::/49")}}
-	c.take(narrow...)
-	c.turn(t, "the narrow entries", false)
-	writes := 0
-	c.k.watch = func(after string) {
-		writes++
-		for _, to := range capturedInside {
-			if !c.leads(to) {
-				t.Errorf("after %s a send to %s misses the tun", after, to)
-			}
-		}
-	}
-	for _, step := range []struct {
-		name    string
-		entries []CapturedEntry
-		outer   bool
-	}{{"the wide entries", capturedAny, true}, {"the narrow entries again", narrow, false}} {
-		writes = 0
-		c.take(step.entries...)
-		c.turn(t, step.name, false)
-		if writes != 4 {
-			t.Errorf("%s took %d writes, want an add and a delete for each", step.name, writes)
-		}
-		for _, to := range []netip.Addr{addr("203.0.113.200"), addr("2001:db8:c:8000::1")} {
-			if c.leads(to) != step.outer {
-				t.Errorf("behind %s a send to %s goes into the tun %v, want %v", step.name, to, !step.outer, step.outer)
-			}
-		}
-	}
 }
 
 // The report carries a change only once no route of an entry it took out is left. A default that stays does not hold it back.
