@@ -183,8 +183,11 @@ const endsChoice = "take cap.exit out of the file and run ranet3 reload, which e
 // refuseExit requires reloadMu and refuses a node that has no exit to change.
 func (c *Client) refuseExit(cfg *config.Config, r Reconciler) error {
 	if cfg.Cap.Exit == nil {
-		if cfg.ExitReason(cfg.Overlay).Is() {
-			return errors.New("control: this node is an exit itself, so its own traffic leaves by its own uplink and it takes no exit")
+		switch anExit := cfg.AnExit() != ""; {
+		case anExit && forwardedFollowsTheMode:
+			return errors.New("control: this node is an exit itself, so its own traffic leaves by its own uplink, and macOS refuses cap.exit on an exit")
+		case anExit:
+			return errors.New(`control: this node is an exit itself and writes no cap.exit, so its own traffic leaves by its own uplink: write the block with the paths to choose from and fallback = "uplink"`)
 		}
 		return errors.New("control: this node writes no cap.exit, so it cannot choose an exit: write the block with the paths to choose from")
 	}

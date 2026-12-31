@@ -17,7 +17,7 @@ func forwardingEnabled() (v4, v6 *bool) {
 
 // forwardedFollowsTheMode is true: cap.exit is routes in the one table, and
 // this build has no rule that routes a forwarded packet by the link it arrived
-// on
+// on, nor one that tells a service's answer from a connection the host opens
 const forwardedFollowsTheMode = true
 
 func sysctlIsOne(name string) *bool {

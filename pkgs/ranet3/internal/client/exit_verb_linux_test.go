@@ -573,10 +573,13 @@ func TestExitCommandsRefuseAndChangeNothing(t *testing.T) {
 	}{
 		{"no block", near(), serve(func(cfg *config.Config) { cfg.Cap.Exit = nil }), use("near"), "writes no cap.exit"},
 		{"clear without the block", near(), serve(func(cfg *config.Config) { cfg.Cap.Exit = nil }), direct, "writes no cap.exit"},
-		{"an exit node", near(), serve(func(cfg *config.Config) {
+		{"an exit node without the block", near(), serve(func(cfg *config.Config) {
 			cfg.Cap.Exit = nil
 			cfg.Cap.Route = &babel.Routes{Announce: announce("0.0.0.0/0")}
-		}), use("near"), "this node is an exit itself"},
+		}), use("near"), "this node is an exit itself and writes no cap.exit"},
+		{"auto on an exit node", publishExitOf("near", "uplink", "near"), serve(func(cfg *config.Config) {
+			cfg.Cap.Route = &babel.Routes{Announce: announce("0.0.0.0/0")}
+		}), use("auto"), "and auto was asked for: an exit takes cap.exit only"},
 		{"a sourced key", near(), serve(func(cfg *config.Config) {
 			table := *cfg.Cap.Table
 			table.Sourced = &kernel.Sourced{}
@@ -639,6 +642,10 @@ func TestExitCommandsRefuseAndChangeNothing(t *testing.T) {
 		{"a down that came first", near(), func(_ *testing.T, v *verbCase) { v.c.yields = 1 }, use("near"), "came first"},
 	} {
 		for _, fallback := range []string{"none", "uplink"} {
+			// the block of an exit node takes uplink alone
+			if written := tc.file.Fallback; fallback == "none" && written != nil && *written == "uplink" {
+				continue
+			}
 			t.Run(tc.name+" under "+fallback, func(t *testing.T) {
 				file := *tc.file
 				if file.Fallback = &fallback; file.Default == nil && fallback == "none" {

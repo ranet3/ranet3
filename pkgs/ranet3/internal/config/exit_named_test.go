@@ -325,8 +325,12 @@ func TestExitNamedPathRefusesUnlessFallbackSaysUplink(t *testing.T) {
 	}
 }
 
-func TestExitNamedPathIsRefusedOnAnExit(t *testing.T) {
-	const want = "config: cap.exit permits this node to use another exit, and this node is an exit (cap.egress advertises 0.0.0.0/0), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit"
+// An exit takes a named path or a list once its file writes fallback = "uplink". A command is refused auto there, and an auto saved
+// while the node was no exit is held.
+func TestExitNamedPathOnAnExit(t *testing.T) {
+	refusal := func(what string) string {
+		return `config: this node is an exit (cap.egress advertises 0.0.0.0/0), and ` + what + `: an exit takes cap.exit only on Linux and only to send the connections it opens itself over a path, with fallback = "uplink" written and without default = "auto", forward, inbound, lan or cap.table.sourced`
+	}
 	node := namedPathFixture("3fff:b:0:206::1")
 	node.addresses = []string{"3fff::2/20"}
 	extension, body := node.file("toml")
@@ -334,8 +338,44 @@ func TestExitNamedPathIsRefusedOnAnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	advertise := "[cap.egress]\nadvertise = [\"0.0.0.0/0\"]\n"
-	if _, err := load(t, extension, body+advertise); err == nil || err.Error() != want {
-		t.Errorf("Main on an exit was refused with %v, want %q", err, want)
+	if _, err := load(t, extension, body+advertise); err == nil || err.Error() != refusal("cap.exit writes no fallback") {
+		t.Errorf("Main with no fallback on an exit was refused with %v, want %q", err, refusal("cap.exit writes no fallback"))
+	}
+	extension, body = besidePath(node, "toml", "uplink", nil)
+	cfg, err := load(t, extension, body+advertise)
+	if err != nil {
+		t.Fatalf("Main with fallback uplink on an exit: %v", err)
+	}
+	sids := []netip.Addr{netip.MustParseAddr("3fff:b:0:206::1")}
+	const taken = ""
+	for _, c := range []struct {
+		name    string
+		choice  *exitchoice.Choice
+		request string
+		want    exitchoice.Resolution
+	}{
+		{"the default", nil, taken, exitchoice.Resolution{State: "path", Name: "Main", SIDs: sids}},
+		{"a path", &exitchoice.Choice{Kind: "path", Name: "Main"}, taken, exitchoice.Resolution{State: "path", Name: "Main", SIDs: sids}},
+		{"a list", &exitchoice.Choice{Kind: "list", SIDs: sids}, taken, exitchoice.Resolution{State: "list", SIDs: sids}},
+		{"clear", &exitchoice.Choice{Kind: "clear"}, taken, exitchoice.Resolution{State: "none"}},
+		{"auto", &exitchoice.Choice{Kind: "auto"}, refusal("auto was asked for"), exitchoice.Resolution{State: "held", Reason: "auto refused on an exit"}},
+		{"a path the file lost", &exitchoice.Choice{Kind: "path", Name: "Old"}, `path "Old": undefined path`, exitchoice.Resolution{State: "held", Reason: "path no longer defined"}},
+	} {
+		var asked exitchoice.Choice
+		if c.choice != nil {
+			asked = *c.choice
+		}
+		said := taken
+		if err := cfg.CheckExitRequest(cfg.Cap.Exit, asked, c.choice == nil); err != nil {
+			said = err.Error()
+		}
+		if said != c.request {
+			t.Errorf("a request for %s was answered %q, want %q", c.name, said, c.request)
+		}
+		got, err := cfg.ResolveExit(cfg.Cap.Exit, c.choice, nil)
+		if err != nil || got.State != c.want.State || got.Name != c.want.Name || got.Reason != c.want.Reason || !slices.Equal(got.SIDs, c.want.SIDs) {
+			t.Errorf("%s resolved to %+v (%v), want %+v", c.name, got, err, c.want)
+		}
 	}
 }
 

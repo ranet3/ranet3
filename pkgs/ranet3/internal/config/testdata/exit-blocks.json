@@ -1,0 +1,52 @@
+[
+  {
+    "name": "an empty block",
+    "cap": { "exit": {} },
+    "refused": "cap.exit writes no fallback"
+  },
+  {
+    "name": "auto and no fallback",
+    "cap": { "exit": { "default": "auto" } },
+    "refused": "cap.exit writes no fallback"
+  },
+  {
+    "name": "the kill switch",
+    "cap": { "exit": { "default": "auto", "fallback": "none" } },
+    "refused": "cap.exit writes fallback = \"none\""
+  },
+  {
+    "name": "auto with the uplink",
+    "cap": { "exit": { "default": "auto", "fallback": "uplink" } },
+    "refused": "cap.exit writes default = \"auto\""
+  },
+  {
+    "name": "a forwarded link",
+    "cap": { "exit": { "fallback": "uplink", "forward": ["docker0"] } },
+    "refused": "cap.exit writes forward"
+  },
+  {
+    "name": "a service beside the uplink",
+    "cap": { "exit": { "fallback": "uplink", "inbound": ["22/tcp"] } },
+    "refused": "cap.exit writes inbound",
+    "leaf": true
+  },
+  {
+    "name": "a network of the LAN beside the uplink",
+    "cap": { "exit": { "fallback": "uplink", "lan": ["198.51.100.0/24"] } },
+    "refused": "cap.exit writes lan",
+    "leaf": true
+  },
+  {
+    "name": "sourced destinations",
+    "cap": {
+      "exit": { "fallback": "uplink" },
+      "table": { "sourced": { "to": ["2001:db8:ffff::/48"] } }
+    },
+    "refused": "cap.table.sourced is written"
+  },
+  {
+    "name": "the uplink alone",
+    "cap": { "exit": { "fallback": "uplink" } },
+    "refused": ""
+  }
+]
