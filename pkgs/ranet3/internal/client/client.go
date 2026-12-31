@@ -170,7 +170,12 @@ type Client struct {
 	// subsystem is acting. It is the record rather than the mechanism, since
 	// each subsystem keeps its own flag where its hot path can read it. A
 	// status reports this map and a second write compares against it.
+	// A verb holds runningMu through its wait for the reconciler. recordMu is
+	// held for one read or write of the map alone. A write needs both, with
+	// runningMu taken first, and a read either one, so a status and the
+	// responder read under recordMu and wait for no verb.
 	runningMu sync.Mutex
+	recordMu  sync.Mutex
 	running   map[control.Subsystem]bool
 	// configPath is where the daemon read this node's configuration, so the
 	// reload verb re-reads the same file SIGHUP does. Empty until SetConfigPath,
