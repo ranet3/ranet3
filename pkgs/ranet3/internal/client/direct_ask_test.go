@@ -534,6 +534,52 @@ func TestLostMessageCostsTimeAlone(t *testing.T) {
 	}
 }
 
+// two ends whose kex lists begin with different groups correct the first one over the mesh and again on the link, and a datagram lost once costs time alone
+// a refused request counts under the 3 a node may send in 10 seconds as any other does, so with the refusal over the mesh lost the corrected request is the last one let through
+// the last case loses none and counts them, a request, its refusal, 2 for the corrected request and 2 for the proof in each handshake, 2 for the question and 2 for the Delete
+func TestUnlikeKexListsOutliveEachLostDatagram(t *testing.T) {
+	const datagrams = 16
+	for lost := range datagrams + 1 {
+		t.Run(fmt.Sprintf("datagram %d", lost), bubble.Run(func(t *testing.T) {
+			specs := nodeSpecs(2)
+			specs[0].crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"x25519", "p256"}}}
+			specs[1].crypto = &ike.Crypto{IKE: ike.IKESuites{Kex: []string{"p256", "x25519"}}}
+			m := newDirectMesh(t, specs...)
+			m.wire(t)
+			near, far, start := m.nodes[0], m.nodes[1], time.Now()
+			seen := 0
+			m.within(func() {
+				m.lose = func(message exchangeMessage) bool {
+					// the session may ask something on the link by now
+					if message.link && message.kind == ike.INFORMATIONAL {
+						return false
+					}
+					seen++
+					return seen-1 == lost
+				}
+			})
+			m.runs(t)
+			near.wants(far.in6())
+			after(start, 13*time.Second)
+			near.left(t)
+			after(start, 22*time.Second)
+			far.left(t)
+			at, _ := paired(t, near, far)
+			if kex := at.session.Suite().IKEKex; kex != "p256" {
+				t.Errorf("the session runs %s, want the first of the end that answers", kex)
+			}
+			var sent int
+			m.within(func() { sent = seen })
+			if lost == datagrams && sent != datagrams {
+				t.Errorf("an attempt that loses nothing has %d datagrams, want %d", sent, datagrams)
+			}
+			if near.failed(t, far) || far.failed(t, near) {
+				t.Error("an end counts a failure")
+			}
+		}))
+	}
+}
+
 // what no longer lets the two ends prove themselves stops an attempt at each step, before a further proof, an address or a dial at the end that knows of it, and counts as no failure there
 func TestAttemptStopsWhereItsReasonGoes(t *testing.T) {
 	shared := func(of int) func(t *testing.T, m *directMesh) {
