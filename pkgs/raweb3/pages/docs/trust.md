@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-29
+updated: 2026-12-31
 order: 38
 ---
 
@@ -176,8 +176,11 @@ directory, by name or through a link, and sign refuses an admin state or a
 stored signer that group or other can access. Init refuses a name that already
 holds an admin state, except for an identical request, which delivers the
 recorded first snapshot again. If init stops before it records that snapshot,
-nothing was delivered and the admin state stays refused. Remove it and the
-backup's `journal` and `head`, then run init again.
+nothing was delivered and the admin state stays refused. If its `publisher`
+holds a `journal`, remove the admin state and the backup's `journal` and `head`.
+If it holds none, remove the admin state alone. A `journal` or `head` in the
+backup was then there before init ran, so keep it and name another backup. Then
+run init again.
 
 `--backup` names the second publisher copy, which must be a different directory
 from the first. Init and every signing write the journal and head to both copies
