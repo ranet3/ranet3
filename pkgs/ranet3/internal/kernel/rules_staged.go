@@ -576,12 +576,12 @@ func (r *Reconciler) converge(v *ruleView, ruleSet []Rule) {
 }
 
 // addCaptured adds the rules of captured entries the view lacks. Ahead of a prune, it leaves no moment in which a send that an old rule
-// and a new one lead into the tun meets neither, as where a reload widens an entry. A family without 5410 has no such send, and there
-// they go in behind it with the rest.
+// and a new one lead into the tun meets neither, as where a reload widens an entry. A lookup that still lacks a rule of every node it
+// rests on goes in behind that one, with the rest.
 func addCaptured(v *ruleView, ruleSet []Rule) {
+	lacks := func(ahead Rule) bool { return !isCapturedRule(ahead) && !v.has(ahead) }
 	for _, rule := range ruleSet {
-		running := slices.ContainsFunc(v.rules, func(held Rule) bool { return held.Family == rule.Family && held.Priority == priorityMain })
-		if running && isCapturedRule(rule) {
+		if isCapturedRule(rule) && !slices.ContainsFunc(restsOn(rule, ruleSet), lacks) {
 			v.add(rule)
 		}
 	}

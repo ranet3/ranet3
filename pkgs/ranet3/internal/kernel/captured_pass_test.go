@@ -7,6 +7,7 @@ package kernel
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -216,6 +217,19 @@ func TestCapturedEntriesComeAndGo(t *testing.T) {
 // No lookup of an entry stands while a rule is missing that keeps the marked underlay or a longer route of main out of the tun, neither
 // on the way through a first pass nor behind one that could not write it
 func TestCapturedLookupsWaitForTheRulesOfEveryNode(t *testing.T) {
+	every := []uint32{priorityUnderlayPastMesh, priorityMain, priorityMeshEnd}
+	watched := func(t *testing.T, c *capturedCase) {
+		c.k.watch = func(after string) {
+			held := c.k.heldNow()
+			for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+				for _, priority := range every {
+					if looksSteerUp(held, family) && !slices.ContainsFunc(held, func(rule Rule) bool { return rule.Family == family && rule.Priority == priority }) {
+						t.Errorf("after %s an %s lookup of an entry stands without a rule at %d", after, family, priority)
+					}
+				}
+			}
+		}
+	}
 	for name, refused := range map[string]uint32{
 		"every rule goes in": 0, "the underlay's goto is refused": priorityUnderlayPastMesh, "its nop is refused": priorityMeshEnd, "main's lookup is refused": priorityMain,
 	} {
@@ -226,21 +240,34 @@ func TestCapturedLookupsWaitForTheRulesOfEveryNode(t *testing.T) {
 					c.k.failAddRule[rule] = errors.New("refused")
 				}
 			}
-			c.k.watch = func(after string) {
-				held := c.k.heldNow()
-				for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
-					for _, priority := range []uint32{priorityUnderlayPastMesh, priorityMain, priorityMeshEnd} {
-						if looksSteerUp(held, family) && !slices.ContainsFunc(held, func(rule Rule) bool { return rule.Family == family && rule.Priority == priority }) {
-							t.Errorf("after %s an %s lookup of an entry stands without a rule at %d", after, family, priority)
-						}
-					}
-				}
-			}
+			watched(t, c)
 			c.take(capturedAny...)
 			c.turn(t, "the first pass", refused != 0)
 			for _, to := range capturedInside {
 				if led := c.k.leads(to); led != (refused == 0) {
 					t.Errorf("a connect to %s goes into the tun %v", to, led)
+				}
+			}
+		})
+	}
+	for _, gone := range every {
+		t.Run(fmt.Sprintf("another writer takes %d and the lookups", gone), func(t *testing.T) {
+			c := newCapturedCase(t, leadAddresses)
+			c.take(capturedAny...)
+			c.turn(t, "the entries come", false)
+			c.k.mu.Lock()
+			for rule := range c.k.rules {
+				if rule.Priority == gone || isCapturedRule(rule) && rule.action == actionLookup {
+					delete(c.k.rules, rule)
+				}
+			}
+			c.k.mu.Unlock()
+			watched(t, c)
+			// a lookup added ahead of its rules would fail the pass that brings them all back
+			c.turn(t, "the next pass", false)
+			for _, to := range capturedInside {
+				if !c.k.leads(to) {
+					t.Errorf("behind the next pass a connect to %s misses the tun", to)
 				}
 			}
 		})
