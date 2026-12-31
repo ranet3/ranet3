@@ -547,8 +547,8 @@ func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, crea
 
 // repeatInit delivers the recorded first snapshot again for an identical
 // request, the only init an existing admin state takes. It never starts a
-// journal, so an admin state that init left before its first commit stays
-// refused
+// journal, so an admin state that init left before it wrote the signed head
+// stays refused. A pending record that has its head is committed first
 func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, document trust.Document, backup string, create meshCreation, publish func(string, []byte, fs.FileMode) error) error {
 	state, err := loadMeshState(dir)
 	if err != nil {

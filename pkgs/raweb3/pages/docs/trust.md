@@ -175,9 +175,14 @@ sign refuse an admin state whose path lies under the daemon's default state
 directory, by name or through a link, and sign refuses an admin state or a
 stored signer that group or other can access. Init refuses a name that already
 holds an admin state, except for an identical request, which delivers the
-recorded first snapshot again. If init stops before it records that snapshot,
-nothing was delivered and the admin state stays refused. Remove it and the
-backup's `journal` and `head`, then run init again.
+recorded first snapshot again. If init stops before it delivers that snapshot,
+first run the same init again with the same backup in place. It goes on from
+what was recorded and delivers the snapshot. Where too little was recorded, it
+is refused and nothing was delivered. Then keep the admin state and everything
+in the backup, whose `journal` and `head` can belong to another mesh, and run
+init with another `--mesh` name and a new, empty directory as `--backup`. Leave
+`--out-dir` out, or name a new, empty directory there too, since init does not
+replace a snapshot that the old one holds.
 
 `--backup` names the second publisher copy, which must be a different directory
 from the first. Init and every signing write the journal and head to both copies
