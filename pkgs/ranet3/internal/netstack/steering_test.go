@@ -335,8 +335,99 @@ func TestStoppedSteeringPassesTheClaimedPacket(t *testing.T) {
 		t.Error("stopping unloaded the table, so nothing can report which policies were stopped")
 	}
 	m.SetSteeringEnabled(true)
-	if policy, _ := m.steerPolicy(m.Steering(), source, destination, false); policy == nil {
+	if policy, _ := m.steers().policy(source, destination, false); policy == nil {
 		t.Error("steering started again did not claim the packet")
+	}
+}
+
+// An entry on its way out goes on steering whatever takes its place, no table
+// and a stop included, until SetLeaving ends it. Where the table has a narrower
+// entry, or one with the same selector, that one goes first.
+func TestLeavingEntrySteersUntilItIsEnded(t *testing.T) {
+	for _, family := range []int{4, 6} {
+		src, dst := ownSource[family], edgeInternet[family]
+		wide := netip.PrefixFrom(dst, dst.BitLen()-8).Masked()
+		segment := map[string]netip.Addr{"old": segAddr("3fff:9::1"), "new": segAddr("3fff:a::1"), "waypoint": pathVia[0]}
+		table := func(entries ...srv6.Steer) *srv6.SteerTable {
+			t.Helper()
+			out, err := srv6.NewSteerTable(entries, schema.AddrFrom(pathSource))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		entry := func(to netip.Prefix, via string) srv6.Steer {
+			return srv6.Steer{To: schema.PrefixFrom(to), Via: []schema.Addr{schema.AddrFrom(segment[via])}}
+		}
+		old := table(entry(wide, "old"))
+		for _, tc := range []struct {
+			name    string
+			change  func(*Mesh)
+			want    string // while the entry is leaving
+			ended   string // behind the end of it
+			refused bool   // that what is behind it is a refusal
+		}{
+			{"no table", func(m *Mesh) { m.SetSteering(nil) }, "old", "exit", false},
+			{"a stop", func(m *Mesh) { m.SetSteeringEnabled(false) }, "old", "exit", false},
+			{"a chosen exit", func(m *Mesh) { m.SetSteering(pathSteering(t)) }, "old", "waypoint", false},
+			{"two changes of the exit", func(m *Mesh) {
+				m.SetSteering(pathSteering(t))
+				m.SetSteering(m.Steering().WithRefusal())
+			}, "old", "", true},
+			{"a wider entry", func(m *Mesh) {
+				m.SetSteering(table(entry(netip.PrefixFrom(dst, dst.BitLen()-16).Masked(), "new")))
+			}, "old", "new", false},
+			{"the same selector", func(m *Mesh) { m.SetSteering(table(entry(wide, "new"))) }, "new", "new", false},
+			{"a narrower entry", func(m *Mesh) { m.SetSteering(table(entry(hostPrefix(dst), "new"))) }, "new", "new", false},
+		} {
+			t.Run(fmt.Sprintf("IPv%d/%s", family, tc.name), func(t *testing.T) {
+				for _, ended := range []bool{false, true} {
+					m, dev := heldMesh(t, 1, nil)
+					ownHosts(m, transitOwn)
+					m.SetSteering(old)
+					got := readOn(t, func(t testing.TB, peers namedPeers) (*Mesh, *recordingDevice) {
+						m.Routes.Set(netip.Prefix{}, netip.PrefixFrom(dst, 0).Masked(), peers.peer(t, "exit"))
+						for name, address := range segment {
+							m.Routes.Set(netip.Prefix{}, hostPrefix(address), peers.peer(t, name))
+						}
+						m.SetLeaving(srv6.TableOf(old.Policies()))
+						tc.change(m)
+						if ended {
+							m.SetLeaving(nil)
+						}
+						return m, dev
+					}, udpPacket(src, dst, 100, false), false)
+					want := tc.want
+					if ended {
+						want = tc.ended
+					}
+					if got.to != want || got.toward != want || got.explained.Next != want {
+						t.Errorf("ended %t: the read went to %q, its session was %q and ExplainRead named %q, want %q", ended, got.to, got.toward, got.explained.Next, want)
+					}
+					if declined := got.counted.ExitDeclined == 1; declined != (ended && tc.refused) {
+						t.Errorf("ended %t: the read was declined %t", ended, declined)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A leaving entry takes no read that has a source no router forwards, as no
+// entry of a table does.
+func TestLeavingEntryTakesNoMartian(t *testing.T) {
+	m, dev := recordingMesh(t)
+	holdOwn(m)
+	m.SetLeaving(srv6.TableOf(pathSteering(t, srv6.Steer{
+		To:  schema.PrefixFrom(hostPrefix(edgeHeld[6])),
+		Via: []schema.Addr{schema.MustAddr("3fff:9::1")},
+	}).Policies()))
+	b, written := classifyOne(m, dev, withTransportSum(udpPacket(segAddr("::1"), edgeHeld[6], 100, false), false))
+	if len(written) != 1 || len(b.peerOrder) != 0 {
+		t.Errorf("the read put %d packets into the tun and went to %d peers, want it written back alone", len(written), len(b.peerOrder))
+	}
+	if got := m.SegmentCounters().Steered; got != 0 {
+		t.Errorf("%d reads were steered", got)
 	}
 }
 

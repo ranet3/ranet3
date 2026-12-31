@@ -147,11 +147,11 @@ func (m *Mesh) ExplainRead(raw []byte) Explanation {
 	refused := martian(src, dst)
 	fromLink := !held && linkLocalUnicast(src) && !martianDestination(dst)
 	skipUnowned := refused && !held
-	steering := m.steerTable.Load()
+	by := m.steers()
 	// as classify tests it
 	alongPath, leaves := false, match.Counted
-	if steering.Default() != nil {
-		alongPath, leaves = m.takesPath(steering, verdict, match, dst)
+	if by.table.Default() != nil {
+		alongPath, leaves = m.takesPath(by.table, verdict, match, dst)
 	}
 	var kept keptAnswers
 	if reason, dropped := m.edgeCheck(&kept, m.segmentTable.Load(), raw, nextHeader, src, dst, leaves, skipUnowned); dropped {
@@ -164,9 +164,9 @@ func (m *Mesh) ExplainRead(raw []byte) Explanation {
 		return e.decided(readSite(TraceAnswer, transitMartian).answered(answerBeyondScope, TraceNoAnswer))
 	}
 	if refused {
-		steering = nil
+		by = steering{}
 	}
-	policy, path, declined := m.selectReadPolicy(steering, src, dst, verdict, match, alongPath)
+	policy, path, declined := m.selectReadPolicy(by, src, dst, verdict, match, alongPath)
 	if declined {
 		return e.decided(readSite(TraceAnswer, transitExitDeclined).answered(answerProhibited, TraceNoAnswer))
 	}

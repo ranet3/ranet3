@@ -50,7 +50,7 @@ func readOn(t testing.TB, build func(testing.TB, namedPeers) (*Mesh, *recordingD
 	var out readResult
 	out.explained = m.ExplainRead(raw)
 	src, dst, _, _ := addrsOf(raw)
-	if peer := m.sessionToward(m.Steering(), src, dst); peer != nil {
+	if peer := m.sessionToward(m.steers(), src, dst); peer != nil {
 		out.toward = peer.ID
 	}
 	var feed *TraceFeed

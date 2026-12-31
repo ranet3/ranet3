@@ -4,6 +4,7 @@
 package srv6
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -52,6 +53,29 @@ func (p *Policy) Overhead() int {
 		return 0
 	}
 	return Overhead(len(p.Path))
+}
+
+// Narrower reports whether p goes ahead of than for a packet both select, by
+// the longer To, or by the longer From behind the same To, as a table's own
+// entries do. No policy at all goes ahead of none.
+func (p *Policy) Narrower(than *Policy) bool {
+	if p == nil || than == nil {
+		return p != nil
+	}
+	return cmp.Or(
+		cmp.Compare(p.destination().Bits(), than.destination().Bits()),
+		cmp.Compare(p.From.Bits(), than.From.Bits())) > 0
+}
+
+// destination is the prefix the trie keys p by. The trie has no entry for "any
+// destination", so an entry that names only a source takes the zero-length
+// prefix of the family its source is in. An invalid source needs no such
+// treatment: the trie already reads one as matching every address.
+func (p *Policy) destination() netip.Prefix {
+	if p.To.IsValid() {
+		return p.To
+	}
+	return anyDestination(p.From)
 }
 
 // AppendEncapsulated appends inner, encapsulated under p, to dst, as the package's AppendEncapsulated does
@@ -164,31 +188,39 @@ func NewSteerTable(entries []Steer, source schema.Addr) (*SteerTable, error) {
 				return nil, fmt.Errorf("srv6: cap.segment steer %s %s selects every address of its family, the same as leaving %s out: name the prefix this entry steers", named.field, prefix, named.field)
 			}
 		}
-		// The trie is keyed by destination first and has no entry for "any
-		// destination", so an entry that names only a source takes the
-		// zero-length prefix of the family its source is in. An invalid
-		// source needs no such treatment: the trie already reads one as
-		// matching every address.
-		destination := to
-		if !destination.IsValid() {
-			destination = anyDestination(from)
-		}
 		// Keyed on what the trie is keyed on rather than on what was written,
 		// so a second entry can never quietly overwrite a first while a
 		// diagnostic goes on reporting both.
-		selector := [2]netip.Prefix{from, destination}
+		selector := [2]netip.Prefix{from, policy.destination()}
 		if seen[selector] {
 			return nil, fmt.Errorf("srv6: two cap.segment steer entries select %s", steerName(entry, &policy))
 		}
 		seen[selector] = true
 		policy.name = steerName(entry, &policy)
 		policy.checked = true
-		stored := &policy
-		out.policies = append(out.policies, stored)
-		out.entryOverhead = max(out.entryOverhead, stored.Overhead())
-		out.table.Set(from, destination, stored)
+		out.add(&policy)
 	}
 	return out, nil
+}
+
+// TableOf returns a table without a default of policies that Policies of
+// another gave, no two with one selector, or nil for none.
+func TableOf(policies []Policy) *SteerTable {
+	if len(policies) == 0 {
+		return nil
+	}
+	out := (*SteerTable)(nil).withoutDefault()
+	for _, policy := range policies {
+		out.add(&policy)
+	}
+	return out
+}
+
+// add is for a table nobody else holds yet.
+func (t *SteerTable) add(policy *Policy) {
+	t.policies = append(t.policies, policy)
+	t.entryOverhead = max(t.entryOverhead, policy.Overhead())
+	t.table.Set(policy.From, policy.destination(), policy)
 }
 
 // steerName is the line a diagnostic prints for one entry, in the order an

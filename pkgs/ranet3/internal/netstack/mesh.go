@@ -364,7 +364,8 @@ func (m *Mesh) CheckMTU() error {
 // SetMTU sets the device's MTU to mtu and installs steering, the table the device runs under
 // a longer list than the one in force goes in after the device comes down for it
 // a shorter one goes in before the device goes up
-// so no read off the tun, with the steering header in force on it, outgrows the larger of the two link MTUs at any moment
+// so no read off the tun, with the header of the table in force on it, outgrows the larger of the two link MTUs at any moment
+// one behind the header of a leaving entry can, and is cut or answered as any read too big for its session
 // CheckMTU has to have taken the move
 func (m *Mesh) SetMTU(mtu int, steering *srv6.SteerTable) error {
 	set := func() error {
@@ -515,7 +516,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 	demands := m.demands.Load()
 	segments := m.segmentTable.Load()
 	// read once a read beside the segments, so the owned-source arm and the steer judge each packet by one table
-	steering := m.steerTable.Load()
+	by := m.steers()
 	// read once a read, so every change in force as the read begins reaches each of its packets
 	b.generation = m.Routes.generation.Load()
 	b.answers.keepFor(b.generation)
@@ -557,8 +558,8 @@ func (m *Mesh) classify(b *outboundBatch) {
 		skipUnowned := refused && !held
 		// mode off pays the nil test alone, since takesPath is past the inliner's budget
 		alongPath, leaves := false, match.Counted
-		if steering.Default() != nil {
-			alongPath, leaves = m.takesPath(steering, verdict, match, dst)
+		if by.table.Default() != nil {
+			alongPath, leaves = m.takesPath(by.table, verdict, match, dst)
 		}
 		if reason, dropped := m.edgeCheck(b.answers, segments, raw, nh, src, dst, leaves, skipUnowned); dropped {
 			m.dropTransit(&tally, reason, src, dst)
@@ -586,9 +587,9 @@ func (m *Mesh) classify(b *outboundBatch) {
 			continue
 		}
 		// A martian that reaches here is for an address the tun holds.
-		claims := steering
+		claims := by
 		if refused {
-			claims = nil
+			claims = steering{}
 		}
 		policy, path, declined := m.selectReadPolicy(claims, src, dst, verdict, match, alongPath)
 		if declined {

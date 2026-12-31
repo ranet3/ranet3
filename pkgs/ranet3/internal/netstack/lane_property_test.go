@@ -321,7 +321,7 @@ func TestLaneSendsByTheSessionSameSessionNames(t *testing.T) {
 				}
 			}
 			toward := "none"
-			if peer := m.sessionToward(m.Steering(), source, destination); peer != nil {
+			if peer := m.sessionToward(m.steers(), source, destination); peer != nil {
 				toward = peer.ID
 			}
 			switch {
