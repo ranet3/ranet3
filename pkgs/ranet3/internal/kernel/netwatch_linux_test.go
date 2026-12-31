@@ -651,8 +651,9 @@ func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
 	}
 }
 
-// The reader counts the routes of main that take a part of what a route for a prefix would carry, halves of the default among them
-func TestReaderCountsTheRoutesLongerThanAPrefix(t *testing.T) {
+// The reader counts the routes of main that take a part of what a route for a prefix would carry, halves of the default among them, and
+// names the longest that takes all of it. The default takes none, and neither does a route from one source alone.
+func TestReaderTellsWhatMainTakesOfAPrefix(t *testing.T) {
 	route := func(table uint32, destination string) netlink.Message {
 		body := hostRouteMessage(table, 2, prefix(destination), netip.Addr{})
 		if prefix(destination).Addr().Is6() {
@@ -660,24 +661,30 @@ func TestReaderCountsTheRoutesLongerThanAPrefix(t *testing.T) {
 		}
 		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
 	}
+	sourced := route(unix.RT_TABLE_MAIN, "2001:db8:d::/48")
+	sourced.Data[2] = 64
 	dump := []netlink.Message{
 		route(unix.RT_TABLE_MAIN, "0.0.0.0/0"), route(unix.RT_TABLE_MAIN, "0.0.0.0/1"), route(unix.RT_TABLE_MAIN, "198.51.100.0/24"),
 		route(unix.RT_TABLE_MAIN, "198.51.100.128/25"), route(unix.RT_TABLE_MAIN, "169.254.0.0/16"), route(200, "203.0.113.0/24"),
 		route(unix.RT_TABLE_MAIN, "::/0"), route(unix.RT_TABLE_MAIN, "2001:db8:a::/64"), route(unix.RT_TABLE_MAIN, "fe80::/64"),
-		route(unix.RT_TABLE_MAIN, "ff00::/8"),
+		route(unix.RT_TABLE_MAIN, "ff00::/8"), sourced,
 	}
 	for _, c := range []struct {
 		within string
-		want   int
+		inside int
+		over   netip.Prefix
 	}{
-		{"0.0.0.0/0", 3}, {"198.51.100.0/24", 1}, {"203.0.113.0/24", 0}, {"::/0", 1}, {"2001:db8::/32", 1}, {"2001:db8:b::/48", 0},
+		{"0.0.0.0/0", 3, netip.Prefix{}}, {"198.51.100.0/24", 1, prefix("198.51.100.0/24")}, {"198.51.100.0/25", 0, prefix("198.51.100.0/24")},
+		{"198.51.100.192/26", 0, prefix("198.51.100.128/25")}, {"203.0.113.0/24", 0, netip.Prefix{}}, {"100.64.0.0/10", 0, prefix("0.0.0.0/1")},
+		{"::/0", 2, netip.Prefix{}}, {"2001:db8::/32", 2, netip.Prefix{}}, {"2001:db8:a::/64", 0, prefix("2001:db8:a::/64")},
+		{"2001:db8:b::/48", 0, netip.Prefix{}}, {"2001:db8:d::/48", 0, netip.Prefix{}},
 	} {
 		within, family := prefix(c.within), uint8(unix.AF_INET)
 		if within.Addr().Is6() {
 			family = unix.AF_INET6
 		}
-		if got := longerRoutes(dump, family, within); got != c.want {
-			t.Errorf("main holds %d routes longer than %s in it, want %d", got, within, c.want)
+		if got, want := mainRoutes(dump, family, within), (MainRoutes{Over: c.over, Inside: c.inside}); got != want {
+			t.Errorf("main takes %+v of %s, want %+v", got, within, want)
 		}
 	}
 }

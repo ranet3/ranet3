@@ -96,17 +96,14 @@ func (h hostReader) read() (NetworkState, error) {
 		if err != nil {
 			return NetworkState{}, fmt.Errorf("kernel: dump addresses: %w", err)
 		}
-		body = make([]byte, unix.SizeofRtMsg)
-		body[0] = family.af
-		routes, err := h.conn.execute(unix.RTM_GETROUTE, unix.NLM_F_DUMP, netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_MAIN))
-		// main holding nothing yet ends its dump on ENOENT, as dumpTable reads an unwritten table
-		if err != nil && !errors.Is(err, unix.ENOENT) {
-			return NetworkState{}, fmt.Errorf("kernel: dump the main table: %w", err)
+		routes, err := dumpMain(h.conn, family.af)
+		if err != nil {
+			return NetworkState{}, err
 		}
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
-		family.out.Longer = longerRoutes(routes, family.af, family.within)
+		family.out.Longer = mainRoutes(routes, family.af, family.within).Inside
 	}
 	return state, nil
 }
@@ -212,30 +209,6 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 		}
 	}
 	return best
-}
-
-// longerRoutes counts the routes of one family a dump of main holds that lie in within and are longer than it, which take their part of
-// what an exit's route for within would carry (5410). A link-local, multicast or loopback destination is no part of that.
-func longerRoutes(replies []netlink.Message, family uint8, within netip.Prefix) int {
-	count := 0
-	for _, reply := range replies {
-		if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg || reply.Data[0] != family {
-			continue
-		}
-		if int(reply.Data[1]) <= within.Bits() || notificationTable(reply) != unix.RT_TABLE_MAIN {
-			continue
-		}
-		for attr, value := range reply.Attributes(unix.SizeofRtMsg) {
-			if attr != unix.RTA_DST {
-				continue
-			}
-			destination, ok := addressFromBytes(value)
-			if ok && within.Contains(destination) && !destination.IsLinkLocalUnicast() && !destination.IsMulticast() && !destination.IsLoopback() {
-				count++
-			}
-		}
-	}
-	return count
 }
 
 // routeHop is the device and gateway of the first hop of a route outside the mesh that the kernel marks neither dead nor without carrier
