@@ -151,7 +151,7 @@ func (m *Mesh) readSession(by steering, source, destination netip.Addr) (*Peer, 
 		return peer, nil
 	}
 	peer, verdict, match = m.Routes.Resolve(policy.Source, policy.Path[0])
-	if firstUnrouted(path, verdict, match) {
+	if firstUnrouted(path || policy.Capture, verdict, match) {
 		return nil, nil
 	}
 	return peer, policy
@@ -170,12 +170,12 @@ func (m *Mesh) takesPath(table *srv6.SteerTable, verdict Verdict, match Match, d
 
 // firstUnrouted reports whether to treat a steered read as having no route
 // to its first segment. A local first segment counts as a steering failure.
-// When path is true, the exit path requires the first segment's own /128.
-// A shorter match could send the packet to a node the exit path does not
+// The exit path and a captured entry are exact and require the first segment's
+// own /128. A shorter match could send the packet to a node the path does not
 // name. A default exit could forward it outside the overlay or answer it
 // inside, and a node behind a subnet could hand it to its own host.
-func firstUnrouted(path bool, verdict Verdict, match Match) bool {
-	return verdict != RoutePeer || path && match.Bits != 128
+func firstUnrouted(exact bool, verdict Verdict, match Match) bool {
+	return verdict != RoutePeer || exact && match.Bits != 128
 }
 
 // PathCounters holds the exit path's share of the Steered and Unrouted

@@ -181,7 +181,7 @@ func (m *Mesh) ExplainRead(raw []byte) Explanation {
 		header = steered[:len(steered)-len(raw)]
 		outer, first, _, _ := addrsOf(steered)
 		var firstMatch Match
-		if peer, verdict, firstMatch = m.Routes.Resolve(outer, first); firstUnrouted(path, verdict, firstMatch) {
+		if peer, verdict, firstMatch = m.Routes.Resolve(outer, first); firstUnrouted(path || policy.Capture, verdict, firstMatch) {
 			verdict, match = RouteNone, Match{}
 		}
 	}

@@ -340,6 +340,44 @@ func TestStoppedSteeringPassesTheClaimedPacket(t *testing.T) {
 	}
 }
 
+// A captured entry takes no route that only covers its first segment, as the exit path takes none, and one without capture does
+func TestCapturedEntryNeedsItsFirstSegmentsOwnRoute(t *testing.T) {
+	first := segAddr("3fff:9::1")
+	for _, family := range []int{4, 6} {
+		src, dst := ownSource[family], edgeInternet[family]
+		for _, tc := range []struct {
+			capture, own bool
+			want         string
+		}{{false, false, "cover"}, {false, true, "own"}, {true, false, ""}, {true, true, "own"}} {
+			t.Run(fmt.Sprintf("IPv%d/capture %t/own route %t", family, tc.capture, tc.own), func(t *testing.T) {
+				steering, err := srv6.NewSteerTable([]srv6.Steer{{
+					To: schema.PrefixFrom(hostPrefix(dst)), Via: []schema.Addr{schema.AddrFrom(first)}, Capture: tc.capture,
+				}}, schema.AddrFrom(pathSource))
+				if err != nil {
+					t.Fatal(err)
+				}
+				m, dev := heldMesh(t, 1, nil)
+				ownHosts(m, transitOwn)
+				got := readOn(t, func(t testing.TB, peers namedPeers) (*Mesh, *recordingDevice) {
+					m.Routes.Set(netip.Prefix{}, netip.PrefixFrom(dst, 0).Masked(), peers.peer(t, "exit"))
+					m.Routes.Set(netip.Prefix{}, netip.PrefixFrom(first, 64).Masked(), peers.peer(t, "cover"))
+					if tc.own {
+						m.Routes.Set(netip.Prefix{}, hostPrefix(first), peers.peer(t, "own"))
+					}
+					m.SetSteering(steering)
+					return m, dev
+				}, udpPacket(src, dst, 100, false), false)
+				if got.to != tc.want || got.toward != tc.want || got.explained.Next != tc.want {
+					t.Errorf("the read went to %q, its session was %q and ExplainRead named %q, want %q", got.to, got.toward, got.explained.Next, tc.want)
+				}
+				if unrouted := m.SegmentCounters().Unrouted; (unrouted == 1) != (tc.want == "") {
+					t.Errorf("the tun counts %d steered packets without a route", unrouted)
+				}
+			})
+		}
+	}
+}
+
 // An entry on its way out goes on steering whatever takes its place, no table
 // and a stop included, until SetLeaving ends it. Where the table has a narrower
 // entry, or one with the same selector, that one goes first.

@@ -618,7 +618,7 @@ func (m *Mesh) classify(b *outboundBatch) {
 			sent, nh = b.steered[i], esp.NextHeaderIPv6
 			outer, first := addressesOf(sent, 6)
 			var firstMatch Match
-			if peer, verdict, firstMatch = m.Routes.Resolve(outer, first); firstUnrouted(path, verdict, firstMatch) {
+			if peer, verdict, firstMatch = m.Routes.Resolve(outer, first); firstUnrouted(path || policy.Capture, verdict, firstMatch) {
 				steers.unrouted++
 				if path {
 					steers.pathUnrouted++
