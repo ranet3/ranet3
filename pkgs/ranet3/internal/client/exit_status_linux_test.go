@@ -97,12 +97,12 @@ func TestExitStatusFollowsTheChoiceTheTunAndTheReport(t *testing.T) {
 		{"direct egress", &exitchoice.Choice{Kind: "clear"}, nil, deleted, nil, nil,
 			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) {
 				e.Traffic, e.Switch = control.ExitTrafficUplink, "deleted"
-				e.MeshExits = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6"}}
+				e.Mesh = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6"}}
 			})},
 		{"direct egress beside an exit of the mesh", &exitchoice.Choice{Kind: "clear"}, nil, deleted, nil, offered,
 			status(none, none, control.ExitByChoice, func(e *control.ExitStatus) {
 				e.Traffic, e.Switch, e.Defaults = control.ExitTrafficUplink, "deleted", 1
-				e.MeshExits = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6", Via: "example/gateway:0@0"}}
+				e.Mesh = []control.ExitMesh{{Family: "ipv4"}, {Family: "ipv6", Via: "example/gateway:0@0"}}
 			})},
 		{"direct egress beside a kill switch that stays", &exitchoice.Choice{Kind: "clear"}, nil, func(r *kernel.ExitReport) {
 			r.Asked, r.Switch, r.SwitchError = false, kernel.ExitSwitchDeletionFailed, "the table is busy"
