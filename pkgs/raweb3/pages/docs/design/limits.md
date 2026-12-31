@@ -1583,9 +1583,11 @@ until a rekey. At [the defaults](../configuration-reference.md#capcryptorekey)
 this node's Child SA rekey falls due 54 to 55 minutes after the Child SA was
 made, and goes unanswered. The peer's ESP keeps that request going only until
 the Child SA's lifetime of 1 hour ends, since its keys go then. The session ends
-at the request's next deadline 10 seconds or more after that, so 60 to 61
-minutes after the Child SA was made. A rekey of the peer's that comes first
-opens the doubt. This node runs no clock that asks sooner, and
+at the request's first deadline that finds the peer's last packet 10 seconds old
+or older. For the first Child SA of a session that is 60 to 61 minutes after it
+was made. With a later one the session can end sooner, once the IKE SA's
+lifetime of 3 hours is over. A rekey of the peer's that comes first opens the
+doubt. This node runs no clock that asks sooner, and
 [`redial`](../control-socket.md#acting-on-a-running-node) ends the session at
 once.
 
