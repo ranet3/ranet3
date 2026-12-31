@@ -18,7 +18,7 @@ TCP/IP stack.
 A node dials keyed peers `dial.to` names. With `dial.all` it also dials every
 other keyed node in the held trust snapshot. With `link.listen` it answers peers
 that dial it. The signed trust document names nodes and endpoints. Records
-without an Ed25519 device key remain inert for authentication.
+without a device key cannot authenticate.
 
 ## Protocols
 

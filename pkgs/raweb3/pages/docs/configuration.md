@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-12-30
+updated: 2027-01-01
 order: 30
 ---
 
@@ -17,8 +17,8 @@ A node reads 3 files:
   key each uses to authenticate, named by `auth.trust`. The config also names
   its public authority keys. [Trust document and keys](trust.md) describes its
   authority and stored-snapshot selection.
-- The node's **private key**, a PKCS8 PEM Ed25519 file. Its authority keys are
-  distinct.
+- The node's **private key**, an Ed25519 or ML-DSA key in a PKCS8 PEM file. Its
+  authority keys are distinct.
 
 [The configuration reference](configuration-reference.md) lists every key with
 its default and what it refuses.
