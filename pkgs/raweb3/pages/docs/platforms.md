@@ -272,6 +272,25 @@ startup and on a reload, each for what this build lacks there:
   [rules](routing.md#an-exits-own-connections-on-linux) tell the connections the
   host opens from what its services answer, and macOS has none.
 
+A `cap.segment.steer` entry
+[with `capture`](segment-routing.md#capturing-what-the-host-sends) is one more
+unscoped route out of the utun, at its `to`. A route tells a destination alone,
+so two kinds are refused at startup and on a reload:
+
+- one with a `from`, with
+  `kernel: cap.segment steer from 192.0.2.2/32 to 198.51.100.0/24 with capture is refused on macOS, which routes what this host sends by its destination alone: remove from`
+- one in a family this host forwards, with
+  `config: cap.segment steer to 198.51.100.0/24 has capture and this host forwards IPv4, and on macOS a forwarded packet follows the entry into the tun, which drops a source this node does not own: turn that forwarding off, or remove capture`.
+  Forwarding that is turned on later is not watched. The next reload is refused
+  for it.
+
+The host's own routes go ahead of the entry as main's do on Linux: a longer one
+by its length, and one that holds all of `to` since the entry's route then goes
+in scoped to the utun, as
+[where a lookup ends on macOS](routing.md#where-a-lookup-ends-on-macos) gives.
+What a service of the host answers to a client inside `to` follows the entry
+too, whichever link the client came in by.
+
 `cap.exit.lan` loads and widens nothing on macOS, where
 [the kill switch](routing.md#the-kill-switch-on-macos) passes every connected
 network by its own route.

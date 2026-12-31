@@ -604,12 +604,13 @@ The segments this node answers for.
 Which packets read off the tun take a segment list. That covers this node's own
 traffic and any traffic the host forwards into the mesh.
 
-| Key      | Value             | Default              | Meaning                                   |
-| -------- | ----------------- | -------------------- | ----------------------------------------- |
-| `from`   | prefix            | any                  | Source the entry matches                  |
-| `to`     | prefix            | any                  | Destination the entry matches             |
-| `source` | address           | `cap.segment.source` | Outer source for this entry               |
-| `via`    | list of addresses | required             | Segments in visiting order, the exit last |
+| Key       | Value             | Default              | Meaning                                        |
+| --------- | ----------------- | -------------------- | ---------------------------------------------- |
+| `from`    | prefix            | any                  | Source the entry matches                       |
+| `to`      | prefix            | any                  | Destination the entry matches                  |
+| `source`  | address           | `cap.segment.source` | Outer source for this entry                    |
+| `via`     | list of addresses | required             | Segments in visiting order, the exit last      |
+| `capture` | boolean           | `false`              | Lead what this host sends to `to` into the tun |
 
 - An entry names `from`, `to` or both. Both are in the same family. An omitted
   one matches every address of the other's family.
@@ -630,6 +631,26 @@ traffic and any traffic the host forwards into the mesh.
   bytes per segment of the longest list, the chosen exit path among them.
 - A packet whose first segment has no route is answered Destination Unreachable,
   as [routing](routing.md#transit) gives.
+- `capture` is
+  [capturing what the host sends](segment-routing.md#capturing-what-the-host-sends).
+  An entry with it needs `to` and `cap.table`, and a `cap.table` address of the
+  family of `to` inside `overlay`. These are refused beside it:
+  - a `to` inside `overlay`, which goes into the mesh already
+  - a `from` that no prefix of `cap.route` holds, since the mesh drops what the
+    tun reads from another source
+  - an entry without `capture` that goes ahead of this one, by a longer `to`
+    inside this `to` or by the same `to` and a longer `from`. Write `capture` on
+    both.
+  - a `cap.table.id` whose second next number is reserved or is the table of
+    `cap.table.sourced`, since
+    [that table](routing.md#captured-steer-entries-on-linux) holds the way into
+    the tun
+  - on macOS a `from`, and every entry with `capture` while the host forwards
+    the family of its `to`, as [gaps on macOS](platforms.md#gaps-on-macos) gives
+
+  FreeBSD, OpenBSD, Android and iOS refuse `capture` whole. The NixOS and
+  nix-darwin modules refuse at evaluation an entry with it that lacks `to` or
+  `cap.table` or, on macOS, names `from`.
 
 ## `cap.crypto`
 

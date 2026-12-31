@@ -1801,6 +1801,43 @@ carries `iif lo`, so none takes a packet the exit forwards:
   lookup by `ranet3 debug route` carries neither, so the command names these
   rules as assumed not to take the packet and answers with the uplink.
 
+#### Captured steer entries on Linux
+
+For each `cap.segment.steer` entry
+[with `capture`](segment-routing.md#capturing-what-the-host-sends) that the tun
+steers by, the reconciler adds these rules in the family of its `to`, each with
+`iif lo` and `to <to>`. `<own>` is the entry's `from`, or without one each of
+this node's own prefixes that 5430 names, and `<steer table>` is `cap.table.id`
+plus 2:
+
+| Priority | Rule                                                                                | What it does                                              |
+| -------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 5421     | on an exit alone, the three gotos of [its 5429](#an-exits-own-connections-on-linux) | what is no new connection of the host goes past the entry |
+| 5422     | `from <own> lookup <steer table>`                                                   | a send whose source is chosen goes into the tun           |
+| 5424     | `from ::/1 goto 5428` and `from 8000::/1 goto 5428`, for IPv6 without a `from`      | a send from any other source goes past the entry          |
+| 5426     | `lookup <steer table>`, for IPv4 with `from 0.0.0.0`, for an entry without a `from` | a send that has no source yet goes into the tun           |
+| 5428     | `nop`, once in each family                                                          | where the gotos land                                      |
+
+- `<steer table>` holds one default out of the tun for each family with an
+  entry, and nothing else of RANet3's. All entries share it, since every one
+  leads into the same tun. It is empty while the tun is gone or down, and the
+  rules then lead nowhere and refuse nothing. The reconciler checks it for
+  another writer as it does its own table.
+- On an exit 5422 and 5426 stand once with `ipproto tcp` and once with
+  `ipproto udp sport <range>`, as its 5430 and 5440 do.
+- The rules stand behind 5410, so main's routes longer than /0 go first, and
+  behind 5420, so a hold the mesh keeps for a retracted route to the same place
+  refuses until it ends. They stand ahead of 5430, so an entry goes ahead of a
+  chosen exit.
+- A pass writes the default first, then new rules, and takes old ones out last,
+  so a reload that widens `to` leaves no moment in which a send misses the tun.
+- Whether the path is up changes nothing here. The tun refuses what it cannot
+  send.
+- `down`, a clean stop and `disable reconciler` take the rules and the defaults
+  out. What a killed daemon leaves stands until the next start, whose first pass
+  takes out what the file does not ask for. The table is empty by then, since
+  its routes went with the tun.
+
 #### The kill switch on Linux
 
 macOS's switch is routes, as
@@ -2726,6 +2763,10 @@ In a family it holds none of, the rows above hold alone.
 - On an exit with a path chosen none of E1 to E4 holds. TCP and UDP that
   [its own rules](#an-exits-own-connections-on-linux) select end in the tun by
   the path's default, and every other lookup ends as L12.
+- [A captured steer entry](#captured-steer-entries-on-linux) takes the place of
+  L10 to L12 and of E2 and E3 for what the host itself sends to its `to`, from
+  the sources its rules select: such a lookup ends in the tun at 5422 or 5426.
+  L6 to L9 and E1 answer ahead of it.
 
 A lookup bound to a device, such as by a socket bound with `SO_BINDTODEVICE`,
 ends by the rows above with these changes. An address of the host's own ends at

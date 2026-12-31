@@ -141,6 +141,11 @@ exit or for the device that refused it. JSON has it under `mtu_waiting`.
   `--json` carries them under `egress`, in `ready`, `unready` and `skipped`. On
   macOS that line names the userspace exit, with its flows and buffers on the 2
   lines under it, as [exit nodes](exit-nodes.md#watching-it) shows.
+- `status` prints a `Steering:` note for each `cap.segment.steer` entry with
+  `capture`, with its [state](segment-routing.md#capturing-what-the-host-sends),
+  the reason where it is not `captured`, how many longer routes of the host go
+  ahead of it and its outer source. `--json` carries them under `capture`, each
+  with `from`, `to`, `source`, `state`, `reason` and `longer`.
 - `status --long` on a node with `cap.exit` names the links the last pass
   forwarded, each link a `forward` entry matched and left out with its reason,
   any unaddressed family, the kill switch's

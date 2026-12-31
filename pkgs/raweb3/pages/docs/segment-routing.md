@@ -338,6 +338,88 @@ own steered and unrouted counts beside the totals, as
 [the command line](cli.md#reading-state) gives. Neither counts against the
 segments this node answers for, because neither is anything a peer did.
 
+### Capturing what the host sends
+
+An entry acts on what the tun reads. The host sends to an internet address by
+its uplink, so an entry to that address sees nothing unless an exit is chosen.
+`capture = true` leads what the host itself sends to the entry's `to` into the
+tun, with no exit chosen and ahead of a chosen one:
+
+```toml
+[[cap.segment.steer]]
+to = "203.0.113.0/24"
+via = ["2001:db8:0:6::3"]
+capture = true
+```
+
+The kernel decides only whether a packet goes into the tun, by
+[rules on Linux](routing.md#captured-steer-entries-on-linux) and by a route on
+macOS. The tun then picks the entry as it does for any read, by the longest `to`
+and then the longest `from`. An entry without `from` takes a send that names no
+source yet and one from a prefix of this node's own. One with `from` takes a
+send from there alone, and a program that binds no address counts as the overlay
+address it is given: beside a chosen exit the entry takes that program's packets
+too, and without one they leave by the uplink.
+
+The first segment needs a route of its own, and one that only covers it does not
+do. While it has none, the tun answers what the entry takes as unreachable, and
+none of it leaves by another way. The entry refuses so while the daemon runs and
+its rules stand, and it is no kill switch:
+
+- While the daemon is dead, this traffic follows the host's routes, on Linux as
+  on macOS. Who must not have that turns on
+  [the kill switch](routing.md#the-kill-switch-on-linux).
+- Nothing is captured from boot to the first pass of the reconciler, after a
+  start that fails, while the tun is set down by hand, and behind
+  `ranet3 disable reconciler`, which takes the rules out while the tun keeps the
+  entries.
+- It is no block list. A program bound to the uplink's address or device, a
+  packet the host forwards and a container's leave by the uplink also while the
+  entry refuses.
+- The host's own routes longer than `/0`, those of table main on Linux, go ahead
+  of an entry. One that holds all of `to` takes the whole entry, a shorter one
+  too, so a network that hands out two routes of `/1` switches every entry off.
+  Only the kill switch stands behind that.
+- In a family the tun holds no overlay address of, nothing is captured.
+
+On an exit an entry takes the host's own new TCP and UDP connections alone, by
+[the range of ports](exit-nodes.md#an-exits-own-connections-over-a-path) that
+tells them. `ping`, what the exit's services answer and BGP stay on the uplink.
+A strict reverse path check drops the answers there, as with a path in
+`cap.exit`. While the host's range changes or cannot be read, the uplink carries
+these connections, also where the entry would refuse them.
+
+On macOS an entry has no `from`, and a host that forwards refuses it, as
+[gaps on macOS](platforms.md#gaps-on-macos) gives. An answer of a service of the
+host to a client inside `to` that came in by the uplink follows the entry into
+the tun there, and the mesh drops it where the uplink's address is its source.
+
+An entry goes by a reload or by `ranet3 disable steering`. The tun goes on
+steering by it until the reconciler has taken its rules out, or its route on
+macOS, and the tun has sent what the host had queued for it, so none of that
+leaves another way. A change of `via` alone moves what is queued to the new
+path. An entry that comes takes from the tun's queue also what the host had sent
+to its `to` by a chosen exit.
+
+Each entry with `capture` has a `Steering:` line in `ranet3 status`:
+
+```text
+Steering: to 203.0.113.0/24 is captured, 2 longer routes of the host go first, sent from 3fff:a::1
+```
+
+| State          | What the host sends to `to`                                          |
+| -------------- | -------------------------------------------------------------------- |
+| `captured`     | takes the path of the entry                                          |
+| `refused`      | is refused, with the segment that has no route of its own            |
+| `leaving`      | takes the path until the tun has sent what was queued for the entry  |
+| `stopped`      | goes as without the entry, since steering is stopped                 |
+| `not captured` | goes as without the entry, with the reason, such as the host's route |
+| `unknown`      | is not known, since the host's routes could not be read              |
+
+The line ends with the outer source. The `allow` list of the last segment has to
+hold that and the address the host sends from, and no node can check the list of
+another.
+
 ## Waypoints and packet size
 
 A waypoint sends a steered packet on through the session to its next segment,
