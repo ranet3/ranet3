@@ -867,11 +867,11 @@ its lookup is bound to.
 
 A node is an exit when its `cap.route` announces, or its `cap.egress`
 advertises, a prefix that counts, or its `cap.segment` holds an egress segment.
-An exit installs no route that counts, its own or learned, whatever the
-sessions, since with another exit's default in its table its own traffic from
-its own prefixes would end at row L11 of
-[where a lookup ends](#where-a-lookup-ends-on-linux), into the tun and out
-through that exit.
+An exit installs no learned route that counts, whatever the sessions, since with
+another exit's default in its table its own traffic from its own prefixes would
+end at row L11 of [where a lookup ends](#where-a-lookup-ends-on-linux), into the
+tun and out through that exit. The two defaults of a path it takes itself stand
+beside [rules of their own](#an-exits-own-connections-on-linux).
 
 #### A send with no source in mode 2
 
@@ -1006,16 +1006,18 @@ The daemon saves the choice in the file `exit` of
 [its state directory](service.md#the-state-directory). It lasts through restarts
 and reboots and outranks `default`, so a reload that writes another `default`
 changes the exit only where no choice is saved. A reload to a file without
-`cap.exit` removes it, and so does one that makes the node an exit, whose file
-cannot hold the block. A start without the block removes it once a pass of the
-reconciler has gone through with no error, or at once with no `cap.table`, also
-on a node that is down. A file that brings `cap.exit` back without `default`
-then gives direct egress. A start that is refused, or whose passes fail, leaves
-it for the next start, and so does a node with `cap.table` that stays down or
-whose reconciler stays disabled. An applied reload in between removes it as
-well. One that brings `cap.exit` back removes it ahead of its first table, even
-where a later step then refuses that reload, but leaves it where a check of the
-file or of its trust document refuses it before.
+`cap.exit` removes it. One that makes the node an exit and writes the block an
+exit takes keeps it, so a saved path then carries
+[the exit's own connections](exit-nodes.md#an-exits-own-connections-over-a-path)
+and a saved `auto` is [held](#a-choice-that-is-held). A start without the block
+removes it once a pass of the reconciler has gone through with no error, or at
+once with no `cap.table`, also on a node that is down. A file that brings
+`cap.exit` back without `default` then gives direct egress. A start that is
+refused, or whose passes fail, leaves it for the next start, and so does a node
+with `cap.table` that stays down or whose reconciler stays disabled. An applied
+reload in between removes it as well. One that brings `cap.exit` back removes it
+ahead of its first table, even where a later step then refuses that reload, but
+leaves it where a check of the file or of its trust document refuses it before.
 
 A path's name is 1 to 64 letters, digits, `.`, `_` and `-`, starts with a letter
 or a digit, and is not `auto`, `default`, `direct` or `none`.
@@ -1260,20 +1262,21 @@ file is unchanged, and `ranet3 status` names the refused one until then.
 
 The daemon never replaces a saved choice by another exit. It holds one it cannot
 follow: a path `paths` no longer names, a list that the file's other keys no
-longer allow, or a file `exit` it cannot read. The node then takes no exit, and
-the kill switch stands as it does in mode 2 and mode 3. So the host's internet
-traffic is refused, or with `fallback = "uplink"` leaves by the uplink, until a
-command chooses again or a reload allows the choice. With `"uplink"` that holds
-for what it sends from an overlay address too, so the answer to a connection
-that reached such an address through an exit does not go back by one. The daemon
-reads the file `exit` at its start alone. So a hold for a file it cannot read
-ends with a command, with a reload to a file without `cap.exit`, or with a
-restart once the file can be read, and no other reload ends it. Where `exit` is
-a directory, a symbolic link or anything else but a regular file, the daemon
-does not touch it, so remove it by hand first. Both `ranet3 exit list` and
-`ranet3 status` name the choice, why it is held and, once a pass has gone
-through, where the host's internet traffic goes. The daemon logs
-`exit choice held` with the `reason` at each start and each reload.
+longer allow, `auto` on a node that has become an exit, or a file `exit` it
+cannot read. The node then takes no exit, and the kill switch stands as it does
+in mode 2 and mode 3. So the host's internet traffic is refused, or with
+`fallback = "uplink"` leaves by the uplink, until a command chooses again or a
+reload allows the choice. With `"uplink"` that holds for what it sends from an
+overlay address too, so the answer to a connection that reached such an address
+through an exit does not go back by one. The daemon reads the file `exit` at its
+start alone. So a hold for a file it cannot read ends with a command, with a
+reload to a file without `cap.exit`, or with a restart once the file can be
+read, and no other reload ends it. Where `exit` is a directory, a symbolic link
+or anything else but a regular file, the daemon does not touch it, so remove it
+by hand first. Both `ranet3 exit list` and `ranet3 status` name the choice, why
+it is held and, once a pass has gone through, where the host's internet traffic
+goes. The daemon logs `exit choice held` with the `reason` at each start and
+each reload.
 
 #### The exit under `cap.table.sourced`
 
@@ -1757,6 +1760,46 @@ the family.
   owned-source rule
   [what forwarded traffic meets](coexistence.md#what-forwarded-traffic-meets)
   states, with what it leaves of a Docker bridge's flows and a LAN's.
+
+#### An exit's own connections on Linux
+
+A node that is an exit itself and
+[takes a path](exit-nodes.md#an-exits-own-connections-over-a-path) writes these
+rules in place of 5405, 5430, 5435 and 5440 above, in each family the tun holds
+an overlay address of. In a family it holds none of, it writes none of them, the
+5430 of mode off among those, and its internet traffic there goes on to main.
+`<range>` is `net.ipv4.ip_local_port_range`, read on every pass, and every rule
+carries `iif lo`, so none takes a packet the exit forwards:
+
+| Priority | Rule                                                                                                                                    | What it does                                                             |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 5429     | `ipproto tcp goto 5490`, once with `dport 179` and once with `sport` for the ports on each side of `<range>`                            | a BGP session, and TCP from a port no new connection gets, go on to main |
+| 5430     | `from <prefix> lookup <table>`, for each own prefix inside `overlay`, once with `ipproto tcp` and once with `ipproto udp sport <range>` | the mesh's table for a new connection whose source is chosen             |
+| 5435     | `from ::/1 goto 5490` and `from 8000::/1 goto 5490`, for IPv6 alone                                                                     | a send from any other source goes on to main                             |
+| 5440     | `lookup <table>`, once with `ipproto tcp` and once with `ipproto udp sport <range>`, for IPv4 with `from 0.0.0.0`                       | the mesh's table for a new connection that has no source yet             |
+
+- The mesh's table holds the path's two defaults only while the path is up, so a
+  lookup goes on to main at 32766 while it is down.
+- Linux looks a TCP connect up more than once, before and after it chooses the
+  source, and over IPv4 also before it chooses the port. A rule's range cannot
+  hold port 0, so 5430 and 5440 name no port for TCP and 5429 takes the other
+  ports out first. Every lookup of one connect ends in the same table.
+- An IPv4 lookup with no source compares as one from 0.0.0.0. An IPv6 one
+  matches no rule that names a source, which is why 5435 stands ahead of 5440.
+- A range that ends at 65535 is cut at 65534, the last port a rule can hold, and
+  TCP from 65535 counts with the range.
+- The 5430 of an exit with no path carries no `iif lo` and selects what the exit
+  forwards from its own prefixes too. It never stands beside the path's
+  defaults: a pass takes it out before it installs them, and brings it back only
+  once they are gone. Where one of the two cannot go, the other stays out, the
+  pass fails and the next one tries again.
+- A lookup at 5430 or 5440 stands only beside every rule at 5429 and 5435 and
+  the `nop` at 5490, since Linux passes over a `goto` with nothing to land on.
+  When the host's range changes, the next pass takes these lookups out first,
+  and new connections leave by the uplink until it has put the new ones in.
+- The rules stand in `ranet3 debug rules` with their protocol and ports. A
+  lookup by `ranet3 debug route` carries neither, so the command names these
+  rules as assumed not to take the packet and answers with the uplink.
 
 #### The kill switch on Linux
 
@@ -2651,8 +2694,9 @@ A lookup bound to no device:
 - L10: the throw is this node's own prefix outside the overlay. Main's route out
   of the uplink for the host's subnet, its LAN or a prefix `cap.egress`
   advertises has already answered at L6.
-- L11: an exit installs no route that counts, so on an exit no lookup ends
-  there.
+- L11: an exit installs no learned route that counts, so on an exit no lookup
+  ends there. With a path chosen,
+  [its own rules](#an-exits-own-connections-on-linux) take the place of L11.
 
 With [exit mode](#exit-mode-on-linux), in a family the tun holds an overlay
 address of, these rows hold for an unmarked lookup, the host's own and a `fib`
@@ -2679,6 +2723,9 @@ In a family it holds none of, the rows above hold alone.
   5445 rather than main: to one of this node's own prefixes or a carve-out it
   ends by main's route there, and any other ends refused at 5450. E1 and E2
   still end by main, and meet the switch's chains.
+- On an exit with a path chosen none of E1 to E4 holds. TCP and UDP that
+  [its own rules](#an-exits-own-connections-on-linux) select end in the tun by
+  the path's default, and every other lookup ends as L12.
 
 A lookup bound to a device, such as by a socket bound with `SO_BINDTODEVICE`,
 ends by the rows above with these changes. An address of the host's own ends at
@@ -2954,9 +3001,9 @@ While a start has not finished, each kind of traffic gets, in every mode:
 
 A start finishes once a pass has listed the routes, every hold stands and every
 rule the start keeps stands. In each family it then adds 5490 and 5400 where
-they are not in, then 5405, 5410, 5435 and 5445. Where one of those adds fails,
-or one of them does not stand once all are written, the pass deletes what it
-added, the last first, and the down set stays whole until a later pass finishes.
+they are not in, then 5405, 5410, 5429, 5435 and 5445. Where one of those adds
+fails, or one of them does not stand once all are written, the pass deletes what
+it added, last first, and the down set stays whole until a later pass finishes.
 A rule whose delete fails too stays beside the down set, owed in the status and
 named in the warning, and each pass deletes it first until one does. Once every
 one of them stands, each pair goes, 32765 and then 32764, then 5420, 5430, 5440,

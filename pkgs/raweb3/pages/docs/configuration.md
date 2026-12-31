@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-12-30
+updated: 2026-12-31
 order: 30
 ---
 
@@ -144,7 +144,8 @@ A Linux node that sends its own traffic out through the mesh's exit adds
 `cap.exit` with `default = "auto"`, and names in `forward` the links whose
 forwarded traffic goes the same way, such as a container bridge. Every other
 link keeps the routes it had. [Exit mode](routing.md#exit-mode-on-linux) lists
-the rules, and an exit refuses the block:
+the rules, and an exit takes the block only for
+[its own connections over a path](exit-nodes.md#an-exits-own-connections-over-a-path):
 
 ```toml
 [cap.exit]

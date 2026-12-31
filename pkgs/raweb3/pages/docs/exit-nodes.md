@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-12-30
+updated: 2026-12-31
 order: 50
 ---
 
@@ -436,7 +436,7 @@ see it.
 
 ## An exit's own traffic
 
-An exit's reconciler installs no route that
+An exit's reconciler installs no learned route that
 [counts as a default](routing.md#routes-that-count-as-a-default), whatever it
 learns and whether a session is live or not, so its own traffic never follows
 another exit's default out of the reconciler's table. A node is an exit while
@@ -456,11 +456,12 @@ platform refuses that reload, as
 [the configuration reference](configuration-reference.md#caproute) gives.
 
 [`cap.exit`](configuration-reference.md#capexit) asks the opposite, the host's
-own traffic out through another exit, so an exit refuses it by the reason it is
-one, at load and on every reload, with the message
-[the configuration reference](configuration-reference.md#capexit) quotes. The
-loader, a reload and the reconciler read one rule for what makes a node an exit,
-so a file that loads never runs the mode on one.
+own traffic out through another exit. An exit takes it only to send
+[the connections it opens itself](#an-exits-own-connections-over-a-path) over a
+path the operator names, and refuses every other block at load and on every
+reload, with the message
+[the configuration reference](configuration-reference.md#capexit) quotes. An
+exit never takes `auto`, since the exit the mesh selects can be itself.
 
 A host that [chooses an exit](routing.md#choosing-the-exit) runs the kill switch
 unless its file writes `cap.exit.fallback = "uplink"`. A file that writes
@@ -472,12 +473,70 @@ lists in first-match order what the host's own and forwarded traffic can send
 out, including own-prefix sources on links outside `forward`, and gives the
 chains' lifetime.
 [The kill switch on macOS](routing.md#the-kill-switch-on-macos) gives the Mac's
-reject routes. An exit installs no default for its own traffic and refuses
-`cap.exit`, and `ranet3 exit use` with it, so no exit's egress meets the
-switch's chains.
+reject routes. An exit takes a path only beside `fallback = "uplink"`, so no
+exit's egress meets the switch's chains.
 
 Application DNS is not yet kept on the exit, on Linux or macOS, as
 [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) gives.
+
+### An exit's own connections over a path
+
+On Linux an exit can send the connections its host opens itself out through
+another exit, by a path of its file or by `--sids`:
+
+```toml
+[cap.exit]
+fallback = "uplink"               # an exit has to write it
+paths = { east = ["2001:db8:0:6::3"] }
+```
+
+Take the path with `ranet3 exit use east` and leave it with `ranet3 exit clear`.
+While the path is down the host's uplink carries these connections again, and
+`ranet3 status` says so. The path carries TCP and UDP the host sends itself,
+from no source address yet or from an address of its own inside `overlay`, and
+from a port in the range the host gives to new connections, which is
+`net.ipv4.ip_local_port_range` for both families. A connect that names no port
+gets one from that range. Everything else goes where it goes without `cap.exit`:
+what the exit forwards for others, transit, the underlay, a BGP session, which
+is TCP to or from port 179, and what a service answers from a port outside the
+range. [The rules](routing.md#an-exits-own-connections-on-linux) are on the
+routing page. Main's routes longer than /0 go ahead of the path, as on any host,
+and `ranet3 exit list` counts them as the network watch last read them.
+
+The range tells a connection the host opened from an answer of its services, and
+tells no more than that:
+
+- A service whose port lies in the range answers over the path if it sends from
+  an overlay address, or if it is a UDP service that names no source address. A
+  client that reached it by the uplink then gets the answer from another
+  address. The default range is 32768 to 60999 and holds WireGuard's 51820, and
+  a range of 1024 to 65535 holds nearly every service. Move the service to a
+  port outside the range, or narrow the range, which `ranet3 exit list` shows.
+- `ping` and every other protocol than TCP and UDP stay on the uplink, so a
+  `ping` says nothing about the path.
+- A program that binds a port of its own choice outside the range stays on the
+  uplink.
+- A routing daemon's multihop BFD session with no local address can take the
+  path. Give it one outside this node's own prefixes.
+- A connection that is open while the path comes or goes can change its way, as
+  on any host that chooses an exit.
+- A packet whose mark or DSCP a rule in an output chain changes is looked up
+  again without its protocol, and leaves by the uplink.
+- The path's segments lower the tun's MTU, for what the mesh carries to other
+  nodes too.
+
+A strict reverse path check drops every answer that comes back over the path,
+while the path counts as up. The check looks the way back up without protocol or
+port, so it finds the uplink. On an exit with a path, set `rp_filter` to 2 or 0
+on `all` and on the tun, and a firewall's own check to loose. The NixOS firewall
+checks strictly by default up to release 26.05, and the module warns where
+`networking.firewall.checkReversePath` is strict beside this block. An
+`rp_filter` of 1 shows in `ranet3 exit list`, and a firewall's check does not.
+
+macOS refuses the block on an exit. It routes a socket bound to no address and
+no interface by its destination alone, so what the host's services answer to
+sessions from outside would follow the path, as row D1 of
+[where a lookup ends on macOS](routing.md#where-a-lookup-ends-on-macos) gives.
 
 ## What an exit carries out
 
