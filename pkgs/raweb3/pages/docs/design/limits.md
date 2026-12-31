@@ -1838,9 +1838,11 @@ routes over each.
   lowest metric. Its source address holds in any case.
 - A UDP datagram from port 29584 to port 29584 of a node's own overlay address
   that comes over a session is taken as one of an exchange. No application on
-  that host gets it. One without a checksum, with IPv4 options, with an IPv6
-  extension header or in fragments goes to the host as any other datagram does,
-  since no node sends an exchange in one.
+  that host gets it, and one in a packet past 1,280 octets is
+  [refused](../metrics.md#refused-datagrams). One with IPv4 options, with an
+  IPv6 extension header or in fragments goes to the host as any other datagram
+  does, since no node sends an exchange in one. So does one without a checksum
+  in a packet of at most 1,280 octets.
 
 ### Dataplane and sockets
 

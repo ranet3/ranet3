@@ -320,16 +320,16 @@ seconds later. An attempt that something else ended, such as a change of this
 host's network or a new trust document, starts no such delay. The node that was
 asked starts none either where the other one's list of addresses never arrived.
 Each further failure doubles the delay, up to 20 minutes, and an hour without
-one or a session of 10 minutes with payload clears it. An attempt whose address
-on this host was gone as the other node's answer came starts a delay of its own,
-which the next change of this host's network ends. The node that dialed on the
-link in the failed attempt waits 30 seconds more and asks 10 seconds after the
-next packet, so the other one gets its turn. A node that is refused, because the
-other one holds a configured session with it or is busy, waits 62 seconds. A
-change of this host's network asks each node its traffic went to in the last
-minute without regard to the delay after a failure, at most every 10 seconds and
-no sooner than 22 seconds after the last exchange with that node, which can
-still hold its place there.
+one or a session of 10 minutes with payload that ended by itself clears it. An
+attempt whose address on this host was gone as the other node's answer came
+starts a delay of its own, which the next change of this host's network ends.
+The node that dialed on the link in the failed attempt waits 30 seconds more and
+asks 10 seconds after the next packet, so the other one gets its turn. A node
+that is refused, because the other one holds a configured session with it or is
+busy, waits 62 seconds. A change of this host's network asks each node its
+traffic went to in the last minute without regard to the delay after a failure,
+at most every 10 seconds and no sooner than 22 seconds after the last exchange
+with that node, which can still hold its place there.
 
 The command `ranet3 debug handoff` lists the sessions, the attempts and the
 delays, [the metrics](metrics.md#series) count them, and

@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-30
+updated: 2026-12-31
 order: 30
 ---
 
@@ -184,8 +184,8 @@ The duration flags take the
   then the last change the watch acted on and what moved in it, the links after
   it where one came, went, was replaced by another interface of its name, or
   moved an address or a far end. A change of links alone probes no session, and
-  wakes the reconciler only under `cap.exit`. A platform without a watch says
-  so. Linux and macOS have a watch.
+  wakes the reconciler, as [when a pass runs](../routing.md#when-a-pass-runs)
+  gives. A platform without a watch says so. Linux and macOS have a watch.
 - `debug rules` is every policy rule the kernel holds, whoever wrote it, in a
   table per family with its priority, its selectors, the table it names, shown
   as `0` for an `l3mdev` rule, which names no table, with any

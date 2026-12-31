@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-30
+updated: 2026-12-31
 order: 80
 ---
 
@@ -582,11 +582,12 @@ Each verb acts as follows:
 - `redial` of a peer closes a direct session with it too, and leaves the
   sessions with the nodes in between, which carry the traffic from then on. A
   direct session has no dialer. A packet that
-  [asks for one](routing.md#direct-sessions) begins an attempt again once 22
-  seconds have passed since the last exchange with that node, and one that comes
-  earlier leads to none. The close starts no
-  [hold](routing.md#direct-neighbors), and one that runs goes on. The other end
-  counts it as a session that ended by itself.
+  [asks for one](routing.md#direct-sessions) begins an attempt again 22 seconds
+  after the last exchange with that node at the earliest. The delay an earlier
+  failure left goes on past a `redial`. A packet that comes ahead of either
+  leads to no attempt. The close starts no [hold](routing.md#direct-neighbors),
+  and one that runs goes on. The other end counts it as a session that ended by
+  itself.
 
 `redial`, `rekey`, `debug probe` and `debug nat` refuse a call that names a peer
 and `--all`, and a call that names neither.
