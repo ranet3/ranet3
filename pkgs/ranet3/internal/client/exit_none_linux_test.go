@@ -183,7 +183,7 @@ func TestStatusNamesTheExitTheMeshSelects(t *testing.T) {
 		return out
 	}
 	exit := func(family, via string) control.ExitMesh {
-		return control.ExitMesh{Family: family, RouterID: "of " + via, Via: via}
+		return control.ExitMesh{Family: family, Router: "of " + via, Via: via}
 	}
 	overlay := []schema.Prefix{schema.MustPrefix("192.0.2.0/24"), schema.MustPrefix("3fff::/20")}
 	both := []netip.Prefix{netip.MustParsePrefix("192.0.2.2/24"), netip.MustParsePrefix("3fff::2/20")}

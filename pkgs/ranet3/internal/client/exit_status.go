@@ -266,7 +266,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		out.Fault = report.OtherError
 	}
 	if out.Verified && out.Requested.Kind == control.ExitKindNone && out.Traffic == control.ExitTrafficUplink {
-		out.MeshExits = meshExits(routes, view.requested.table.Assigned(view.cfg.Routes().Announced()), view.cfg.Overlay)
+		out.Mesh = meshExits(routes, view.requested.table.Assigned(view.cfg.Routes().Announced()), view.cfg.Overlay)
 	}
 	return out
 }
@@ -299,7 +299,7 @@ func meshExits(routes []control.Route, own []netip.Prefix, overlay []schema.Pref
 			}
 		}
 		if enters {
-			exit.RouterID, exit.Via = best.RouterID, best.Via
+			exit.Router, exit.Via = best.RouterID, best.Via
 		}
 		out = append(out, exit)
 	}
