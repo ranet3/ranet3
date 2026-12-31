@@ -41,6 +41,9 @@ type ExitStatus struct {
 	// overlay address of, for what the host sends from that address. It is set only
 	// while Requested is none and Verified, with no kill switch left.
 	MeshExits []ExitMesh `json:"mesh_exits,omitempty"`
+	// Own is set on a node that is an exit itself, whose Applied carries only a
+	// part of what the host sends and nothing it forwards
+	Own *ExitOwn `json:"own,omitempty"`
 	// Verified is set while the reconciler's latest report shows Requested in
 	// place, its routes, its rules and the kill switch as asked, and the tun
 	// steers to it. A Fault does not clear it.
@@ -82,6 +85,26 @@ type ExitStatus struct {
 	// gives this node a next hop for
 	Paths    int `json:"paths"`
 	Defaults int `json:"defaults"`
+}
+
+// ExitOwn is which part of its own traffic a node that is an exit itself sends
+// over the exit it takes: TCP and UDP from the ports the host gives to new flows
+type ExitOwn struct {
+	// Ports is that range as the last pass read it, empty where none has
+	Ports string `json:"ports,omitempty"`
+	// Longer counts main's routes longer than /0 as last read, which go ahead of
+	// the exit
+	Longer ExitLonger `json:"longer"`
+	// Strict is an rp_filter of 1 in force on the tun, under which Linux drops
+	// each IPv4 answer that comes back over the exit. The check of a firewall
+	// and the one of IPv6, which only a firewall makes, are not seen.
+	Strict bool `json:"strict,omitempty"`
+}
+
+// ExitLonger is a count of routes in each family
+type ExitLonger struct {
+	IPv4 int `json:"ipv4"`
+	IPv6 int `json:"ipv6"`
 }
 
 // ExitLeftOut is a family that an exit does not carry, why, and where its
@@ -355,6 +378,7 @@ func ExitText(e ExitStatus) []string {
 	default:
 		add("This node takes " + e.Requested.text() + ", " + e.chosen() + "." + e.switchText())
 	}
+	add(e.ownText())
 	if e.LeftOut != nil {
 		add(e.leftOutText() + ".")
 	}
@@ -370,6 +394,25 @@ func ExitText(e ExitStatus) []string {
 		add(e.recordText() + ".")
 	}
 	return lines
+}
+
+// ownText says which part of its traffic a node that is an exit itself sends by
+// the exit it takes, and is empty where that carries nothing
+func (e ExitStatus) ownText() string {
+	if e.Own == nil || e.Traffic != ExitTrafficExit {
+		return ""
+	}
+	ports := "the ports the host gives to new connections"
+	if e.Own.Ports != "" {
+		ports = "ports " + e.Own.Ports
+	}
+	text := "This node is an exit itself, so that exit carries only TCP and UDP the host sends on its own account from " + ports +
+		", and the rest of its internet traffic, ping's and what it forwards among it, leaves by its uplink. " +
+		fmt.Sprintf("Its main table held %d IPv4 and %d IPv6 routes longer than /0 when last read, which go ahead of that exit.", e.Own.Longer.IPv4, e.Own.Longer.IPv6)
+	if e.Own.Strict {
+		text += " The rp_filter in force on its tun is 1, so Linux drops each IPv4 answer that comes back over that exit, and 2 lets them in."
+	}
+	return text
 }
 
 // meshText names the exit the mesh selects for what the host sends from an
@@ -520,6 +563,9 @@ func exitNotes(e ExitStatus) []string {
 	if e.unswitched() {
 		add("no kill switch, since the fallback is the uplink")
 	}
+	if text := e.ownText(); text != "" {
+		add(lower(strings.TrimSuffix(text, ".")))
+	}
 	if e.LeftOut != nil {
 		add(lower(e.leftOutText()))
 	}
@@ -558,7 +604,10 @@ func RenderExitList(w io.Writer, list ExitList) {
 		for _, path := range list.Paths {
 			row(sidText(path.SIDs), ExitChoice{Kind: ExitKindPath, Name: path.Name, SIDs: path.SIDs})
 		}
-		row("the exit the mesh selects", ExitChoice{Kind: ExitKindAuto})
+		// a node that is an exit itself is refused auto
+		if list.Exit.Own == nil {
+			row("the exit the mesh selects", ExitChoice{Kind: ExitKindAuto})
+		}
 		for i, choice := range []ExitChoice{list.Exit.Requested, list.Exit.Applied} {
 			if choice.Kind == ExitKindList && (i == 0 || !choice.equal(list.Exit.Requested)) {
 				row(sidText(choice.SIDs), choice)

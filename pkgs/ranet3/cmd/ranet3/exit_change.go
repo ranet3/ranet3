@@ -45,6 +45,15 @@ cannot write the switch's chains refuses the traffic all the same. What
 the host sends from one of its overlay addresses is refused until the
 change is in place.
 
+On a node that is an exit itself, a path or --sids alone is taken, on Linux
+and beside a written cap.exit fallback of uplink. It carries only TCP and
+UDP the host sends on its own account, from the ports the host gives to new
+connections. What the exit forwards, ping and what a service answers from
+another port leave by the uplink, as does all of it while the path is down.
+A strict reverse path check on the host, an rp_filter of 1 or a firewall's
+own, drops every answer that comes back over the path, and the loose one
+lets them in.
+
 The command waits until %s after it was asked, for its turn behind other
 commands and a reload as well. While a reload is under way a refusal can
 come later than that. While the node is down or its reconciler is
