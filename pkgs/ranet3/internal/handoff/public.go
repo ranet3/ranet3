@@ -112,26 +112,28 @@ func (a *Attempt) ListPublic() (addresses []netip.AddrPort) {
 }
 
 // Meet answers the other end's question with the pair Choose finds in links.
-// Where there is none, or its address went behind the others, it pairs the first of public that this end has an outer address for.
+// Where there is none, or its address went behind the others, it pairs one of public with this end's outer address of that family.
+// That is the first of public whose family has one that did not go behind the others, or else the one whose went there the longest ago.
 // The caller leaves out of public what Public refuses.
 func (t *Table) Meet(a *Attempt, h Host, links []netip.Addr, public []netip.AddrPort, now time.Duration) (Meeting, bool) {
 	pair, linked := t.Choose(a, h, links)
 	if a.over {
 		return Meeting{}, false
 	}
-	outers := h.outers()
-	for _, other := range public {
-		at := slices.IndexFunc(outers, func(o Outer) bool { return o.Address.Addr().Is4() == other.Addr().Is4() })
-		if at < 0 {
-			continue
+	outers, failed := h.outers(), a.entry.failures
+	rank := func(o Outer) int { return failed.rank(o.Address.Addr()) }
+	var own Outer
+	var other netip.AddrPort
+	for _, named := range public {
+		at := slices.IndexFunc(outers, func(o Outer) bool { return o.Address.Addr().Is4() == named.Addr().Is4() })
+		if at >= 0 && (!other.IsValid() || rank(outers[at]) < rank(own)) {
+			own, other = outers[at], named
 		}
-		if failed := a.entry.failures; linked && failed.rank(pair.Local) <= failed.rank(outers[at].Address.Addr()) {
-			break
-		}
-		if meeting, ok := t.meets(a, outers[at], other, now); ok {
+	}
+	if other.IsValid() && (!linked || rank(own) < failed.rank(pair.Local)) {
+		if meeting, ok := t.meets(a, own, other, now); ok {
 			return meeting, true
 		}
-		break
 	}
 	return Meeting{Pair: pair}, linked
 }
