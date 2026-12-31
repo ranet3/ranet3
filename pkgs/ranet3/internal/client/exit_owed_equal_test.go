@@ -117,7 +117,7 @@ func TestExitOwedEqual(t *testing.T) {
 			}
 			if tc.disabled {
 				c.runningMu.Lock()
-				c.running[control.SubsystemReconciler] = false
+				c.setRunning(control.SubsystemReconciler, false)
 				c.runningMu.Unlock()
 			}
 			if tc.down {

@@ -142,11 +142,11 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 	// error is about.
 	if err := c.applySubsystem(wait, name, on); err != nil {
 		if !on {
-			c.running[name] = false
+			c.setRunning(name, false)
 		}
 		return control.Result{}, err
 	}
-	c.running[name] = on
+	c.setRunning(name, on)
 	slog.Info(fmt.Sprintf("control: the %s is %s", name, startedStopped(on)))
 	return control.Result{Acted: []string{string(name)},
 		Detail: fmt.Sprintf("The %s is %s", name, startedStopped(on))}, nil
@@ -198,10 +198,17 @@ func (c *Client) applySubsystem(wait context.Context, name control.Subsystem, on
 	return nil
 }
 
+// setRunning records whether name runs. c.runningMu is held.
+func (c *Client) setRunning(name control.Subsystem, on bool) {
+	c.recordMu.Lock()
+	defer c.recordMu.Unlock()
+	c.running[name] = on
+}
+
 // subsystemRunning is the read the responder makes per inbound handshake.
 func (c *Client) subsystemRunning(name control.Subsystem) bool {
-	c.runningMu.Lock()
-	defer c.runningMu.Unlock()
+	c.recordMu.Lock()
+	defer c.recordMu.Unlock()
 	return c.running[name]
 }
 
@@ -209,8 +216,8 @@ func (c *Client) subsystemRunning(name control.Subsystem) bool {
 // declaration lists them. Nil where everything is running, so the field is
 // absent rather than empty on every healthy node.
 func (c *Client) disabledSubsystems() []control.Subsystem {
-	c.runningMu.Lock()
-	defer c.runningMu.Unlock()
+	c.recordMu.Lock()
+	defer c.recordMu.Unlock()
 	var out []control.Subsystem
 	for _, name := range control.Subsystems {
 		if !c.running[name] {
