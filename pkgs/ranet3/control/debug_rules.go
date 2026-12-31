@@ -131,8 +131,9 @@ type PolicyRule struct {
 	FWMark   uint32       `json:"fwmark,omitempty"`
 	FWMask   uint32       `json:"fwmask,omitempty"`
 	L3mdev   bool         `json:"l3mdev,omitempty"`
-	// Unread names each selector the rule carries whose value the dump's
-	// reading keeps no record of, as `ip rule` spells it
+	Flow     PolicyFlow   `json:"flow,omitzero"`
+	// Unread names each selector the rule carries that no lookup is judged by,
+	// those of Flow among them, as `ip rule` spells it
 	Unread []string `json:"unread,omitempty"`
 	// Invert is a rule taking every packet its selectors do not
 	Invert bool   `json:"invert,omitempty"`
@@ -149,6 +150,15 @@ type PolicyRule struct {
 	// node with no cap.table, and Wanted one the reconciler derives
 	Owned  bool `json:"owned"`
 	Wanted bool `json:"wanted"`
+}
+
+// PolicyFlow is the protocol and the ranges of source and destination ports a
+// rule selects by, each as `ip rule` spells its value, and empty where the rule
+// names none
+type PolicyFlow struct {
+	Proto string `json:"proto,omitempty"`
+	Sport string `json:"sport,omitempty"`
+	Dport string `json:"dport,omitempty"`
 }
 
 // BorderTable is the antispoof filter as a debug read finds it: its chains and
@@ -461,7 +471,17 @@ func (r PolicyRule) selects() string {
 	if r.L3mdev {
 		parts = append(parts, "l3mdev")
 	}
-	parts = append(parts, r.Unread...)
+	flow := map[string]string{"ipproto": r.Flow.Proto, "sport": r.Flow.Sport, "dport": r.Flow.Dport}
+	for _, name := range []string{"ipproto", "sport", "dport"} {
+		if flow[name] != "" {
+			parts = append(parts, name+" "+flow[name])
+		}
+	}
+	for _, name := range r.Unread {
+		if flow[name] == "" {
+			parts = append(parts, name)
+		}
+	}
 	if len(parts) == 0 || len(parts) == 1 && r.Invert {
 		parts = append(parts, "all")
 	}

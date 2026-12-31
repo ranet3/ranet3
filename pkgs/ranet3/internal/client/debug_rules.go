@@ -215,6 +215,7 @@ func policyRule(rule kernel.DumpedRule) control.PolicyRule {
 		To: rule.To, From: rule.From, IIF: rule.IIF, OIF: rule.OIF,
 		FWMark: rule.FWMark, FWMask: rule.FWMask, L3mdev: rule.L3mdev, Invert: rule.Invert,
 		Action: rule.Action, Table: rule.Table, Goto: rule.Goto, Protocol: rule.Protocol,
+		Flow:   control.PolicyFlow{Proto: rule.Flow.Protocol(), Sport: rule.Flow.Sport.String(), Dport: rule.Flow.Dport.String()},
 		Unread: rule.Unread.Names(),
 	}
 	if bits, ok := rule.Suppress.Bits(); ok {

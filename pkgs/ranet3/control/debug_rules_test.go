@@ -339,3 +339,20 @@ func TestRulesNameEachOverlayTheFilterHoldsTheNoneSetsInside(t *testing.T) {
 	golden(t, "rules-toward.txt", []byte(out.String()))
 	goldenJSON(t, "rules-toward.json", border)
 }
+
+// A rule's protocol and ports are shown with their values, and a selector of no known value by its name alone
+func TestPolicyRuleShowsTheFlowItSelectsBy(t *testing.T) {
+	for _, c := range []struct {
+		rule PolicyRule
+		want string
+	}{
+		{PolicyRule{IIF: "lo", Flow: PolicyFlow{Proto: "tcp", Sport: "1-32767"}, Unread: []string{"ipproto", "sport"}}, "iif lo ipproto tcp sport 1-32767"},
+		{PolicyRule{Flow: PolicyFlow{Proto: "udp", Dport: "53"}, Unread: []string{"uidrange", "ipproto", "dport"}}, "ipproto udp dport 53 uidrange"},
+		{PolicyRule{Unread: []string{"ipproto", "dport"}}, "ipproto dport"},
+		{PolicyRule{Invert: true, Flow: PolicyFlow{Proto: "tcp"}, Unread: []string{"ipproto"}}, "not ipproto tcp"},
+	} {
+		if got := c.rule.selects(); got != c.want {
+			t.Errorf("%+v shows as %q, want %q", c.rule, got, c.want)
+		}
+	}
+}
