@@ -164,6 +164,8 @@ type directSpec struct {
 	id            identity.Identity
 	keys          []trustdoc.DeviceSigner
 	overlay, link []string
+	// crypto is the node's lists of cap.crypto, and nil leaves each at its default
+	crypto *ike.Crypto
 }
 
 // directMesh is nodes that reach each other through a relay and share one link
@@ -318,7 +320,7 @@ func newDirectMeshOn(t testing.TB, link *transport.MemoryNetwork, newHub func(no
 		if n.Client.speaker, err = babel.New(babel.Config{}, babel.Routes{}, babel.Runtime{Events: n.events, ProbeAcked: n.sessions.probeAcked}, n.Mesh); err != nil {
 			t.Fatal(err)
 		}
-		n.serving.Store(&servingState{cfg: &config.Config{Node: spec.id, Link: config.Link{Port: n.port, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}, {Serial: "1", Family: "ip6"}}}}})
+		n.serving.Store(&servingState{cfg: &config.Config{Node: spec.id, Link: config.Link{Port: n.port, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}, {Serial: "1", Family: "ip6"}}}, Cap: config.Caps{Crypto: spec.crypto}}})
 		m.setLink(n, spec.link...)
 		m.nodes = append(m.nodes, n)
 		for _, text := range n.overlay {
