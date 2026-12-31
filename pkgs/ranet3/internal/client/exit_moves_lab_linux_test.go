@@ -1078,11 +1078,12 @@ func TestTUNExitMovesFromAStartNotInYet(t *testing.T) {
 					m.follows[0] = 0
 				}
 				lab := newPathLab(t, startSpecs(between))
+				// ahead of the first datagram, since each that follows the mesh to a counts toward recordShare
+				lab.awaitDefault(t)
 				traffic := lab.traffic(t, sendTagged)
 				lab.reports.fail(step)
 				lab.startRoutes(t)
 				lab.passed(t, between)
-				lab.awaitDefault(t)
 				lab.heard(t, traffic, m, between, true)
 				time.Sleep(100 * time.Millisecond)
 				lab.moveOn(t, traffic, &m, how != "failing")
