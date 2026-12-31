@@ -302,6 +302,11 @@ func TestMeet(t *testing.T) {
 		{"no outer address of the family", behind, "", "[2001:db8::7]:13000", "", "", "", ""},
 		{"the family this end has one of", behind, "", "[2001:db8::7]:13000 198.51.100.7:40112", "", "192.168.1.3", outer, "198.51.100.7:40112"},
 		{"the order of the other end", both, "", "[2001:db8::7]:13000 198.51.100.7:40112", "", "2001:db8::8", "[2001:db8::8]:13000", "[2001:db8::7]:13000"},
+		{"the first family failed", both, "", "[2001:db8::7]:13000 198.51.100.7:40112", "2001:db8::8", "192.168.1.3", outer, "198.51.100.7:40112"},
+		{"both families failed, the first one first", both, "", "[2001:db8::7]:13000 198.51.100.7:40112", "2001:db8::8 198.51.100.8", "2001:db8::8", "[2001:db8::8]:13000", "[2001:db8::7]:13000"},
+		{"the link and the first family failed", both, "192.168.1.2", "[2001:db8::7]:13000 198.51.100.7:40112", "192.168.1.3 2001:db8::8", "192.168.1.3", outer, "198.51.100.7:40112"},
+		{"the link failed after both families", both, "192.168.1.2", "[2001:db8::7]:13000 198.51.100.7:40112", "198.51.100.8 2001:db8::8 192.168.1.3", "192.168.1.3", outer, "198.51.100.7:40112"},
+		{"the link failed before both families", both, "192.168.1.2", "[2001:db8::7]:13000 198.51.100.7:40112", "192.168.1.3 2001:db8::8 198.51.100.8", "192.168.1.3", "", ""},
 		{"nothing named", behind, "", "", "", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -327,6 +332,49 @@ func TestMeet(t *testing.T) {
 			}
 			if count := table.public.count(lower, 0); (count == 1) != (tc.own != "") {
 				t.Errorf("%d attempts at a public address count", count)
+			}
+		})
+	}
+}
+
+// two hosts with public addresses of IPv6 and a NAT for IPv4 go to IPv4 once two attempts over IPv6 failed, whichever of them asks
+func TestFailedPublicPairGivesWayToTheOtherFamily(t *testing.T) {
+	for name, asks := range map[string][3]int{"one end asks": {0, 0, 0}, "the other end asks": {1, 1, 1}, "the ends take turns": {0, 1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			r := newPublicRun()
+			for end, text := range []string{"2001:db8:1::7", "2001:db8:2::7"} {
+				own := netip.AddrPortFrom(netip.MustParseAddr(text), 13000)
+				h := host(r.hosts[end].IPv4, family("eth0", "eth0 "+text+"/64"))
+				h.Near = append(r.hosts[end].Near, h.IPv6.Links[0].Prefixes...)
+				h.Outer = append(r.hosts[end].Outer, Outer{Address: own, Link: "eth0", Local: own})
+				r.hosts[end] = h
+			}
+			for i, end := range asks {
+				now := time.Duration(i) * time.Hour
+				table, other, near, far := r.tables[end], r.tables[1-end], r.hosts[end], r.hosts[1-end]
+				table.Demand(r.ids[1-end], wanted, now)
+				a := table.Ask(now+dialedWait, always)
+				if a == nil {
+					t.Fatalf("attempt %d did not begin", i+1)
+				}
+				links := table.List(a, near, now)
+				// the document signs the port of each address on a link, so the other end can take a public one of them beyond its links
+				var public []netip.AddrPort
+				for _, address := range links {
+					if far.Public(address) {
+						public = append(public, netip.AddrPortFrom(address, 13000))
+					}
+				}
+				arrived := admit(t, other, r.ids[end], Addresses, now)
+				met, ok := other.Meet(arrived, far, links, append(public, a.ListPublic()...), now)
+				if want := i < failuresBehind; !ok || met.Own.Addr().Is6() != want {
+					t.Fatalf("attempt %d met at %+v, %t, want IPv6: %t", i+1, met, ok, want)
+				}
+				if _, _, ok := table.AcceptPublic(a, near, met.Other, met.Own, now); !ok {
+					t.Fatalf("attempt %d has no pair at the end that asked", i+1)
+				}
+				fail(table, a, now)
+				fail(other, arrived, now)
 			}
 		})
 	}
