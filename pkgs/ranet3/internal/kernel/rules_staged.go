@@ -69,8 +69,8 @@ func (v *ruleView) take() error {
 	return errors.Join(errs...)
 }
 
-// add adds rule where the view lacks it, reporting whether the view holds it after. A lookup an exit writes for its own flows waits
-// for the rules ahead of it that keep every other flow on main (restsOn).
+// add adds rule where the view lacks it, reporting whether the view holds it after. A lookup an exit writes for its own flows and one
+// of a captured entry wait for the rules ahead of them that take every other send past them (restsOn).
 func (v *ruleView) add(rule Rule) bool {
 	if v.broken {
 		return false
@@ -507,10 +507,15 @@ var startOrder = []struct {
 	{priorityUnderlayPastMesh, stepFirst, true},
 	{priorityUplinkSource, stepFirst, false},
 	{priorityMain, stepFirst, false},
+	{priorityCapturedEnd, stepFirst, false},
+	{priorityCapturedPast, stepFirst, false},
+	{priorityCapturedForeign, stepFirst, false},
 	{priorityHostPastMesh, stepFirst, false},
 	{priorityLinkSource, stepFirst, false},
 	{priorityOwnPastMesh, stepFirst, false},
 	{priorityMesh, stepLate, false},
+	{priorityCapturedOwn, stepLate, false},
+	{priorityCapturedUnsourced, stepLate, false},
 	{priorityOwn, stepLate, false},
 	{priorityCatchAll, stepLate, false},
 	{priorityRefused, stepLate, true},
@@ -560,18 +565,32 @@ func (r *Reconciler) applyRulesDown(v *ruleView, ruleSet []Rule) bool {
 	return r.stage(v, ruleSet, refusing) && r.releaseRules(v, ruleSet, refusing)
 }
 
-// converge deletes every rule of the view ruleSet does not hold but the down rules and adds what ruleSet holds that the view lacks
+// converge deletes every rule of the view ruleSet does not hold but the down rules and adds what ruleSet holds that the view lacks,
+// the rules of captured entries ahead of the deletes (addCaptured)
 func (r *Reconciler) converge(v *ruleView, ruleSet []Rule) {
+	addCaptured(v, ruleSet)
 	v.prune(func(rule Rule) bool { return slices.Contains(ruleSet, rule) })
 	for _, rule := range ruleSet {
 		v.add(rule)
 	}
 }
 
-// owe brings a running node's rules to ruleSet beside the down rules left: what ruleSet does not hold out, the rules a start
-// brings in before its commit point in, the down rules out (dropDownSet), and the rest of ruleSet in, in the release's order. Each
-// write that fails stays owed and the next pass writes it again, and nothing of the running set is taken down.
+// addCaptured adds the rules of captured entries the view lacks. Ahead of a prune, it leaves no moment in which a send that an old rule
+// and a new one lead into the tun meets neither, as where a reload widens an entry.
+func addCaptured(v *ruleView, ruleSet []Rule) {
+	for _, rule := range ruleSet {
+		if isCapturedRule(rule) {
+			v.add(rule)
+		}
+	}
+}
+
+// owe brings a running node's rules to ruleSet beside the down rules left: those of captured entries in (addCaptured), what ruleSet
+// does not hold out, the rules a start brings in before its commit point in, the down rules out (dropDownSet), and the rest of ruleSet
+// in, in the release's order. Each write that fails stays owed and the next pass writes it again, and nothing of the running set is
+// taken down.
 func (r *Reconciler) owe(v *ruleView, ruleSet []Rule, refusing bool) bool {
+	addCaptured(v, ruleSet)
 	v.prune(func(rule Rule) bool { return slices.Contains(ruleSet, rule) })
 	for _, rule := range ruleSet {
 		if stepOf(rule.Priority, refusing) != stepLate {

@@ -95,5 +95,9 @@ func (f Flow) selectors() Selectors {
 // flowPriority reports a priority at which the reconciler writes rules that select by a Flow. At any other one a rule that does is
 // another writer's, whatever protocol it carries.
 func flowPriority(priority uint32) bool {
-	return priority == priorityHostPastMesh || priority == priorityOwn || priority == priorityCatchAll
+	switch priority {
+	case priorityCapturedPast, priorityCapturedOwn, priorityCapturedUnsourced, priorityHostPastMesh, priorityOwn, priorityCatchAll:
+		return true
+	}
+	return false
 }

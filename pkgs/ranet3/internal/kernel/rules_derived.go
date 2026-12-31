@@ -61,6 +61,8 @@ import (
 //
 // A node that is an exit itself (exit.anExit) writes ownFlowRules in place of
 // every rule from 5405 to 5450 this comment gives for a mode but 5410 and 5420.
+//
+// Each captured steer entry adds capturedRules, whatever the mode.
 func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix, exit exitView) []Rule {
 	var out []Rule
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
@@ -85,13 +87,20 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 			Rule{Family: family, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)},
 			Rule{Family: family, Priority: priorityMesh, Table: id, suppress: SuppressUpTo(floor - 1)},
 		)
+		mine := outermost(familyPrefixes(family, own))
+		host := mine
+		if exit.anExit {
+			// the prefixes outside go ahead of outermost, since one may hold an address of the overlay
+			host = outermost(slices.DeleteFunc(familyPrefixes(family, own), func(prefix netip.Prefix) bool { return !schema.InsideOverlay(prefix, overlay) }))
+		}
+		out = append(out, capturedRules(family, host, exit)...)
 		if exit.on && exit.anExit {
 			if exit.ports != (Ports{}) && !slices.Contains(exit.unaddressed, family) {
-				out = append(out, ownFlowRules(id, family, overlay, own, exit.ports)...)
+				out = append(out, ownFlowRules(id, family, host, exit.ports)...)
 			}
 			continue
 		}
-		for _, prefix := range outermost(familyPrefixes(family, own)) {
+		for _, prefix := range mine {
 			out = append(out, Rule{Family: family, Priority: priorityOwn, From: schema.PrefixFrom(prefix), Table: id})
 		}
 		if !exit.on {
@@ -121,60 +130,92 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 }
 
 // ownFlowRules is one family's rules from 5429 to 5440 on an exit whose own new flows take a path. They lead into the mesh's table
-// only TCP and UDP the host sends itself, from no source yet or from one of its own prefixes inside the overlay, and from ports, the
-// range the host gives a flow that asks for no port. Every other lookup goes on to main, as on an exit with no path: what the exit
-// forwards, what a service answers from a port outside that range, and BGP.
+// only TCP and UDP the host sends itself, from no source yet or from one of host, its own prefixes inside the overlay, and from ports,
+// the range the host gives a flow that asks for no port. Every other lookup goes on to main, as on an exit with no path: what the
+// exit forwards, what a service answers from a port outside that range, and BGP.
+func ownFlowRules(id schema.TableID, family Family, host []netip.Prefix, ports Ports) []Rule {
+	return hostLead{family: family, table: id,
+		past: priorityHostPastMesh, sourced: priorityOwn, foreign: priorityLinkSource, unsourced: priorityCatchAll, end: priorityMeshEnd}.rules(host, true, ports)
+}
+
+// hostLead is one family's place in the rules for lookups of table that only the host's own sends take, to one destination or, with
+// the zero to, to any.
+type hostLead struct {
+	family Family
+	to     schema.Prefix
+	table  schema.TableID
+	// The gotos go in at past and foreign, the lookups at sourced and unsourced, and end is the nop the gotos jump to.
+	past, sourced, foreign, unsourced, end uint32
+}
+
+// rules leads what the host sends from each prefix of sources and, where unsourced, from no source yet. The zero ports lead all of
+// it, and a range only TCP and UDP from it that is no BGP.
 //
 // A connect that names no source is looked up again from the source the first lookup gave it, over IPv4 while it has no port yet
 // (ip_route_connect), and one that asked for its port at the connect alone is over IPv6 too (tcp_v6_connect). No range of a rule holds
-// port 0, so 5429 takes TCP from each port outside ports to main ahead of every lookup of the mesh's table, whatever its source, and
-// 5430 and 5440 name no port for TCP. Port 65535, which no range can end at, counts with ports.
+// port 0, so past takes TCP from each port outside ports beyond every lookup of table, whatever its source, and the lookups name no
+// port for TCP. Port 65535, which no range can end at, counts with ports.
 //
-// An IPv4 lookup with no source compares as from 0.0.0.0 and an IPv6 one matches no rule that names a source, so IPv4's 5440 names
-// that address, and IPv6's stands behind two gotos that take every source there is.
-func ownFlowRules(id schema.TableID, family Family, overlay []schema.Prefix, own []netip.Prefix, ports Ports) []Rule {
-	mesh := func(priority uint32, from schema.Prefix, flow Flow) Rule {
-		return Rule{Family: family, Priority: priority, From: from, IIF: linuxLoopback, flow: flow, Table: id}
+// An IPv4 lookup with no source compares as from 0.0.0.0 and an IPv6 one matches no rule that names a source, so IPv4's unsourced
+// names that address, and IPv6's stands behind two gotos that take every source there is.
+func (l hostLead) rules(sources []netip.Prefix, unsourced bool, ports Ports) []Rule {
+	lookup := func(priority uint32, from schema.Prefix, flow Flow) Rule {
+		return Rule{Family: l.family, Priority: priority, To: l.to, From: from, IIF: linuxLoopback, flow: flow, Table: l.table}
 	}
 	past := func(priority uint32, from schema.Prefix, flow Flow) Rule {
-		return Rule{Family: family, Priority: priority, From: from, IIF: linuxLoopback, flow: flow, action: actionGoto, target: priorityMeshEnd}
+		return Rule{Family: l.family, Priority: priority, To: l.to, From: from, IIF: linuxLoopback, flow: flow, action: actionGoto, target: l.end}
 	}
-	tcp, udp := Flow{Proto: protocolTCP}, Flow{Proto: protocolUDP, Sport: ports}
-	out := []Rule{past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Dport: Ports{portBGP, portBGP}})}
-	if ports.First > 1 {
-		out = append(out, past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{1, ports.First - 1}}))
-	}
-	if ports.Last < lastRulePort {
-		out = append(out, past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{ports.Last + 1, lastRulePort}}))
-	}
-	// the prefixes outside go ahead of outermost, since one may hold an address of the overlay
-	inside := slices.DeleteFunc(familyPrefixes(family, own), func(prefix netip.Prefix) bool { return !schema.InsideOverlay(prefix, overlay) })
-	for _, prefix := range outermost(inside) {
-		from := schema.PrefixFrom(prefix)
-		out = append(out, mesh(priorityOwn, from, tcp), mesh(priorityOwn, from, udp))
-	}
-	unsourced := schema.PrefixFrom(noSource4)
-	if family == FamilyIPv6 {
-		unsourced = schema.Prefix{}
-		for _, half := range []netip.Prefix{netip.MustParsePrefix("::/1"), netip.MustParsePrefix("8000::/1")} {
-			out = append(out, past(priorityLinkSource, schema.PrefixFrom(half), Flow{}))
+	flows := []Flow{{}}
+	var out []Rule
+	if ports != (Ports{}) {
+		flows = []Flow{{Proto: protocolTCP}, {Proto: protocolUDP, Sport: ports}}
+		out = append(out, past(l.past, schema.Prefix{}, Flow{Proto: protocolTCP, Dport: Ports{portBGP, portBGP}}))
+		if ports.First > 1 {
+			out = append(out, past(l.past, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{1, ports.First - 1}}))
+		}
+		if ports.Last < lastRulePort {
+			out = append(out, past(l.past, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{ports.Last + 1, lastRulePort}}))
 		}
 	}
-	return append(out, mesh(priorityCatchAll, unsourced, tcp), mesh(priorityCatchAll, unsourced, udp))
+	for _, prefix := range sources {
+		for _, flow := range flows {
+			out = append(out, lookup(l.sourced, schema.PrefixFrom(prefix), flow))
+		}
+	}
+	if !unsourced {
+		return out
+	}
+	none := schema.PrefixFrom(noSource4)
+	if l.family == FamilyIPv6 {
+		none = schema.Prefix{}
+		for _, half := range []netip.Prefix{netip.MustParsePrefix("::/1"), netip.MustParsePrefix("8000::/1")} {
+			out = append(out, past(l.foreign, schema.PrefixFrom(half), Flow{}))
+		}
+	}
+	for _, flow := range flows {
+		out = append(out, lookup(l.unsourced, none, flow))
+	}
+	return out
 }
 
 // noSource4 is the source an IPv4 lookup compares as while it has none
 var noSource4 = netip.PrefixFrom(netip.IPv4Unspecified(), 32)
 
-// restsOn is each rule of derived that rule, one of ownFlowRules's lookups of the mesh's table, needs ahead of it: the gotos that
-// keep other traffic on main and the nop they land on, without which Linux passes them over. It is none for every other rule.
+// restsOn is each rule of derived that rule, a lookup of ownFlowRules or of a captured entry, needs ahead of it: the gotos that take
+// other traffic past it and the nop they land on, without which Linux passes them over. It is none for every other rule.
 func restsOn(rule Rule, derived []Rule) []Rule {
-	if rule.flow == (Flow{}) || rule.action != actionLookup {
+	end := uint32(priorityMeshEnd)
+	switch {
+	case rule.action != actionLookup:
+		return nil
+	case isCapturedRule(rule):
+		end = priorityCapturedEnd
+	case rule.flow == (Flow{}):
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(derived), func(ahead Rule) bool {
-		lands := ahead.Priority == priorityMeshEnd
-		jumps := ahead.action == actionGoto && ahead.target == priorityMeshEnd && ahead.Priority < rule.Priority
+		lands := ahead.Priority == end
+		jumps := ahead.action == actionGoto && ahead.target == end && ahead.Priority < rule.Priority && ahead.To == rule.To
 		return ahead.Family != rule.Family || !lands && !jumps
 	})
 }
@@ -286,14 +327,16 @@ func isDownRule(rule Rule) bool {
 // 5110.
 func withdrawOrder(rules []Rule) []Rule {
 	// at is the priority a rule goes at, each nop's that of its goto, and after it
-	// derivedRules writes two pairs of a goto and its nop, 5100 to 5190 and 5400 to 5490, and a third pair needs its case
-	// here, or its nop goes at its own priority, ahead of the rules its goto jumps over
+	// derivedRules writes three nops, 5190 for 5100, 5490 for 5400 and 5428 for 5421, and a fourth needs its case here, or
+	// it goes at its own priority, ahead of the rules its goto jumps over
 	at := func(rule Rule) (uint32, int) {
 		switch rule.Priority {
 		case priorityOverlayEnd:
 			return priorityUnderlayPastOverlay, 1
 		case priorityMeshEnd:
 			return priorityUnderlayPastMesh, 1
+		case priorityCapturedEnd:
+			return priorityCapturedPast, 1
 		}
 		return rule.Priority, 0
 	}
@@ -353,6 +396,9 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // (the switch's chains do not hold). lan lists the additional LAN prefixes.
 // anExit is a node that is an exit itself, and ports the range of the host's
 // new flows there, the zero value where it could not be read.
+// captured is the captured steer entries, steer the table their rules look up,
+// and uncaptured each family they get no rule in, since the tun holds no overlay
+// address of it, all three whatever the mode.
 type exitView struct {
 	on          bool
 	network     NetworkState
@@ -366,6 +412,9 @@ type exitView struct {
 	unheld      bool
 	anExit      bool
 	ports       Ports
+	captured    []CapturedEntry
+	steer       schema.TableID
+	uncaptured  []Family
 }
 
 // thrown is the destination of each throw of the mirror's desired routes that

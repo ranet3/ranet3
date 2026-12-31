@@ -48,6 +48,11 @@ type flowSend struct {
 // flowEnds is the table whose default answers s under rules, main where no lookup of the mesh's table takes it. A lookup that
 // suppresses a default answers no such send, and one to a prefix holds no such destination.
 func flowEnds(family Family, s flowSend, rules []Rule) schema.TableID {
+	return flowEndsTo(family, netip.Addr{}, s, rules)
+}
+
+// flowEndsTo is flowEnds for a send to an address that a rule may name
+func flowEndsTo(family Family, to netip.Addr, s flowSend, rules []Rule) schema.TableID {
 	from := s.from
 	if !from.IsValid() && family == FamilyIPv4 {
 		from = netip.IPv4Unspecified()
@@ -60,7 +65,7 @@ func flowEnds(family Family, s flowSend, rules []Rule) schema.TableID {
 	past := uint32(0)
 	for _, rule := range ordered {
 		switch {
-		case rule.Family != family, rule.Priority < past, rule.To.IsValid(), rule.suppress.set,
+		case rule.Family != family, rule.Priority < past, rule.To.IsValid() && !rule.To.Prefix.Contains(to), rule.suppress.set,
 			rule.IIF != "" && rule.IIF != s.iif,
 			rule.FWMark != 0 && rule.FWMark != s.mark,
 			rule.From.IsValid() && (!from.IsValid() || !rule.From.Prefix.Contains(from)),
