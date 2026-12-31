@@ -115,17 +115,23 @@ func TestNoExitChosenKeepsTheTunOpen(t *testing.T) {
 			}
 			fails("at the start")
 			ctx := context.Background()
-			for name, ask := range map[string]func(context.Context) (control.Result, error){"down": p.c.Down, "up": p.c.Up} {
-				if _, err := ask(ctx); err != nil {
-					t.Fatalf("%s: %v", name, err)
+			for _, verb := range []struct {
+				name string
+				ask  func(context.Context) (control.Result, error)
+			}{{"down", p.c.Down}, {"up", p.c.Up}} {
+				if _, err := verb.ask(ctx); err != nil {
+					t.Fatalf("%s: %v", verb.name, err)
 				}
-				p.opensToMesh(t, "ahead of a pass on "+name)
-				fails("on " + name)
+				p.opensToMesh(t, "ahead of a pass on "+verb.name)
+				fails("on " + verb.name)
 			}
-			for name, change := range map[string]func(*config.Config){"a file without the block": func(next *config.Config) { next.Cap.Exit = nil }, "a file with it": publishNone} {
-				p.reload(t, change)
-				p.opensToMesh(t, "ahead of a pass on "+name)
-				fails("on " + name)
+			for _, file := range []struct {
+				name   string
+				change func(*config.Config)
+			}{{"a file without the block", func(next *config.Config) { next.Cap.Exit = nil }}, {"a file with it", publishNone}} {
+				p.reload(t, file.change)
+				p.opensToMesh(t, "ahead of a pass on "+file.name)
+				fails("on " + file.name)
 			}
 			p.settle(p.stamp(), aheadOff)
 			p.publish()
@@ -228,5 +234,10 @@ func TestStatusNamesTheExitTheMeshSelects(t *testing.T) {
 			check(family.name+", "+tc.name, both, tc.routes, by(tc.want)...)
 		}
 		check("an address of "+family.name+" alone", both[at:at+1], []control.Route{route("0.0.0.0/0", "", "a"), route("::/0", "", "a")}, exit(family.name, "a"))
+		// cap.table can assign an address outside the overlay, and the sources of b tell whose address was asked for
+		outside, sourced := netip.MustParsePrefix(family.others), []control.Route{route(family.every, "", "a"), route(family.every, family.sources, "b")}
+		outside = netip.PrefixFrom(outside.Addr().Next(), outside.Bits())
+		check("an address of "+family.name+" behind one outside the overlay", []netip.Prefix{outside, both[at]}, sourced, exit(family.name, "b"))
+		check("an address of "+family.name+" outside the overlay alone", []netip.Prefix{outside}, sourced)
 	}
 }

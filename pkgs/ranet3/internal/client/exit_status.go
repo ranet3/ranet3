@@ -209,10 +209,13 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		}
 	}
 
-	steered := seen.steered()
+	steered, verified := seen.steered(), seen.inPlace()
 	out.Switch = string(report.Switch)
 	unread := report.Leads.Any(kernel.ExitLeadUnread)
-	out.Applied = appliedChoice(steering, file, view.goesOn, view.steersFor == control.ExitKindAuto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
+	// Auto steers the tun as a request for no exit does, so a report that has that
+	// one in place ends the auto that went on, also ahead of publishExit.
+	auto := view.steersFor == control.ExitKindAuto && (!verified || !view.requested.unasked())
+	out.Applied = appliedChoice(steering, file, view.goesOn, auto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
 	if named := out.Requested.Kind == control.ExitKindPath || out.Requested.Kind == control.ExitKindList; steered && named && out.Held == "" {
 		out.Applied = out.Requested
 	}
@@ -231,7 +234,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		out.Traffic, out.Switch = control.ExitTrafficUplink, ""
 		return out
 	}
-	out.Verified = seen.inPlace()
+	out.Verified = verified
 	out.Uncarried = c.uncarried(out.Applied, steering.Default(), report.Leads, routes, view.cfg.Overlay)
 	unsettled := unread && out.Uncarried == "" && !steering.RefusesDefault() && out.Applied.Kind != control.ExitKindOff
 	ipv4, ipv6 := trafficOf(out, report, report.Leads.IPv4, view.exitLeft), trafficOf(out, report, report.Leads.IPv6, view.exitLeft)
@@ -271,16 +274,20 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	return out
 }
 
-// meshExits is the exit the mesh's own default leads to in each family of own,
-// this node's overlay addresses, from the first address of that family. Of a
-// family the mesh covers in parts, as by two halves, it is the exit of one part.
+// meshExits is the exit the mesh's own default leads to in each family, from the
+// first overlay address of that family in own, the addresses assigned to this
+// node, which can lie outside the overlay too. Of a family the mesh covers in
+// parts, as by two halves, it is the exit of one part.
 // The kernel takes no IPv4 route of a source, so an IPv4 default for sources
 // alone leads there only beside one for every source, behind which the mesh's
 // own table honors it. Without that the uplink keeps this traffic.
 func meshExits(routes []control.Route, own []netip.Prefix, overlay []schema.Prefix) []control.ExitMesh {
 	var out []control.ExitMesh
 	for _, family := range []kernel.Family{kernel.FamilyIPv4, kernel.FamilyIPv6} {
-		at := slices.IndexFunc(own, func(prefix netip.Prefix) bool { return prefix.Addr().Is4() == (family == kernel.FamilyIPv4) })
+		at := slices.IndexFunc(own, func(prefix netip.Prefix) bool {
+			address := prefix.Addr()
+			return address.Is4() == (family == kernel.FamilyIPv4) && schema.InsideOverlay(netip.PrefixFrom(address, address.BitLen()), overlay)
+		})
 		if at < 0 {
 			continue
 		}
