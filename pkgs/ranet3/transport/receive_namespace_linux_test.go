@@ -33,7 +33,7 @@ var otherFarAddresses = []netip.Prefix{netip.MustParsePrefix("192.0.2.4/24"), ne
 // GRO on the near end coalesces each sender's datagrams into messages of many, and the record of each datagram holds its own sender
 func TestReceiveRecordSourcesUnderGRO(t *testing.T) {
 	far, link, _ := vethPairTo(t, 3, nearAddresses, slices.Concat(farAddresses, otherFarAddresses))
-	opened, _, port, err := listenPacketBind(0, underlay.Unchanged, nil)
+	opened, _, port, err := openPacketBind(0, underlay.Unchanged, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
