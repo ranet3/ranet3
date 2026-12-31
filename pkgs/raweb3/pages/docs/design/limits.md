@@ -1845,7 +1845,9 @@ routes over each.
   share too.
 - A direct session needs addresses of one network at both ends. It passes no
   NAT, and 2 nodes that see each other only in different prefixes stay on their
-  other path.
+  other path. An IPv4 address held as a `/32` is in no network. An IPv6 address
+  held as a `/128` is in none on macOS, and on Linux only in one
+  [`main` routes to its link](../platforms.md#moving-hosts).
 - An exchange goes only between 2 addresses that are each announced as an
   unsourced `/32` or `/128`. An address that lies only inside a wider announced
   prefix gets no direct session, whichever node asks.

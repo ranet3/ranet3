@@ -288,6 +288,39 @@ func TestHostThatMovesGetsASessionOnItsNewLink(t *testing.T) {
 	})(t)
 }
 
+// an IPv6 address held as a host, as DHCPv6 gives one, gets a session where main routes a network to its link's neighbors, at the end that asks and at the other one
+func TestHostAddressGetsASessionOnItsNeighborsNetwork(t *testing.T) {
+	for which, end := range []string{"the end that asks", "the end that answers"} {
+		for _, routed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, routed %t", end, routed), bubble.Run(func(t *testing.T) {
+				m := newDirectMesh(t, nodeSpecs(2)...)
+				near, far, host := m.nodes[0], m.nodes[1], m.nodes[which]
+				m.setLink(near, near.link[0])
+				m.setLink(far, far.link[0])
+				address := netip.MustParsePrefix(host.link[0])
+				m.setLink(host, netip.PrefixFrom(address.Addr(), address.Addr().BitLen()).String())
+				if routed {
+					network, _ := host.network.State()
+					network.IPv6.Links[0].OnLink = []netip.Prefix{address}
+					host.network.set(network)
+				}
+				m.runs(t)
+				near.wants(far.in6())
+				if !routed {
+					if near.directWith(far.id) != nil || far.directWith(near.id) != nil {
+						t.Error("a session is held without a network of both")
+					}
+					return
+				}
+				at, _ := paired(t, near, far)
+				if mux := at.session.Mux().Endpoint(); mux.Local() != netip.MustParsePrefix(near.link[0]).Addr() || mux.AddrPort().Addr() != netip.MustParsePrefix(far.link[0]).Addr() {
+					t.Errorf("the session goes from %s to %s", mux.Local(), mux.AddrPort())
+				}
+			}))
+		}
+	}
+}
+
 // a change of the network has a node asked again that traffic went to within the last minute, though none goes there after it
 func TestChangeOfTheNetworkAsksForRecentTraffic(t *testing.T) {
 	for name, since := range map[string]time.Duration{"after 5 seconds": 5 * time.Second, "after 61 seconds": 61 * time.Second} {

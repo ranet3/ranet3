@@ -308,11 +308,22 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 		t.Errorf("another interface under a link's name was recorded as %v, want no session probed and ipv4_links_changed=eth0", event.Attrs)
 	}
 
+	// main routes a network to the neighbors of an address held as a host
+	held := kernel.Link{Name: "eth0", Prefixes: []netip.Prefix{netip.MustParsePrefix("2001:db8::5/128")}}
+	routed := held
+	routed.OnLink = []netip.Prefix{netip.MustParsePrefix("2001:db8::5/64")}
+	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv6: kernel.NetworkFamily{Links: []kernel.Link{held}}},
+		After: kernel.NetworkState{IPv6: kernel.NetworkFamily{Links: []kernel.Link{routed}}}}
+	woke("a route to a link's neighbors alone")
+	if event := recordedChanges(4)[3]; event.Attrs["probed"] != "0" || event.Attrs["ipv6_links_changed"] != "eth0" {
+		t.Errorf("a route to a link's neighbors alone was recorded as %v, want no session probed and ipv6_links_changed=eth0", event.Attrs)
+	}
+
 	moved := bridged
 	moved.Default = kernel.DefaultRoute{Interface: "docker0"}
 	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: moved}}
 	woke("a default moving")
-	if event := recordedChanges(4)[3]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
+	if event := recordedChanges(5)[4]; event.Attrs["probed"] != "1" || event.Attrs["woken"] != "1" {
 		t.Errorf("a default moving was recorded as %v, want one session probed and one dialer woken", event.Attrs)
 	}
 }
