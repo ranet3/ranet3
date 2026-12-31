@@ -413,6 +413,39 @@ func TestExitTextsNameTheMeshsExitWhereNoneIsChosen(t *testing.T) {
 	}
 }
 
+// A node that is an exit itself says which part of its traffic the exit it takes carries, and only while that carries, and its list offers
+// no exit the mesh selects
+func TestExitTextsTellWhatAnExitsOwnPathCarries(t *testing.T) {
+	const (
+		part   = "that exit carries only TCP and UDP the host sends on its own account from ports 32768-60999, and the rest of its internet traffic, ping's and what it forwards among it, leaves by its uplink. "
+		longer = "Its main table held 3 IPv4 and 2 IPv6 routes longer than /0 when last read, which go ahead of that exit"
+		strict = "The rp_filter in force on its tun is 1"
+	)
+	for _, c := range []struct {
+		fixture     string
+		strict      bool
+		says, warns bool
+	}{
+		{"uplink", false, true, false},
+		{"uplink", true, true, true},
+		{"uncarried beside the uplink", true, false, false},
+		{"clear beside the uplink and more defaults", true, false, false},
+	} {
+		exit := exitFixtures()[c.fixture]
+		exit.Own, exit.Mesh = &ExitOwn{Ports: "32768-60999", Longer: ExitLonger{IPv4: 3, IPv6: 2}, Strict: c.strict}, nil
+		for _, text := range []string{strings.Join(ExitText(exit), " "), strings.Join(exitNotes(exit), " ")} {
+			if says := strings.Contains(text, part+longer); says != c.says || strings.Contains(text, strict) != c.warns {
+				t.Errorf("%s with a strict check %t reads %q, want what the path carries %t and the check %t", c.fixture, c.strict, text, c.says, c.warns)
+			}
+		}
+		var list bytes.Buffer
+		RenderExitList(&list, exitListOf(exit))
+		if strings.Contains(list.String(), "the exit the mesh selects") {
+			t.Errorf("%s: the list of an exit offers auto:\n%s", c.fixture, list.String())
+		}
+	}
+}
+
 // The row has one shape in every state, and what wants a look stands in a note under the table, a saved choice with where it comes from among
 // that.
 func TestStatusExitRowRendersAsTheGoldenFile(t *testing.T) {

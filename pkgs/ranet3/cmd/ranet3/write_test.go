@@ -316,9 +316,18 @@ func (unwritten) Exits() control.ExitList {
 	return list
 }
 
-// exit use completes to what the node takes: auto, each path of the file, and default where the file writes one
+// exiting is a node that is an exit itself
+type exiting struct{ stubSource }
+
+func (exiting) Exits() control.ExitList {
+	list := stubSource{}.Exits()
+	list.Exit.Own = &control.ExitOwn{}
+	return list
+}
+
+// exit use completes to what the node takes: auto but on an exit, each path of the file, and default where the file writes one
 func TestExitUseCompletesToWhatTheNodeTakes(t *testing.T) {
-	written, bare := serve(t, stubSource{}), serve(t, unwritten{})
+	written, bare, exit := serve(t, stubSource{}), serve(t, unwritten{}), serve(t, exiting{})
 	for _, tc := range []struct {
 		socket string
 		words  []string
@@ -329,6 +338,7 @@ func TestExitUseCompletesToWhatTheNodeTakes(t *testing.T) {
 		{written, []string{"west", ""}, nil},
 		{written, []string{"--sids", "2001:db8::1", ""}, nil},
 		{bare, []string{""}, []string{"auto", "west"}},
+		{exit, []string{""}, []string{"default", "east", "west"}},
 		{socketPath(t), []string{""}, nil},
 	} {
 		out, err := execute(t, append([]string{cobra.ShellCompRequestCmd, "exit", "use", "--control", tc.socket}, tc.words...)...)

@@ -202,6 +202,9 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		case file.Default != nil:
 			out.By = control.ExitByDefault
 		}
+		if view.cfg.AnExit() != "" {
+			out.Own = c.ownExit(report, Sysctl)
+		}
 	}
 	for _, route := range control.Defaults(routes) {
 		if learned(route) {
@@ -268,10 +271,21 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 	case file != nil:
 		out.Fault = report.OtherError
 	}
-	if out.Verified && out.Requested.Kind == control.ExitKindNone && out.Traffic == control.ExitTrafficUplink {
+	// a node that is an exit itself takes no exit the mesh selects, from an overlay address either
+	if out.Verified && out.Requested.Kind == control.ExitKindNone && out.Traffic == control.ExitTrafficUplink && out.Own == nil {
 		out.Mesh = meshExits(routes, view.requested.table.Assigned(view.cfg.Routes().Announced()), view.cfg.Overlay)
 	}
 	return out
+}
+
+// ownExit is which part of its own traffic a node that is an exit itself sends over the exit it takes, by the range of ports the
+// report's pass read, main's routes as the network watch last read them and the host's settings as sysctl reads them
+func (c *Client) ownExit(report kernel.ExitReport, sysctl func(string) string) *control.ExitOwn {
+	network := c.networkState()
+	own := &control.ExitOwn{Ports: report.Ports.String(), Longer: control.ExitLonger{IPv4: network.IPv4.Longer, IPv6: network.IPv6.Longer}}
+	// Linux checks by the larger of the two (IN_DEV_RPFILTER), and 2 is the loose check
+	own.Strict = max(sysctl("net/ipv4/conf/all/rp_filter"), sysctl("net/ipv4/conf/"+c.Mesh.Name+"/rp_filter")) == "1"
+	return own
 }
 
 // meshExits is the exit the mesh's own default leads to in each family, from the

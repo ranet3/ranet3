@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
@@ -139,6 +141,89 @@ func TestExitStatusFollowsTheChoiceTheTunAndTheReport(t *testing.T) {
 				t.Errorf("the debug view reads %+v", debug)
 			}
 		})
+	}
+}
+
+// On a node that is an exit itself the status tells which ports its path carries and how many routes of main go ahead of it, and
+// under direct egress it names no exit of the mesh, which such a node takes from no address. The same node without the announcement
+// names one and tells of no ports.
+func TestExitStatusTellsWhatAnExitsPathCarries(t *testing.T) {
+	offered := []control.Route{{Destination: netip.MustParsePrefix("::/0"), Via: "example/gateway:0@0"}}
+	for _, tc := range []struct {
+		name    string
+		exit    bool
+		saved   *exitchoice.Choice
+		report  func(*kernel.ExitReport)
+		traffic string
+		ports   string
+	}{
+		{"a path", true, exitAsked("far"), func(r *kernel.ExitReport) { r.Leads, r.Ports = ledBoth, kernel.Ports{First: 32768, Last: 60999} }, control.ExitTrafficExit, "32768-60999"},
+		{"direct egress", true, &exitchoice.Choice{Kind: "clear"}, func(*kernel.ExitReport) {}, control.ExitTrafficUplink, ""},
+		{"direct egress of a node that is no exit", false, &exitchoice.Choice{Kind: "clear"}, func(*kernel.ExitReport) {}, control.ExitTrafficUplink, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := publishOf(t, publishExitOf("near", "uplink", "near", "far"))
+			p.resolves(t)
+			p.c.network = &fakeNetwork{current: kernel.NetworkState{IPv4: kernel.NetworkFamily{Longer: 3}, IPv6: kernel.NetworkFamily{Longer: 2}}}
+			if tc.exit {
+				view := *p.c.serving.Load()
+				cfg := *view.cfg
+				cfg.Cap.Route = &babel.Routes{Announce: announce("0.0.0.0/0", "::/0")}
+				view.cfg = &cfg
+				p.c.serving.Store(&view)
+			}
+			selected := p.asks(t, exitRecord{saved: tc.saved}, 2)
+			p.steers(selected.steering, selected.resolution.State)
+			p.settle(2, func(r *kernel.ExitReport) {
+				r.Asked, r.Switch = false, kernel.ExitSwitchDeleted
+				tc.report(r)
+			})
+			got := p.c.requestedExit(offered)
+			if !got.Verified || got.Traffic != tc.traffic || (got.Own != nil) != tc.exit || got.Own != nil && got.Own.Ports != tc.ports || (got.Mesh != nil) == tc.exit {
+				t.Errorf("the status reads %+v, with %+v of its own", got, got.Own)
+			}
+			if got.Own != nil && (got.Own.Longer.IPv4 != 3 || got.Own.Longer.IPv6 != 2) {
+				t.Errorf("the status counts %d IPv4 and %d IPv6 routes of main ahead of the path, want 3 and 2", got.Own.Longer.IPv4, got.Own.Longer.IPv6)
+			}
+		})
+	}
+}
+
+// The larger rp_filter of all and of the tun is in force, and only 1 is the strict check
+func TestOwnExitReadsTheFilterInForce(t *testing.T) {
+	c := &Client{Mesh: netstack.NewRoutesOnly()}
+	c.Mesh.Name = "ranet7"
+	for _, tc := range []struct {
+		all, tun string
+		want     bool
+	}{
+		{"0", "0", false}, {"0", "1", true}, {"1", "0", true}, {"1", "1", true},
+		{"0", "2", false}, {"2", "0", false}, {"1", "2", false}, {"2", "1", false}, {"", "", false},
+	} {
+		read := map[string]string{"net/ipv4/conf/all/rp_filter": tc.all, "net/ipv4/conf/ranet7/rp_filter": tc.tun}
+		if got := c.ownExit(kernel.ExitReport{}, func(path string) string { return read[path] }).Strict; got != tc.want {
+			t.Errorf("all %q beside the tun's %q reads as strict %t, want %t", tc.all, tc.tun, got, tc.want)
+		}
+	}
+}
+
+// The reconciler reads the ports of an exit's new flows from the host the client runs on
+func TestKernelRuntimeReadsTheHostsPorts(t *testing.T) {
+	text, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Skip(err)
+	}
+	want, err := kernel.ParsePorts(string(text))
+	if err != nil {
+		t.Skip(err)
+	}
+	p := publishOf(t, publishExitOf("near", "uplink", "near"))
+	read := p.c.KernelRuntime().LocalPorts
+	if read == nil {
+		t.Fatal("the reconciler gets nothing that reads the ports")
+	}
+	if got, err := read(); err != nil || got != want {
+		t.Errorf("the reconciler reads the ports %v, %v, want %v", got, err, want)
 	}
 }
 

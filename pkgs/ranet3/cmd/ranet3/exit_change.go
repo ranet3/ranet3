@@ -45,6 +45,16 @@ cannot write the switch's chains refuses the traffic all the same. What
 the host sends from one of its overlay addresses is refused until the
 change is in place.
 
+On a node that is an exit itself, a path or --sids alone is taken, on Linux
+and beside a written cap.exit fallback of uplink. It carries only TCP and
+UDP the host sends on its own account, with no source chosen or from an
+overlay address of its own, and from the ports the host gives to new
+connections. Everything else leaves by the uplink, what the exit forwards
+and what its services answer among it, as does all of it while the path is
+down. A strict reverse path check on the host, an rp_filter of 1 or a
+firewall's own, can drop the answers that come back over the path. See "An
+exit's own connections over a path" on the exit nodes page.
+
 The command waits until %s after it was asked, for its turn behind other
 commands and a reload as well. While a reload is under way a refusal can
 come later than that. While the node is down or its reconciler is
@@ -88,7 +98,8 @@ returns to that default.
 What the host sends from one of its overlay addresses is then routed as
 without cap.exit, so it can leave by the exit the mesh selects, and an
 open connection from such an address goes on by that one. ranet3 exit
-list names it.
+list names it. A node that is an exit itself takes none the mesh selects,
+so there this traffic leaves by the uplink too.
 
 The exit in force carries until the reconciler has applied the change. If
 another change is still pending, the traffic is refused until then. Where
@@ -126,7 +137,11 @@ func (r *reader) completeExits(toComplete string) []cobra.Completion {
 	if err != nil {
 		return nil
 	}
-	names := []string{"auto"}
+	var names []string
+	// a node that is an exit itself takes none the mesh selects
+	if list.Exit.Own == nil {
+		names = append(names, "auto")
+	}
 	if list.Exit.Default != "" {
 		names = append(names, "default")
 	}
