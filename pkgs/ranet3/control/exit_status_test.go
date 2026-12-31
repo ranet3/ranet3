@@ -67,27 +67,27 @@ func exitFixtures() map[string]ExitStatus {
 		"clear": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = both
+			e.Mesh = both
 		}),
 		"clear without a default": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.Default, e.MeshExits = "", both
+			e.Default, e.Mesh = "", both
 		}),
 		"clear beside the uplink and more defaults": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.Default, e.Fallback, e.Defaults, e.MeshExits = "", "uplink", 10, both
+			e.Default, e.Fallback, e.Defaults, e.Mesh = "", "uplink", 10, both
 		}),
 		"clear on a mesh without an exit": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = neither
+			e.Mesh = neither
 		}),
 		"clear under a sourced key": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.Sourced, e.MeshExits = true, both
+			e.Sourced, e.Mesh = true, both
 		}),
 		"clear beside a kill switch of another run": of(func(e *ExitStatus) {
 			choose(e, none)
@@ -99,27 +99,27 @@ func exitFixtures() map[string]ExitStatus {
 		"unchosen": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default = none, "", ""
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = both
+			e.Mesh = both
 		}),
 		"unchosen with an exit for each family": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default = none, "", ""
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = []ExitMesh{both[0], {"ipv6", "fedcba9876543210", "example/other@0"}}
+			e.Mesh = []ExitMesh{both[0], {"ipv6", "fedcba9876543210", "example/other@0"}}
 		}),
 		"unchosen with an exit for one family": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default = none, "", ""
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = []ExitMesh{neither[0], both[1]}
+			e.Mesh = []ExitMesh{neither[0], both[1]}
 		}),
 		"unchosen under a sourced key": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default, e.Sourced = none, "", "", true
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = both
+			e.Mesh = both
 		}),
 		"unchosen beside the uplink": of(func(e *ExitStatus) {
 			e.Requested, e.By, e.Default, e.Fallback = none, "", "", "uplink"
 			without(e, ExitTrafficUplink, "deleted")
-			e.MeshExits = both
+			e.Mesh = both
 		}),
 		"held": of(func(e *ExitStatus) {
 			choose(e, north)
@@ -288,7 +288,7 @@ func exitFixtures() map[string]ExitStatus {
 		"clear beside another fault": of(func(e *ExitStatus) {
 			choose(e, none)
 			without(e, ExitTrafficUplink, "deleted")
-			e.Fault, e.MeshExits = "kernel: lookup of 192.0.2.0 is taken by table 300", both
+			e.Fault, e.Mesh = "kernel: lookup of 192.0.2.0 is taken by table 300", both
 		}),
 		"held on a node that is down": of(func(e *ExitStatus) { choose(e, north); stops(e, ExitStoppedDown); e.Held = "path no longer defined" }),
 		"held beside the uplink on a disabled node": of(func(e *ExitStatus) {
@@ -339,6 +339,7 @@ func TestExitListRendersAsTheGoldenFiles(t *testing.T) {
 	}
 	golden(t, "exit-list.txt", out.Bytes())
 	goldenJSON(t, "exit-list.json", exitListOf(fixtures["pending on an error"]))
+	goldenJSON(t, "exit-mesh.json", fixtures["unchosen with an exit for one family"])
 }
 
 // An exit is named as taken alone only where it carries, and not at all while the kill switch it needs is not confirmed. Direct egress is

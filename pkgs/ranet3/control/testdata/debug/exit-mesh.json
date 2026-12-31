@@ -1,0 +1,24 @@
+{
+  "requested": {
+    "kind": "none"
+  },
+  "applied": {
+    "kind": "none"
+  },
+  "traffic": "uplink",
+  "mesh": [
+    {
+      "family": "ipv4"
+    },
+    {
+      "family": "ipv6",
+      "router": "0123456789abcdef",
+      "via": "example/exit@0"
+    }
+  ],
+  "verified": true,
+  "fallback": "none",
+  "switch": "deleted",
+  "paths": 2,
+  "defaults": 1
+}

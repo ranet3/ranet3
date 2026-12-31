@@ -37,10 +37,10 @@ type ExitStatus struct {
 	Traffic string `json:"traffic,omitempty"`
 	// LeftOut is the family Applied does not carry beside the one it does
 	LeftOut *ExitLeftOut `json:"left_out,omitempty"`
-	// MeshExits holds the exit the mesh selects, in each family this node has an
+	// Mesh holds the exit the mesh selects, in each family this node has an
 	// overlay address of, for what the host sends from that address. It is set only
 	// while Requested is none and Verified, with no kill switch left.
-	MeshExits []ExitMesh `json:"mesh_exits,omitempty"`
+	Mesh []ExitMesh `json:"mesh,omitempty"`
 	// Verified is set while the reconciler's latest report shows Requested in
 	// place, its routes, its rules and the kill switch as asked, and the tun
 	// steers to it. A Fault does not clear it.
@@ -95,9 +95,9 @@ type ExitLeftOut struct {
 // ExitMesh is the exit the mesh selects in a family by its own metric, with its
 // router ID and the neighbor that leads to it, both empty where it selects none
 type ExitMesh struct {
-	Family   string `json:"family"`
-	RouterID string `json:"router_id,omitempty"`
-	Via      string `json:"via,omitempty"`
+	Family string `json:"family"`
+	Router string `json:"router,omitempty"`
+	Via    string `json:"via,omitempty"`
 }
 
 // ExitPending is the step a requested exit waits for and its last error, empty
@@ -373,20 +373,20 @@ func ExitText(e ExitStatus) []string {
 }
 
 // meshText names the exit the mesh selects for what the host sends from an
-// overlay address, with a space ahead of it, and is empty without MeshExits
+// overlay address, with a space ahead of it, and is empty without Mesh
 func (e ExitStatus) meshText() string {
 	const sent = " What it sends from an overlay address can leave by the exit the mesh selects, "
-	if len(e.MeshExits) == 0 {
+	if len(e.Mesh) == 0 {
 		return ""
 	}
-	if !slices.ContainsFunc(e.MeshExits, func(exit ExitMesh) bool { return exit.Via != "" }) {
+	if !slices.ContainsFunc(e.Mesh, func(exit ExitMesh) bool { return exit.Via != "" }) {
 		return sent + "which is none now."
 	}
-	if first := e.MeshExits[0]; !slices.ContainsFunc(e.MeshExits, func(exit ExitMesh) bool { return exit.RouterID != first.RouterID || exit.Via != first.Via }) {
+	if first := e.Mesh[0]; !slices.ContainsFunc(e.Mesh, func(exit ExitMesh) bool { return exit.Router != first.Router || exit.Via != first.Via }) {
 		return sent + "now " + first.text() + "."
 	}
-	each := make([]string, len(e.MeshExits))
-	for i, exit := range e.MeshExits {
+	each := make([]string, len(e.Mesh))
+	for i, exit := range e.Mesh {
 		each[i] = exit.text() + " for " + familyLabel(exit.Family)
 	}
 	return sent + "now " + strings.Join(each, " and ") + "."
@@ -396,7 +396,7 @@ func (e ExitMesh) text() string {
 	if e.Via == "" {
 		return "none"
 	}
-	return "router ID " + e.RouterID + " via " + e.Via
+	return "router ID " + e.Router + " via " + e.Via
 }
 
 // idleText says that a fallback which is not the uplink holds nothing while no
