@@ -1812,23 +1812,27 @@ plus 2:
 
 | Priority | Rule                                                                                | What it does                                              |
 | -------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 5421     | on an exit alone, the three gotos of [its 5429](#an-exits-own-connections-on-linux) | what is no new connection of the host goes past the entry |
-| 5422     | `from <own> lookup <steer table>`                                                   | a send whose source is chosen goes into the tun           |
-| 5424     | `from ::/1 goto 5428` and `from 8000::/1 goto 5428`, for IPv6 without a `from`      | a send from any other source goes past the entry          |
-| 5426     | `lookup <steer table>`, for IPv4 with `from 0.0.0.0`, for an entry without a `from` | a send that has no source yet goes into the tun           |
-| 5428     | `nop`, once in each family                                                          | where the gotos land                                      |
+| 5411     | on an exit alone, the three gotos of [its 5429](#an-exits-own-connections-on-linux) | what is no new connection of the host goes past the entry |
+| 5412     | `from <own> lookup <steer table>`                                                   | a send whose source is chosen goes into the tun           |
+| 5414     | `from ::/1 goto 5418` and `from 8000::/1 goto 5418`, for IPv6 without a `from`      | a send from any other source goes past the entry          |
+| 5416     | `lookup <steer table>`, for IPv4 with `from 0.0.0.0`, for an entry without a `from` | a send that has no source yet goes into the tun           |
+| 5418     | `nop`, once in each family                                                          | where the gotos land                                      |
 
 - `<steer table>` holds one default out of the tun for each family with an
   entry, and nothing else of RANet3's. All entries share it, since every one
   leads into the same tun. It is empty while the tun is gone or down, and the
-  rules then lead nowhere and refuse nothing. The reconciler checks it for
-  another writer as it does its own table.
-- On an exit 5422 and 5426 stand once with `ipproto tcp` and once with
+  rules then lead nowhere and refuse nothing.
+- Another program's route in `<steer table>` could lead these packets out of
+  another link. Each pass looks for one, and while a unicast route of another
+  protocol is there, the pass takes the rules and its own defaults out in both
+  families. It logs one warning as such a route comes.
+- On an exit 5412 and 5416 stand once with `ipproto tcp` and once with
   `ipproto udp sport <range>`, as its 5430 and 5440 do.
-- The rules stand behind 5410, so main's routes longer than /0 go first, and
-  behind 5420, so a hold the mesh keeps for a retracted route to the same place
-  refuses until it ends. They stand ahead of 5430, so an entry goes ahead of a
-  chosen exit.
+- The rules stand behind 5410, so main's routes longer than /0 go first. They
+  stand ahead of 5420 and 5430, so an entry goes ahead of the mesh's routes and
+  holds outside the overlay, and of a chosen exit.
+- A lookup goes in only beside 5400, 5410, 5490 and its own gotos and `nop`, so
+  none takes the marked underlay or what main answers at 5410.
 - A pass writes the default first, then new rules, and takes old ones out last,
   so a reload that widens `to` leaves no moment in which a send misses the tun.
 - Whether the path is up changes nothing here. The tun refuses what it cannot
@@ -2764,9 +2768,9 @@ In a family it holds none of, the rows above hold alone.
   [its own rules](#an-exits-own-connections-on-linux) select end in the tun by
   the path's default, and every other lookup ends as L12.
 - [A captured steer entry](#captured-steer-entries-on-linux) takes the place of
-  L10 to L12 and of E2 and E3 for what the host itself sends to its `to`, from
-  the sources its rules select: such a lookup ends in the tun at 5422 or 5426.
-  L6 to L9 and E1 answer ahead of it.
+  L8 to L12 and of E2 and E3 for what the host itself sends to its `to`, from
+  the sources its rules select: such a lookup ends in the tun at 5412 or 5416.
+  L6, L7 and E1 answer ahead of it.
 
 A lookup bound to a device, such as by a socket bound with `SO_BINDTODEVICE`,
 ends by the rows above with these changes. An address of the host's own ends at

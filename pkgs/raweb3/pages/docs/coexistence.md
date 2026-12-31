@@ -64,8 +64,9 @@ At startup, before its first pass, the reconciler logs
 protocol writes its table. The warning's `fix` attribute says to give the
 reconciler a table of its own. The check counts unicast routes only.
 [Captured steer entries](routing.md#captured-steer-entries-on-linux) take a
-table of their own, `cap.table.id` plus 2, which the check reads as well while
-there is one.
+table of their own, `cap.table.id` plus 2. While there is an entry each pass
+makes the same check of that table, and captures nothing beside another
+protocol's route there.
 
 The reconciler writes its rules in 2 blocks, 5100 to 5190 and 5400 to 5490, on
 either side of Tailscale's 5210 to 5270, which Tailscale uses at its default

@@ -381,6 +381,10 @@ its rules stand, and it is no kill switch:
   too, so a network that hands out two routes of `/1` switches every entry off.
   Only the kill switch stands behind that.
 - In a family the tun holds no overlay address of, nothing is captured.
+- On Linux nothing is captured in either family while another program has a
+  route in
+  [the table of the entries](routing.md#captured-steer-entries-on-linux),
+  `cap.table.id` plus 2.
 
 On an exit an entry takes the host's own new TCP and UDP connections alone, by
 [the range of ports](exit-nodes.md#an-exits-own-connections-over-a-path) that
@@ -393,6 +397,8 @@ On macOS an entry has no `from`, and a host that forwards refuses it, as
 [gaps on macOS](platforms.md#gaps-on-macos) gives. An answer of a service of the
 host to a client inside `to` that came in by the uplink follows the entry into
 the tun there, and the mesh drops it where the uplink's address is its source.
+On Linux, on a node that is no exit, the answer of a UDP service that binds no
+address and names no source for it goes into the tun too.
 
 An entry goes by a reload or by `ranet3 disable steering`. The tun goes on
 steering by it until the reconciler has taken its rules out, or its route on
@@ -414,7 +420,7 @@ Steering: to 203.0.113.0/24 is captured, 2 longer routes of the host go first, s
 | `leaving`      | takes the path until the tun has sent what was queued for the entry  |
 | `stopped`      | goes as without the entry, since steering is stopped                 |
 | `not captured` | goes as without the entry, with the reason, such as the host's route |
-| `unknown`      | is not known, since the host's routes could not be read              |
+| `unknown`      | is not known, as the host's routes are unread or no pass judged it   |
 
 The line ends with the outer source. The `allow` list of the last segment has to
 hold that and the address the host sends from, and no node can check the list of

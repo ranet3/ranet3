@@ -289,7 +289,9 @@ by its length, and one that holds all of `to` since the entry's route then goes
 in scoped to the utun, as
 [where a lookup ends on macOS](routing.md#where-a-lookup-ends-on-macos) gives.
 What a service of the host answers to a client inside `to` follows the entry
-too, whichever link the client came in by.
+too, whichever link the client came in by. A reload that widens or narrows `to`
+takes the old route out before it adds the new one, and what the host sends
+between the two leaves by its own routes.
 
 `cap.exit.lan` loads and widens nothing on macOS, where
 [the kill switch](routing.md#the-kill-switch-on-macos) passes every connected

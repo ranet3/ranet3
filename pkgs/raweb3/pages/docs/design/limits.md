@@ -1994,6 +1994,11 @@ The kernel's IPv4 table has no source-specific lookup. Installing such a route
 as an ordinary one would take traffic from every other source. The mesh's own
 table applies it to packets the kernel sends into the tun.
 
+On Linux each `ranet3 status` lists table main once for each family with
+[a captured steer entry](../routing.md#captured-steer-entries-on-linux), to tell
+which routes go ahead of it. A program that polls the status of a host with a
+full table there pays for that listing every time.
+
 The [sourced mirror](../routing.md#sourced-routing-on-linux) reserves
 `16,384 * (max(2, N * max(1, C)) + 1)` route slots from configuration only,
 where N is the number of named destinations and C is the number of configured
