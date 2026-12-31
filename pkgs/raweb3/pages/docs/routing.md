@@ -1825,7 +1825,9 @@ plus 2:
 - Another program's route in `<steer table>` could lead these packets out of
   another link. Each pass looks for one, and while a unicast route of another
   protocol is there, the pass takes the rules and its own defaults out in both
-  families. It logs one warning as such a route comes.
+  families. It logs one warning as such a route comes. The route wakes no pass,
+  so it can take these packets until the next one, `cap.table.reconcile` later
+  at most, and the status says `captured` meanwhile.
 - On an exit 5412 and 5416 stand once with `ipproto tcp` and once with
   `ipproto udp sport <range>`, as its 5430 and 5440 do.
 - The rules stand behind 5410, so main's routes longer than /0 go first. They
@@ -3065,6 +3067,10 @@ answers meets main and leaves by the carve-out's link, as the running node sends
 it. A reload while the node is down that changes `overlay` writes the down set
 of the new prefixes in the same order, so the 32764 of an old prefix that
 overlaps a new one goes ahead of the new pairs.
+
+With [a captured steer entry](#captured-steer-entries-on-linux) such a start
+adds 5418, 5411 and 5414 behind 5410, and 5412 and 5416 behind 5420. What the
+paragraph above says of 5405 to 5445 and of 5420 to 5450 holds for them too.
 
 Two cases stay as they are. Under `fallback = "none"`, a pass that cannot tell
 whether those adds stand and whose delete of a 5410 fails too leaves that 5410

@@ -384,7 +384,8 @@ its rules stand, and it is no kill switch:
 - On Linux nothing is captured in either family while another program has a
   route in
   [the table of the entries](routing.md#captured-steer-entries-on-linux),
-  `cap.table.id` plus 2.
+  `cap.table.id` plus 2. Until the next pass finds such a route,
+  `cap.table.reconcile` later at most, the route can take the entry's packets.
 
 On an exit an entry takes the host's own new TCP and UDP connections alone, by
 [the range of ports](exit-nodes.md#an-exits-own-connections-over-a-path) that
