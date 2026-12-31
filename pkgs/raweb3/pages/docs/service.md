@@ -240,8 +240,9 @@ The module refuses 5 configurations at evaluation:
 
 - `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
   which the daemon [refuses as well](configuration-reference.md#capexit).
-- `settings` that write `cap.exit` on an exit, which the daemon
-  [refuses as well](configuration-reference.md#capexit).
+- `settings` that write on an exit another `cap.exit` than
+  [the block an exit takes](exit-nodes.md#an-exits-own-connections-over-a-path),
+  which the daemon [refuses as well](configuration-reference.md#capexit).
   [What a switch does](#what-a-switch-does) gives the exits that pass the module
   and not the daemon.
 - `openFirewall` with a `configFile` set by hand, because the module reads the
@@ -385,8 +386,11 @@ selected, as [prepublication failures](reloading.md#prepublication-failures)
 describes.
 
 Both modules refuse `settings` that write `cap.exit.fallback = "none"` and no
-`cap.exit.default`, or `cap.exit` on an exit, at evaluation, with
-[the daemon's refusal](configuration-reference.md#capexit), so no switch begins.
+`cap.exit.default`, or a `cap.exit` the daemon refuses on an exit, at
+evaluation, with [the daemon's refusal](configuration-reference.md#capexit), so
+no switch begins. On macOS that is every `cap.exit` on an exit, and on NixOS
+every one but
+[the block an exit takes](exit-nodes.md#an-exits-own-connections-over-a-path).
 They do not read a `configFile` set by hand, and they can pass an exit by a
 prefix other than `0.0.0.0/0` and `::/0` that
 [counts as a default](routing.md#routes-that-count-as-a-default). That is one

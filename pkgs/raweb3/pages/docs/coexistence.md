@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-29
+updated: 2026-12-31
 order: 110
 ---
 
@@ -335,7 +335,9 @@ and after the daemon was killed with `SIGKILL`. In the last 2 the mesh's table
 holds no default, so 5440 finds none and the lookup goes on to main, as
 [limits](design/limits.md#routes-that-carry-the-hosts-own-traffic) declares.
 After `SIGKILL` the rules stay, the tun goes with the process, and a held
-overlay destination is refused by its hold.
+overlay destination is refused by its hold. An exit that takes a path itself
+writes [other rules](routing.md#an-exits-own-connections-on-linux) there, and
+none of these layouts was measured beside those.
 
 - **Tailscale using an exit node.** Tailscale 1.104.2 writes its rules at 5210
   to 5270 and holds in table 52 a default through its tun, with throws for the

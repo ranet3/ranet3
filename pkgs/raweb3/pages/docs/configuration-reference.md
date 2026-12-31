@@ -1273,12 +1273,20 @@ programs' rules do beside them.
   sources by main apart from the mesh's, and on macOS decides the families the
   mode covers, as
   `config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from`.
-- The file is refused on an exit, with the reason it is one:
-  `config: cap.exit permits this node to use another exit, and this node is an exit (cap.egress advertises 0.0.0.0/0), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit`.
+- A node that is an exit itself takes the block only on Linux, only with
+  `fallback = "uplink"` written, and without `default = "auto"`, `forward`,
+  `inbound`, `lan` or `cap.table.sourced`. Any other block is refused with the
+  reason the node is an exit and what the block holds:
+  `config: this node is an exit (cap.egress advertises 0.0.0.0/0), and cap.exit writes no fallback: an exit takes cap.exit only on Linux and only to send the connections it opens itself over a path, with fallback = "uplink" written and without default = "auto", forward, inbound, lan or cap.table.sourced`.
   The other reasons read
   `cap.route announces <prefix>, which counts as a default` and
-  `cap.segment local <sid> delivers to egress`.
-  [Exit nodes](exit-nodes.md#an-exits-own-traffic) say why.
+  `cap.segment local <sid> delivers to egress`. On macOS every block is refused
+  on an exit:
+  `config: this node is an exit (cap.egress advertises 0.0.0.0/0), and cap.exit is refused on an exit on macOS, which routes a socket bound to no address and no interface by its destination alone, so what this host's services answer to sessions from outside would follow the path: remove cap.exit, or stop offering the exit`.
+  A saved `auto` is held on a node that becomes an exit, and the node stays on
+  its uplink.
+  [An exit's own connections over a path](exit-nodes.md#an-exits-own-connections-over-a-path)
+  gives what the path then carries.
 - `paths` holds each path under its name, such as
   `paths = { east = ["2001:db8:0:6::3"] }`. A path makes the host's traffic for
   the internet leave by the one exit whose egress segment it names last, through

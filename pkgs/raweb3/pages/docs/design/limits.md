@@ -451,8 +451,10 @@ for `cap.table.grace` (10 seconds by default), and restored on the next live
 session. Such a route is one that
 [counts as a default](../routing.md#routes-that-count-as-a-default). A hold of
 such a route, and this node's own prefix that counts, are never installed, and
-an [exit](../exit-nodes.md#an-exits-own-traffic) installs no such route at all,
-live session or not.
+an [exit](../exit-nodes.md#an-exits-own-traffic) installs none it learns, live
+session or not. Under a path it takes for
+[its own connections](../exit-nodes.md#an-exits-own-connections-over-a-path) it
+installs that path's two defaults alone.
 
 On Linux the kernel's holds do not refuse a socket bound to the uplink's device,
 as rows B1 and B2 of
@@ -510,10 +512,12 @@ and a socket bound to an address of this node's own on `lo` meets 5430 and the
 steered default and leaves by the path's exit. `status --long` names the family,
 and a usable overlay address on the tun, from `cap.table` or another writer,
 brings mode 2's rules back on the pass it
-[wakes](../routing.md#when-a-pass-runs). Another program's rule ahead of 5440,
-such as Tailscale's at 5270 while it uses an exit node, takes the host's traffic
-first, as [sharing a host](../coexistence.md#exit-mode-beside-other-programs)
-measures.
+[wakes](../routing.md#when-a-pass-runs). On a node that is an exit itself such a
+family has none of
+[the rules for its own connections](../routing.md#an-exits-own-connections-on-linux),
+5430 among them, and goes by main. Another program's rule ahead of 5440, such as
+Tailscale's at 5270 while it uses an exit node, takes the host's traffic first,
+as [sharing a host](../coexistence.md#exit-mode-beside-other-programs) measures.
 
 Another program's default route in the mesh's table is unknown to
 `ranet3 status` and `ranet3 exit list`, since the reconciler lists its own

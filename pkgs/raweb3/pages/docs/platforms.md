@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-12-30
+updated: 2026-12-31
 order: 100
 ---
 
@@ -267,6 +267,10 @@ startup and on a reload, each for what this build lacks there:
   `kernel: cap.exit inbound is refused on macOS, where this build's kill switch is reject routes with no line passing a listed service's replies: while no exit is live and after a crash a service's replies leave by the uplink over IPv6 TCP whether it is bound to the uplink's address or to the wildcard and over UDP where it is bound to the uplink's address, and are refused over IPv4 TCP and over UDP on the wildcard, whatever inbound lists, so remove inbound`.
   On Linux the switch's reply lines pass what it lists, as
   [the kill switch](routing.md#the-kill-switch-on-linux) gives.
+- the whole block on a node that is an exit itself, whose refusal
+  [the reference](configuration-reference.md#capexit) quotes. On Linux
+  [rules](routing.md#an-exits-own-connections-on-linux) tell the connections the
+  host opens from what its services answer, and macOS has none.
 
 `cap.exit.lan` loads and widens nothing on macOS, where
 [the kill switch](routing.md#the-kill-switch-on-macos) passes every connected

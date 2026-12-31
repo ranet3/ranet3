@@ -256,10 +256,11 @@ The duration flags take the
   count. The dump and the chains are each read now through a socket of their
   own, so an operator who sends a test packet reads the counters of that moment,
   and neither the reconciler's socket nor the filter's serves a reader. A
-  platform with no policy rules says so. A rule carrying a selector the view
-  keeps no value of, `uidrange`, `ipproto`, `sport`, `dport`, `dscp`,
-  `flowlabel` or `tun_id`, or carrying `suppress_ifgroup`, shows that name among
-  its selectors.
+  platform with no policy rules says so. A rule that selects by `ipproto`,
+  `sport` or `dport` shows each with its value, under `flow` with `proto`,
+  `sport` and `dport` in `--json`. One carrying a selector the view keeps no
+  value of, `uidrange`, `dscp`, `flowlabel` or `tun_id`, or carrying
+  `suppress_ifgroup`, shows that name among its selectors.
 - `debug route <src> <dst> [--iif link | --peer node]` follows one packet to
   where this host sends it: this host's own packet, with `--iif` one arriving on
   that link, or with `--peer` one arriving through a session from that node,
