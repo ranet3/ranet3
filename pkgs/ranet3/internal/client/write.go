@@ -135,10 +135,15 @@ func (c *Client) setSubsystem(ctx context.Context, name control.Subsystem, on bo
 		return control.Result{Acted: []string{string(name)},
 			Detail: fmt.Sprintf("The %s was already %s", name, startedStopped(on))}, nil
 	}
-	// runningMu covers the request and the record update on success.
-	// Withdrawing a sourced start during its pass leaves the record
-	// disabled. The pass can still write and leave withdrawal and cleanup due.
+	// runningMu covers the request and the record update. An enable that
+	// fails is not recorded, though the pass of a withdrawn sourced start can
+	// still write and leave withdrawal and cleanup due. A disable that fails
+	// is recorded, since the reconciler stores it before the wait that the
+	// error is about.
 	if err := c.applySubsystem(wait, name, on); err != nil {
+		if !on {
+			c.running[name] = false
+		}
 		return control.Result{}, err
 	}
 	c.running[name] = on
