@@ -564,7 +564,7 @@ func handedMessage(m *ipv4.Message, errno unix.Errno) triedMessage {
 // listenHanded opens a bind whose sockets prepare readies and hand their messages over through a log of each, in the order of farAddresses
 func listenHanded(t *testing.T, prepare underlay.Prepare, events *eventLog) (*udpBind, []*handedConn) {
 	t.Helper()
-	opened, _, _, err := listenPacketBind(0, prepare, events.record)
+	opened, _, _, err := openPacketBind(0, prepare, nil, events.record)
 	if err != nil {
 		t.Fatal(err)
 	}

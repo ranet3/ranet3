@@ -38,7 +38,7 @@ var pairAddresses = []netip.Prefix{
 // sharing the port needs SO_REUSEPORT on both sockets, which UDP has had since 3.9
 func TestConnectedSocketReceivesItsPeerWhileTheListenerKeepsTheRest(t *testing.T) {
 	far, _, _ := vethPair(t, 2, nearAddresses)
-	listening, _, _, err := listenPacketBind(0, underlay.Unchanged, nil)
+	listening, _, _, err := openPacketBind(0, underlay.Unchanged, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestPairConnectsOnlyInItsListenersNamespace(t *testing.T) {
 	if err := loopbackNamespace(); err != nil {
 		t.Fatal(err)
 	}
-	listening, _, _, err := listenPacketBind(0, underlay.Unchanged, nil)
+	listening, _, _, err := openPacketBind(0, underlay.Unchanged, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

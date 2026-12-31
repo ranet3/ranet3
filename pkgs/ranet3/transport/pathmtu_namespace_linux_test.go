@@ -79,7 +79,7 @@ func TestPinnedPathMTUIsTheRouteTheSendTakes(t *testing.T) {
 			t.Fatalf("route %s over link %d: %v", route.to, route.index, err)
 		}
 	}
-	listening, _, _, err := listenPacketBind(0, underlay.Unchanged, nil)
+	listening, _, _, err := openPacketBind(0, underlay.Unchanged, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
