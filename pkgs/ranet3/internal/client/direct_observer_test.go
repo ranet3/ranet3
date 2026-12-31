@@ -503,29 +503,39 @@ func TestExcludedLoopbackLeadsToNoPublicAddress(t *testing.T) {
 	}
 }
 
+// seenBehindTwoLinks gives the near node a LAN and an exchange, and returns where two peers of each family saw it, IPv4 first, the one behind the LAN ahead of the one behind the exchange
+func (m *natMesh) seenBehindTwoLinks(t *testing.T) [2][2]handoff.Outer {
+	t.Helper()
+	m.setLinks(m.near, map[string]fakeLink{
+		"exchange": link(exchangeIndex, sharedLink, "203.0.113.65/27", "3fff:2:2::2/64"),
+		"lan":      link(lanIndex, sharedLink, "192.168.1.2/24", "3fff:1:1::2/64"),
+	})
+	behind := m.adds(t, m.near, "3fff:9::1", "3fff:8::7", "3fff:1:1::2")
+	ipv4 := m.adds(t, m.near, "203.0.113.251", "203.0.113.200", "203.0.113.65")
+	ipv6 := m.adds(t, m.near, "3fff:9::2", "3fff:8::8", "3fff:2:2::2")
+	m.within(func() { ipv4.late, ipv6.late = time.Second, time.Second })
+	<-m.near.direct.observes(t.Context())
+	at := func(address string) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr(address), uint16(portOf(m.near.hub)))
+	}
+	return [2][2]handoff.Outer{
+		{{Address: m.outer(m.near), Link: "lan", Local: at("192.168.1.2")}, {Address: ipv4.outer, Link: "exchange", Local: at("203.0.113.65")}},
+		{{Address: behind.outer, Link: "lan", Local: at("3fff:1:1::2")}, {Address: ipv6.outer, Link: "exchange", Local: at("3fff:2:2::2")}},
+	}
+}
+
 // in each family a host names the address a peer saw behind an interface it may use, though another peer saw it later behind an excluded one
 // an address of the excluded interface's network stays one that no node may name as public
 func TestExcludedInterfaceHidesNoOuterAddress(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		m := newNATMesh(t)
-		m.setLinks(m.near, map[string]fakeLink{
-			"exchange": link(exchangeIndex, sharedLink, "203.0.113.65/27", "3fff:2:2::2/64"),
-			"lan":      link(lanIndex, sharedLink, "192.168.1.2/24", "3fff:1:1::2/64"),
-		})
-		behind := m.adds(t, m.near, "3fff:9::1", "3fff:8::7", "3fff:1:1::2")
-		ipv4 := m.adds(t, m.near, "203.0.113.251", "203.0.113.200", "203.0.113.65")
-		ipv6 := m.adds(t, m.near, "3fff:9::2", "3fff:8::8", "3fff:2:2::2")
-		m.within(func() { ipv4.late, ipv6.late = time.Second, time.Second })
-		<-m.near.direct.observes(t.Context())
-		at := func(address string) netip.AddrPort {
-			return netip.AddrPortFrom(netip.MustParseAddr(address), uint16(portOf(m.near.hub)))
-		}
+		seen := m.seenBehindTwoLinks(t)
 		for _, test := range []struct {
 			excludes []string
 			want     []handoff.Outer
 		}{
-			{nil, []handoff.Outer{{Address: ipv4.outer, Link: "exchange", Local: at("203.0.113.65")}, {Address: ipv6.outer, Link: "exchange", Local: at("3fff:2:2::2")}}},
-			{[]string{"exchange"}, []handoff.Outer{{Address: m.outer(m.near), Link: "lan", Local: at("192.168.1.2")}, {Address: behind.outer, Link: "lan", Local: at("3fff:1:1::2")}}},
+			{nil, []handoff.Outer{seen[0][1], seen[1][1]}},
+			{[]string{"exchange"}, []handoff.Outer{seen[0][0], seen[1][0]}},
 			{[]string{"exch*", "lan"}, nil},
 		} {
 			m.near.excludes(test.excludes...)
