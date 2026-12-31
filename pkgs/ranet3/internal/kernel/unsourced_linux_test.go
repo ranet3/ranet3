@@ -302,7 +302,7 @@ func (h *unsourcedHost) unsourced(t *testing.T) (Route, bool) {
 }
 
 // bindable reports address one a datagram socket can bind
-func bindable(t *testing.T, address netip.Addr) bool {
+func bindable(t testing.TB, address netip.Addr) bool {
 	t.Helper()
 	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {

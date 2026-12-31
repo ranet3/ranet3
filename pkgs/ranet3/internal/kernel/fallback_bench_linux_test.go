@@ -75,6 +75,7 @@ func newBenchSwitch(b *testing.B) *benchSwitch {
 	writeBatchAddress(b, conn, index[benchUplink], benchUplink4)
 	writeBatchAddress(b, conn, index[benchUplink], benchUplink6)
 	writeBatchAddress(b, conn, index[benchForwarded], benchForwarded4)
+	waitFor(b, func() bool { return bindable(b, benchUplink6.Addr()) })
 	writeBatchRoute(b, conn, unix.RT_TABLE_MAIN, prefix("0.0.0.0/0"), batchHop{index: index[benchUplink]})
 	writeBatchRoute(b, conn, unix.RT_TABLE_MAIN, prefix("::/0"), batchHop{index: index[benchUplink]})
 	writeBatchRoute(b, conn, unix.RT_TABLE_MAIN, prefix("192.0.2.0/24"), batchHop{index: index[benchMesh]})

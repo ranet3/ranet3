@@ -96,6 +96,8 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer unix.Close(socket)
+					// the address the first pass assigned is tentative, and takes no bind, until the kernel's work on it has run
+					waitFor(t, func() bool { return bindable(t, host.Addr()) })
 					if err := unix.Bind(socket, &unix.SockaddrInet6{Addr: host.Addr().As16()}); err != nil {
 						t.Fatal(err)
 					}

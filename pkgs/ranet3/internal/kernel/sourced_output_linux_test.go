@@ -79,14 +79,15 @@ func capturedTo(t *testing.T, fd int, target netip.Addr) bool {
 // own sends through it, from the source and from no source alike
 func TestSourcedOutputRefusesHostSendThroughCachedDefaultException(t *testing.T) {
 	lab := openSourcedPMTULab(t)
-	target := addr("2001:db8:ffff::10")
+	target, held := addr("2001:db8:ffff::10"), addr("2001:db8:2::1")
+	waitFor(t, func() bool { return bindable(t, held) })
 	lab.cacheDefaultPMTU(t, target, lab.local, "")
 	lab.protect(t, schema.MustPrefix("2001:db8:ffff::/96"), prefix("2001:db8:2::/64"))
 	if route, err := RouteGet(netip.Addr{}, target, ""); err != nil || route.Table != unix.RT_TABLE_MAIN || !route.Exception {
 		t.Fatalf("the host's send did not take the cached default: %+v, %v", route, err)
 	}
 	before := sourcedCheckCount(t, sourcedDrop)
-	for _, source := range []netip.Addr{{}, addr("2001:db8:2::1")} {
+	for _, source := range []netip.Addr{{}, held} {
 		hostSend(t, source, 0, target)
 		if capturedTo(t, lab.fd, target) {
 			t.Errorf("a host send from %s reached the router through the cached default exception", source)
@@ -110,6 +111,7 @@ func TestSourcedOutputKeepsUnderlayLocalMeshAndDirect(t *testing.T) {
 	}
 	writeBatchAddress(t, lab.conn, lo.index, netip.PrefixFrom(own, 128))
 	writeBatchAddress(t, lab.conn, lab.index["lan0"], prefix("2001:db8:ffff::1:1/112"))
+	waitFor(t, func() bool { return bindable(t, own) })
 	writeBatchRoute(t, lab.conn, unix.RT_TABLE_MAIN, netip.PrefixFrom(mesh, 128), batchHop{index: lab.index["mesh0"]})
 	lab.protect(t, protected, prefix("2001:db8:2::/64"))
 	// rule 5400's lookup of main for the underlay's mark, past the sourced rules
