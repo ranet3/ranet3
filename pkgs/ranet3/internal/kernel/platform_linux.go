@@ -127,6 +127,9 @@ func RefuseExitMode(ExitMode) error { return nil }
 // RefuseSourced permits the Linux key. Run installs its rules and mirror.
 func RefuseSourced(Table) error { return nil }
 
+// RefuseCaptured is nil here, where the reconciler's policy rules lead the entries
+func RefuseCaptured([]CapturedEntry) error { return nil }
+
 // RefuseFallback is nil here, where the kill switch's chains carry
 // fallback = "none"
 func RefuseFallback(ExitMode) error { return nil }

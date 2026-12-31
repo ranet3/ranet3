@@ -6,6 +6,7 @@ package client
 import (
 	"slices"
 
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/srv6"
 )
@@ -29,6 +30,17 @@ type leavingEntry struct {
 
 func capturedEntry(policy srv6.Policy) kernel.CapturedEntry {
 	return kernel.CapturedEntry{From: policy.From, To: policy.To}
+}
+
+// refuseCapturedHere refuses a captured steer entry this platform cannot lead.
+func refuseCapturedHere(cfg *config.Config) error {
+	var captured []kernel.CapturedEntry
+	for _, entry := range cfg.Segments().Steer {
+		if entry.Capture {
+			captured = append(captured, kernel.CapturedEntry{From: entry.From.Prefix, To: entry.To.Prefix})
+		}
+	}
+	return kernel.RefuseCaptured(captured)
 }
 
 // capturedNow is kernel.Runtime.Captured.

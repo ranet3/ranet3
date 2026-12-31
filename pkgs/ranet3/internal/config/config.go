@@ -1027,6 +1027,9 @@ func (c *Config) validateAcrossCapabilities() error {
 	if err := c.validateSteeredMTU(); err != nil {
 		return err
 	}
+	if err := c.validateCapture(); err != nil {
+		return err
+	}
 	// A SID this node also carries as an ordinary address would go dark: the
 	// inbound seam acts on a packet by its destination before the tun sees it,
 	// so every packet to that address would be refused as carrying no routing
@@ -1190,6 +1193,64 @@ func (c *Config) validateSteerTo() error {
 		}
 	}
 	return nil
+}
+
+// validateCapture refuses a cap.segment steer entry with capture that the
+// reconciler could not lead the host's sends into the mesh for, and one beside
+// an entry without it that would take a part of those sends, which its own
+// words leave to the host's routes.
+func (c *Config) validateCapture() error {
+	steer := c.Segments().Steer
+	for _, entry := range steer {
+		if !entry.Capture {
+			continue
+		}
+		from, to := entry.From.Prefix, entry.To.Prefix
+		if !to.IsValid() {
+			return fmt.Errorf("config: cap.segment steer from %s has capture and no to, which would take nearly all this host sends, so name the path in cap.exit.paths", from)
+		}
+		if c.Cap.Table == nil {
+			return fmt.Errorf("config: cap.segment steer to %s has capture and cap.table is absent, so nothing writes the rules it needs", to)
+		}
+		if _, err := c.Cap.Table.SteerTable(); err != nil {
+			return fmt.Errorf("config: cap.segment steer to %s has capture: %w", to, err)
+		}
+		if schema.InsideOverlay(to, c.Overlay) {
+			return fmt.Errorf("config: cap.segment steer to %s has capture and lies inside overlay, so it goes into the mesh already", to)
+		}
+		family := "IPv6"
+		if to.Addr().Is4() {
+			family = "IPv4"
+		}
+		if !slices.ContainsFunc(c.Cap.Table.Assigned(c.Routes().Announced()), func(assigned netip.Prefix) bool {
+			return assigned.Addr().Is4() == to.Addr().Is4() && c.inOverlay(assigned.Addr())
+		}) {
+			return fmt.Errorf("config: cap.segment steer to %s has capture and cap.table assigns this node's device no %s address inside overlay to send from", to, family)
+		}
+		if from.IsValid() && !slices.ContainsFunc(c.Routes().Announce, func(own schema.Announce) bool {
+			return !own.From.IsValid() && own.Prefix.Bits() <= from.Bits() && own.Prefix.Contains(from.Addr())
+		}) {
+			return fmt.Errorf("config: cap.segment steer from %s to %s has capture and cap.route announces no prefix that holds %s, so the mesh would drop what it takes", from, to, from)
+		}
+		for _, other := range steer {
+			if !other.Capture && winsInside(other, entry) {
+				return fmt.Errorf("config: cap.segment steer to %s has no capture and goes ahead of the one to %s, which has it and would take its packets into the mesh too, so write capture on both", other.To, to)
+			}
+		}
+	}
+	return nil
+}
+
+// winsInside reports whether inner goes ahead of outer for a packet both
+// select, by the longer to, or by the longer from behind the same to
+func winsInside(inner, outer srv6.Steer) bool {
+	if !inner.To.IsValid() || inner.To.Bits() < outer.To.Bits() || !outer.To.Contains(inner.To.Addr()) {
+		return false
+	}
+	if inner.From.IsValid() && outer.From.IsValid() && !inner.From.Overlaps(outer.From.Prefix) {
+		return false
+	}
+	return inner.To.Bits() > outer.To.Bits() || inner.From.IsValid() && (!outer.From.IsValid() || inner.From.Bits() > outer.From.Bits())
 }
 
 func (c *Config) sourcedLimits() kernel.SourcedLimits {
