@@ -1,0 +1,464 @@
+no exit
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+auto beside the uplink
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+auto beside the uplink, forwarding
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif br-1 family ipv4 lookup 200
+  rule priority 5440 iif br-1 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+auto under none
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5445 to 198.51.100.0/24 family ipv4 lookup main
+  rule priority 5445 to 2001:db8:a::/64 family ipv6 lookup main
+  rule priority 5450 iif lo family ipv4 unreachable
+  rule priority 5450 iif lo family ipv6 unreachable
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+auto under none, forwarding
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif br-1 family ipv4 lookup 200
+  rule priority 5440 iif br-1 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5445 to 198.51.100.0/24 family ipv4 lookup main
+  rule priority 5445 to 2001:db8:a::/64 family ipv6 lookup main
+  rule priority 5450 iif br-1 family ipv4 unreachable
+  rule priority 5450 iif br-1 family ipv6 unreachable
+  rule priority 5450 iif lo family ipv4 unreachable
+  rule priority 5450 iif lo family ipv6 unreachable
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+a path beside the uplink
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+a path beside the uplink, forwarding
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif br-1 family ipv4 lookup 200
+  rule priority 5440 iif br-1 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+a path under none
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5445 to 198.51.100.0/24 family ipv4 lookup main
+  rule priority 5445 to 2001:db8:a::/64 family ipv6 lookup main
+  rule priority 5450 iif lo family ipv4 unreachable
+  rule priority 5450 iif lo family ipv6 unreachable
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+a path under none, forwarding
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif br-1 family ipv4 lookup 200
+  rule priority 5440 iif br-1 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5445 to 198.51.100.0/24 family ipv4 lookup main
+  rule priority 5445 to 2001:db8:a::/64 family ipv6 lookup main
+  rule priority 5450 iif br-1 family ipv4 unreachable
+  rule priority 5450 iif br-1 family ipv6 unreachable
+  rule priority 5450 iif lo family ipv4 unreachable
+  rule priority 5450 iif lo family ipv6 unreachable
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+held beside the uplink
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+held under none
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5440 iif lo family ipv4 lookup 200
+  rule priority 5440 iif lo family ipv6 lookup 200
+  rule priority 5445 to 198.51.100.0/24 family ipv4 lookup main
+  rule priority 5445 to 2001:db8:a::/64 family ipv6 lookup main
+  rule priority 5450 iif lo family ipv4 unreachable
+  rule priority 5450 iif lo family ipv6 unreachable
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+exit clear
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 0.0.0.0/0 metric 0
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route ::/0 metric 1024
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+an exit by its announced defaults
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
+an exit by its egress segment
+  rule priority 5100 fwmark 0x72 family ipv4 goto 5190
+  rule priority 5100 fwmark 0x72 family ipv6 goto 5190
+  rule priority 5110 to 192.0.2.0/24 family ipv4 lookup 200
+  rule priority 5110 to 3fff::/20 family ipv6 lookup 200
+  rule priority 5190 family ipv4 nop
+  rule priority 5190 family ipv6 nop
+  rule priority 5400 fwmark 0x72 family ipv4 goto 5490
+  rule priority 5400 fwmark 0x72 family ipv6 goto 5490
+  rule priority 5410 family ipv4 lookup main suppress_prefixlength 0
+  rule priority 5410 family ipv6 lookup main suppress_prefixlength 0
+  rule priority 5420 family ipv4 lookup 200 suppress_prefixlength 7
+  rule priority 5420 family ipv6 lookup 200 suppress_prefixlength 15
+  rule priority 5430 from 192.0.2.7/32 family ipv4 lookup 200
+  rule priority 5430 from 198.51.100.0/24 family ipv4 lookup 200
+  rule priority 5430 from 2001:db8:a::/64 family ipv6 lookup 200
+  rule priority 5430 from 3fff::7/128 family ipv6 lookup 200
+  rule priority 5490 family ipv4 nop
+  rule priority 5490 family ipv6 nop
+  route 192.0.2.0/24 metric 4294967295 unreachable
+  route 192.0.2.7/32 metric 4294967295 unreachable
+  route 198.51.100.0/24 metric 4294967295 throw
+  route 203.0.113.0/24 metric 0
+  route 2001:db8:a::/64 metric 4294967295 throw
+  route 2001:db8:b::/48 metric 1024
+  route 3fff::/20 metric 4294967295 unreachable
+  route 3fff::7/128 metric 4294967295 unreachable
+  route 3fff:8::46/128 metric 1024
