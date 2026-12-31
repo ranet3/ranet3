@@ -106,3 +106,15 @@ func TestDebugRulesReadsTheHostsKillSwitch(t *testing.T) {
 		t.Errorf("the switch's table read %q held %t erring %q, want %q held %t erring %v", table.Where, table.Held, table.Err, debug.Where, debug.Held, err)
 	}
 }
+
+// the view carries the protocol and the ports of a dumped rule, and none for a rule that selects by neither
+func TestPolicyRuleCarriesTheFlow(t *testing.T) {
+	rule := kernel.DumpedRule{Family: kernel.FamilyIPv4, Priority: 5429, IIF: "lo", Action: "goto", Goto: 5490}
+	if got := policyRule(rule).Flow; got != "" {
+		t.Errorf("a rule of no protocol is shown with %q", got)
+	}
+	rule.Flow = kernel.Flow{Proto: 6, Sport: kernel.Ports{First: 1, Last: 32767}}
+	if got, want := policyRule(rule).Flow, "ipproto tcp sport 1-32767"; got != want {
+		t.Errorf("the rule is shown with %q, want %q", got, want)
+	}
+}
