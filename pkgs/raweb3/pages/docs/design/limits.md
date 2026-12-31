@@ -1759,7 +1759,7 @@ counts, and is answered with `INVALID_SYNTAX`.
 | Source table                                                            | 65,536 entries                                                                                                                                                   | An update from an ordinary neighbor that names a new origin is taken as a retraction, see [why](protocol-deviations.md#babel)                                                             |
 | Origins of 1 prefix                                                     | 1,024, of which 256 through 1 neighbor                                                                                                                           | The same                                                                                                                                                                                  |
 | Source entries through 1 neighbor                                       | 8,192                                                                                                                                                            | The same                                                                                                                                                                                  |
-| Control packets queued for 1 neighbor                                   | 256                                                                                                                                                              | A periodic update that needs more packets is cut short                                                                                                                                    |
+| Control packets queued for 1 neighbor                                   | 256                                                                                                                                                              | A periodic update that needs more packets goes in parts                                                                                                                                   |
 | Full dumps for wildcard Route Requests                                  | 1 per update interval for each neighbor                                                                                                                          | A further wildcard request within the interval goes unanswered                                                                                                                            |
 | Seqno requests tracked                                                  | 4,096, of which 1,024 from 1 neighbor                                                                                                                            | A request past either cap is not forwarded                                                                                                                                                |
 | Seqno requests being repeated                                           | 4,096, of which 1,024 charged to 1 neighbor                                                                                                                      | The request is not repeated                                                                                                                                                               |
@@ -1771,10 +1771,18 @@ counts, and is answered with `INVALID_SYNTAX`.
 | Wait for log lines as the speaker stops                                 | 1 second                                                                                                                                                         | A process that exits loses the lines still waiting                                                                                                                                        |
 
 The queue's 256 packets carry about 9,700 prefixes of length 64 from distinct
-origins, and more when prefixes share an origin. A larger table walks its routes
-afresh on each periodic update, so each update carries a different subset. A
-prefix left out of updates for 3.5 update intervals, 56 seconds at the defaults,
-expires at the neighbor.
+origins, and more when prefixes share an origin. They carry about 7,900
+source-specific pairs, a destination of length 64 from a source of length 32,
+and fewer with longer prefixes. The rest of a larger update follows in parts,
+spaced as [triggered updates](../routing.md#route-selection) are. Each update
+walks the table from another place, so a prefix in the first part of one update
+can be in the last part of the next. It then comes later than the interval the
+first one named. In the example of a full table of those source-specific pairs,
+each from an origin of its own, on a session that empties its queue within a
+second, the whole update takes a few seconds at the defaults and a prefix can
+come about 2 seconds late. Longer prefixes, a slower session or other packets in
+the queue can make both longer. The neighbor holds a route for 3.5 of those
+intervals, 56 seconds at the defaults.
 
 The per-neighbor caps on the source table keep 1 neighbor from spending the
 whole table. A peer that draws a new router id at each start adds a new origin
