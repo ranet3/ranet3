@@ -299,9 +299,10 @@ it. Those are peers it has a configured session with, at public addresses, that
 [can tell](design/protocol-deviations.md#the-address-a-peer-sees). The node that
 asked lists what it learned behind its addresses on links. The other one pairs
 that with its own where none of the listed addresses is on a network of its own,
-or where its address there failed twice. A NAT picks the port, so no trust
-document can sign it. A node takes such an address from another one only where
-all of these hold:
+or where its address there failed twice. Where it can pair in both address
+families, the one where its own public address failed twice goes behind the
+other. A NAT picks the port, so no trust document can sign it. A node takes such
+an address from another one only where all of these hold:
 
 - The other node proved itself in the exchange.
 - The address is public. It is no private one and none a carrier has between its
@@ -381,10 +382,11 @@ exclude = ["ens4"]
 
 In both address families the node then names no address of such an interface to
 another node, answers with none and dials from none. The same holds for a
-[public address](#direct-sessions) a peer sees it at behind such an interface. A
-host whose global unicast and private addresses are all on excluded interfaces
-gets no direct session through a NAT, and in a family where they all are it asks
-no peer. Where another interface has one, an attempt can still name no public
+[public address](#direct-sessions) a peer sees it at behind such an interface,
+or behind an address that such an interface shares with another one. A host
+whose global unicast and private addresses are all on excluded interfaces gets
+no direct session through a NAT, and in a family where they all are it asks no
+peer. Where another interface has one, an attempt can still name no public
 address, since the peers it asks can all see the host behind the excluded
 interface. The first request of a dial that an attempt expects draws no answer
 where it comes in on such an interface, and it counts there as
