@@ -4,6 +4,7 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/netip"
@@ -15,6 +16,35 @@ import (
 // CapturedEntry is the selector of a cap.segment steer entry with capture, From
 // the zero prefix where the entry names none
 type CapturedEntry struct{ From, To netip.Prefix }
+
+// Captured holds the captured entries the tun steers, less those it is letting
+// go, and the number of the last change of them, which begins at 1
+type Captured struct {
+	Change  uint64
+	Entries []CapturedEntry
+}
+
+// CapturedState is one captured entry after the last pass that judged it. Fault
+// says why the kernel leads none of its packets into the tun, empty where it
+// leads them.
+type CapturedState struct {
+	CapturedEntry
+	Fault string
+}
+
+// routeTable is a routing table beside the mesh's, of which Routes lists the
+// routes of this reconciler alone
+type routeTable interface {
+	auditor
+	Routes() ([]Route, error)
+	AddRoute(Route) error
+	DelRoute(Route) error
+}
+
+// tabler is a platform with routing tables, which only linux is
+type tabler interface {
+	inTable(schema.TableID) routeTable
+}
 
 // SteerTable is the table that holds the tun's defaults for captured entries,
 // two past cap.table's own, or why this table can have none. cap.table.sourced
@@ -31,6 +61,14 @@ func (t Table) SteerTable() (schema.TableID, error) {
 	return schema.TableID(mesh + 2), nil
 }
 
+// captures reports whether the rules of a family lead a captured entry. On an
+// exit none does without the range of the host's new flows.
+func (v exitView) captures(family Family) bool {
+	return !slices.Contains(v.uncaptured, family) && (!v.anExit || v.ports != (Ports{})) && slices.ContainsFunc(v.captured, func(entry CapturedEntry) bool {
+		return familyOf(entry.To.Addr()) == family
+	})
+}
+
 // capturedRules is one family's rules from 5421 to 5428. They lead what the
 // host itself sends to the To of a captured entry into the table that holds the
 // tun's defaults, from the entry's From, or without one from each prefix of host
@@ -40,20 +78,17 @@ func (t Table) SteerTable() (schema.TableID, error) {
 // On an exit they lead only what ownFlowRules does, and nothing without the
 // range of the host's new flows.
 func capturedRules(family Family, host []netip.Prefix, exit exitView) []Rule {
-	if slices.Contains(exit.uncaptured, family) || exit.anExit && exit.ports == (Ports{}) {
+	if !exit.captures(family) {
 		return nil
 	}
 	ports := exit.ports
 	if !exit.anExit {
 		ports = Ports{}
 	}
-	var out []Rule
+	out := []Rule{{Family: family, Priority: priorityCapturedEnd, action: actionNop}}
 	for _, entry := range exit.captured {
 		if familyOf(entry.To.Addr()) != family {
 			continue
-		}
-		if out == nil {
-			out = []Rule{{Family: family, Priority: priorityCapturedEnd, action: actionNop}}
 		}
 		lead := hostLead{family: family, to: schema.PrefixFrom(entry.To), table: exit.steer,
 			past: priorityCapturedPast, sourced: priorityCapturedOwn, foreign: priorityCapturedForeign, unsourced: priorityCapturedUnsourced, end: priorityCapturedEnd}
@@ -74,4 +109,133 @@ func capturedRules(family Family, host []netip.Prefix, exit exitView) []Rule {
 // isCapturedRule reports whether rule stands at a priority of capturedRules
 func isCapturedRule(rule Rule) bool {
 	return rule.Priority >= priorityCapturedPast && rule.Priority <= priorityCapturedEnd
+}
+
+// readCaptured is Runtime.Captured as it answers now
+func (r *Reconciler) readCaptured() Captured {
+	if r.rt.Captured == nil {
+		return Captured{}
+	}
+	return r.rt.Captured()
+}
+
+// CaptureChanged wakes the loop for a pass over Runtime.Captured as it answers now
+func (r *Reconciler) CaptureChanged() { r.wakeReload() }
+
+// steerRoutes is the table of captured entries, nil where there can be none
+func (r *Reconciler) steerRoutes() routeTable {
+	if tables, ok := r.plat.(tabler); ok && r.steer == nil {
+		if id, err := r.table.SteerTable(); err == nil {
+			r.steer = tables.inTable(id)
+		}
+	}
+	return r.steer
+}
+
+// steeredIn is the default a captured entry of family takes
+func steeredIn(family Family) Route {
+	at := slices.IndexFunc(steeredDestinations[:], func(destination netip.Prefix) bool { return familyOf(destination.Addr()) == family })
+	return Route{Destination: steeredDestinations[at], Metric: routeMetric(steeredDestinations[at], false)}
+}
+
+// looksSteerUp reports whether a rule of rules leads family into the table of
+// captured entries
+func looksSteerUp(rules []Rule, family Family) bool {
+	return slices.ContainsFunc(rules, func(rule Rule) bool {
+		return rule.Family == family && isCapturedRule(rule) && rule.action == actionLookup
+	})
+}
+
+// bringSteer adds the default of each family exit captures an entry in, ahead
+// of the rules that look it up. It lists the table only while an entry is
+// captured, a rule of rules looks it up or a default of ours was in it last, and
+// steered then holds the defaults an earlier process left as well.
+func (r *Reconciler) bringSteer(rules []Rule, exit exitView) error {
+	concerned := func(family Family) bool {
+		return exit.captures(family) || slices.Contains(r.steered, family) || looksSteerUp(rules, family)
+	}
+	if !concerned(FamilyIPv4) && !concerned(FamilyIPv6) {
+		return nil
+	}
+	table := r.steerRoutes()
+	if table == nil {
+		return nil
+	}
+	held, err := table.Routes()
+	if err != nil {
+		return fmt.Errorf("list the routes of captured steer entries: %w", err)
+	}
+	r.steered = nil
+	var errs []error
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		route := steeredIn(family)
+		stands := slices.Contains(held, route)
+		if !stands && exit.captures(family) {
+			err := table.AddRoute(route)
+			// another writer holds the key, which the state of the entries tells
+			if stands = err == nil; !stands && !errors.Is(err, errRouteSkipped) {
+				errs = append(errs, fmt.Errorf("add the route %s of captured steer entries: %w", route, err))
+			}
+			r.changed = r.changed || stands
+		}
+		if stands {
+			r.steered = append(r.steered, family)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dropSteer deletes the default of each family that exit captures no entry in
+// and no rule of rules looks up any more
+func (r *Reconciler) dropSteer(rules []Rule, exit exitView) error {
+	var errs []error
+	r.steered = slices.DeleteFunc(slices.Clone(r.steered), func(family Family) bool {
+		if exit.captures(family) || looksSteerUp(rules, family) {
+			return false
+		}
+		if err := r.steer.DelRoute(steeredIn(family)); err != nil {
+			errs = append(errs, fmt.Errorf("delete the route %s of captured steer entries: %w", steeredIn(family), err))
+			return false
+		}
+		r.changed = true
+		return true
+	})
+	return errors.Join(errs...)
+}
+
+// capturedLeft reports whether v holds a rule of a captured entry that derived
+// does not, or cannot tell
+func capturedLeft(v *ruleView, derived []Rule) bool {
+	return v.broken || slices.ContainsFunc(v.rules, func(rule Rule) bool { return isCapturedRule(rule) && !slices.Contains(derived, rule) })
+}
+
+// capturedStates judges each of entries by the rules in v, for this node's own
+// prefixes and the pass's errors for the table and the ports
+func (r *Reconciler) capturedStates(entries []CapturedEntry, v *ruleView, own []netip.Prefix, exit exitView, tableErr, portsErr error) []CapturedState {
+	var out []CapturedState
+	for _, entry := range entries {
+		family := familyOf(entry.To.Addr())
+		alone := exit
+		alone.captured = []CapturedEntry{entry}
+		state := CapturedState{CapturedEntry: entry}
+		switch missing := slices.DeleteFunc(capturedRules(family, exit.host(family, r.rt.Overlay, own), alone), v.has); {
+		case tableErr != nil:
+			state.Fault = tableErr.Error()
+		case slices.Contains(exit.uncaptured, family):
+			state.Fault = fmt.Sprintf("the tun holds no %s address of the overlay", family)
+		case exit.anExit && exit.ports == (Ports{}):
+			state.Fault = "the range of the host's new flows is not known"
+			if portsErr != nil {
+				state.Fault = portsErr.Error()
+			}
+		case v.broken:
+			state.Fault = "the rules could not be listed"
+		case !slices.Contains(r.steered, family):
+			state.Fault = fmt.Sprintf("table %d lacks its %s default into the tun", exit.steer, family)
+		case len(missing) > 0:
+			state.Fault = "the kernel lacks rule " + ruleNames(missing[:1])
+		}
+		out = append(out, state)
+	}
+	return out
 }

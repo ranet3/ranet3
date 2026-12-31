@@ -305,9 +305,14 @@ type Runtime struct {
 	Sessions func() int
 	// LocalPorts reads the range of ports the host gives its new flows, which
 	// tells an exit's own from what its services answer (ownFlowRules). A pass
-	// asks it on a node that is an exit under cap.exit alone, and with nil such
-	// a node sends nothing over its path.
+	// asks it on a node that is an exit, under cap.exit or with a captured entry
+	// alone, and with nil such a node sends nothing over its path or by the entry.
 	LocalPorts func() (Ports, error)
+	// Captured reads the captured steer entries, from which alone a pass derives
+	// their rules, and CaptureChanged wakes the loop once it answers otherwise. An
+	// entry is in it only while the tun steers by it, so no rule leads a packet
+	// into a tun that does not know the entry. Nil reads none.
+	Captured func() Captured
 	// Sends reports where the live sessions send their underlay now, each
 	// with the source and interface its datagrams carry. Nil reports none
 	Sends func() []Send
@@ -864,6 +869,12 @@ type Reconciler struct {
 	fib      fibLooker
 	custody  custodian
 	sourcer  sourcer
+	// steer is the table of captured entries, opened by the first pass that needs
+	// it (steerRoutes), and steered each family whose default stands in it as the
+	// last listing and the writes since left it. Both belong to the reconcile
+	// goroutine.
+	steer   routeTable
+	steered []Family
 	// look is the platform's lookups, nil where it answers none, also set by
 	// use. lookups holds what the last pass whose batch answered found,
 	// lookFailed whether the last batch failed, and installed what the kernel
@@ -1111,7 +1122,10 @@ type Stats struct {
 	// of its kill switch already refuse the host's unbound traffic, empty
 	// where none do
 	SwitchWaiting string
-	Err           string
+	// Captured is each captured entry as this pass left it, nil where it judged
+	// none and on a platform without rules.
+	Captured []CapturedState
+	Err      string
 	// Stopped says a stopped pass, a withdrawal, recorded this, which holds
 	// none of what a start asks for: a start reads it as no pass of its own
 	// until the pass it wakes replaces it
@@ -1312,6 +1326,7 @@ func (r *Reconciler) use(plat platform) {
 	r.sw, _ = plat.(switcher)
 	r.custody, _ = plat.(custodian)
 	r.sourcer, _ = plat.(sourcer)
+	r.steer, r.steered = nil, nil
 }
 
 // Where names the space this reconciler owns, for an operator reading a log
@@ -2475,6 +2490,13 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	if judged {
 		exit, status = r.exitPass(held, snapshot, network)
 	}
+	captured := r.readCaptured()
+	var captureErr error
+	if judged && r.rules != nil && len(captured.Entries) > 0 {
+		if exit.steer, captureErr = r.table.SteerTable(); captureErr == nil {
+			exit.captured, exit.uncaptured, exit.anExit = captured.Entries, r.unaddressed(r.tun), r.exit()
+		}
+	}
 	var portsErr error
 	if exit.anExit && r.rules != nil {
 		exit.ports, portsErr = r.localPorts()
@@ -2610,10 +2632,22 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	exit.unheld = fallback == nil || !fallback.chained
 	// and an exit that leaves its path has that 5430 back only once the defaults are out
 	if !pathOnAnExit && r.rules != nil && r.exit() && slices.ContainsFunc(slices.Collect(maps.Keys(r.installed)), r.captures) {
-		own = nil
+		exit.ownWaits = true
 	}
-	var rulesErr error
+	var rulesErr, steerErr error
+	if rules != nil {
+		steerErr = r.bringSteer(rules.rules, exit)
+	}
 	report.RulesJudged, rulesErr = r.applyRules(rules, own, exit, judged)
+	if rules != nil && !rules.broken {
+		steerErr = errors.Join(steerErr, r.dropSteer(rules.rules, exit))
+	}
+	if judged && rules != nil {
+		if set := r.derived.Load(); set != nil && !capturedLeft(rules, *set) {
+			report.Captured = captured.Change
+		}
+		r.routePass.Captured = r.capturedStates(captured.Entries, rules, own, exit, captureErr, portsErr)
+	}
 	report.RuleError = exitFailure(rulesErr)
 	if judged && asked {
 		r.wordRules(fallback, rules, own, exit)
@@ -2621,7 +2655,8 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 		report.Switch, report.SwitchError = requestedSwitch(fallback, fallbackErr)
 	}
 	report.OtherError = appendFailure(report.OtherError, portsErr)
-	err = errors.Join(switchErr, addressErr, portsErr, routesErr, rulesErr, fallbackErr)
+	report.OtherError = appendFailure(report.OtherError, steerErr)
+	err = errors.Join(switchErr, addressErr, portsErr, routesErr, steerErr, rulesErr, fallbackErr)
 	unmirrored := err
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
@@ -2789,14 +2824,21 @@ func (r *Reconciler) audit() {
 	if !ok {
 		return
 	}
+	r.auditTable(uint32(r.table.ID), audit)
+	if id, err := r.table.SteerTable(); err == nil && len(r.readCaptured().Entries) > 0 && r.steerRoutes() != nil {
+		r.auditTable(uint32(id), r.steer)
+	}
+}
+
+func (r *Reconciler) auditTable(id uint32, audit auditor) {
 	// An install refuses a key another writer already holds, so sharing a table
 	// with another daemon means the routes it refuses are routes the mesh
 	// wanted.
 	if writers, err := audit.foreignWriters(); err != nil {
-		slog.Warn("kernel could not check the table for other writers", "err", err)
+		slog.Warn("kernel could not check the table for other writers", "table", id, "err", err)
 	} else if len(writers) > 0 {
 		slog.Warn("kernel is sharing its table with another routing protocol",
-			"table", uint32(r.table.ID), "protocols", strings.Join(writers, ", "),
+			"table", id, "protocols", strings.Join(writers, ", "),
 			"detail", "an install refuses a key another writer already holds, so where both write a prefix the one that wrote it first keeps it",
 			"fix", "give this reconciler a table of its own")
 	}
@@ -4052,9 +4094,17 @@ func (r *Reconciler) withdraw(cause error) error {
 	}
 	r.report(nil)
 	r.reportExit(nil)
+	// what an earlier process left in the table of captured entries is read while a rule still tells of it
+	steerErr := r.bringSteer(listed, exitView{})
 	kept, rules, added, errs := r.withdrawRules(cause, listed, listErr)
 	if sourcedErr != nil {
 		errs = append(errs, sourcedErr)
+	}
+	if !r.routePass.HeldUnknown {
+		steerErr = errors.Join(steerErr, r.dropSteer(r.standing, exitView{}))
+	}
+	if steerErr != nil {
+		errs = append(errs, steerErr)
 	}
 	if switchErr != nil {
 		// ahead of the others, since the command shows the first line of an error alone

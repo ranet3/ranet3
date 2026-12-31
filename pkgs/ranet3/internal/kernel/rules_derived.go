@@ -87,12 +87,7 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 			Rule{Family: family, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)},
 			Rule{Family: family, Priority: priorityMesh, Table: id, suppress: SuppressUpTo(floor - 1)},
 		)
-		mine := outermost(familyPrefixes(family, own))
-		host := mine
-		if exit.anExit {
-			// the prefixes outside go ahead of outermost, since one may hold an address of the overlay
-			host = outermost(slices.DeleteFunc(familyPrefixes(family, own), func(prefix netip.Prefix) bool { return !schema.InsideOverlay(prefix, overlay) }))
-		}
+		host := exit.host(family, overlay, own)
 		out = append(out, capturedRules(family, host, exit)...)
 		if exit.on && exit.anExit {
 			if exit.ports != (Ports{}) && !slices.Contains(exit.unaddressed, family) {
@@ -100,8 +95,10 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 			}
 			continue
 		}
-		for _, prefix := range mine {
-			out = append(out, Rule{Family: family, Priority: priorityOwn, From: schema.PrefixFrom(prefix), Table: id})
+		if !exit.ownWaits {
+			for _, prefix := range outermost(familyPrefixes(family, own)) {
+				out = append(out, Rule{Family: family, Priority: priorityOwn, From: schema.PrefixFrom(prefix), Table: id})
+			}
 		}
 		if !exit.on {
 			continue
@@ -396,6 +393,8 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // (the switch's chains do not hold). lan lists the additional LAN prefixes.
 // anExit is a node that is an exit itself, and ports the range of the host's
 // new flows there, the zero value where it could not be read.
+// ownWaits holds back 5430 on an exit that left its path while a default is
+// still in the mesh's table.
 // captured is the captured steer entries, steer the table their rules look up,
 // and uncaptured each family they get no rule in, since the tun holds no overlay
 // address of it, all three whatever the mode.
@@ -412,9 +411,21 @@ type exitView struct {
 	unheld      bool
 	anExit      bool
 	ports       Ports
+	ownWaits    bool
 	captured    []CapturedEntry
 	steer       schema.TableID
 	uncaptured  []Family
+}
+
+// host is one family's prefixes of own that the rules for the host's sends
+// name as a source, on an exit those inside the overlay alone
+func (v exitView) host(family Family, overlay []schema.Prefix, own []netip.Prefix) []netip.Prefix {
+	prefixes := familyPrefixes(family, own)
+	if v.anExit {
+		// ahead of outermost, since a prefix outside may hold an address of the overlay
+		prefixes = slices.DeleteFunc(prefixes, func(prefix netip.Prefix) bool { return !schema.InsideOverlay(prefix, overlay) })
+	}
+	return outermost(prefixes)
 }
 
 // thrown is the destination of each throw of the mirror's desired routes that

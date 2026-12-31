@@ -114,6 +114,7 @@ var (
 	_ hostScoper  = (*netlinkPlatform)(nil)
 	_ looker      = (*netlinkPlatform)(nil)
 	_ sourcer     = (*netlinkPlatform)(nil)
+	_ tabler      = (*netlinkPlatform)(nil)
 )
 
 func (p *netlinkPlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
