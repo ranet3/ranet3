@@ -125,6 +125,24 @@ jobs:
           INPUT_SET: ${{ inputs.set }}
           SWEEP: ${{ needs.Sweeps.outputs.sweep }}
         run: nix shell --inputs-from . nixpkgs#nushell --command nu checks/benchmark/revisions.nu | tee -a "$GITHUB_OUTPUT"
+      # no benchmark, and here since no other job has the base of a pull request at hand
+      - name: Old Keys
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ steps.revisions.outputs.base }}
+          HEAD: ${{ steps.revisions.outputs.head }}
+          LIST: pkgs/ranet3/cmd/ranet3/testdata/oldkeys.txt
+        run: |
+          there="$(git ls-tree --name-only "$BASE" -- "$LIST")"
+          if [ -z "$there" ]; then
+            echo "::notice::the base has no $LIST, so nothing is compared with it"
+            exit 0
+          fi
+          added="$(git diff --text --no-ext-diff --unified=0 "$BASE" "$HEAD" -- "$LIST" | sed -n 's/^+\([^+]\)/\1/p')"
+          if [ -n "$added" ]; then
+            echo "::error::$LIST takes no new line, and this change adds ${added//$'\n'/ }"
+            exit 1
+          fi
       - name: Nothing To Compare
         if: steps.revisions.outputs.same == 'true'
         run: echo "::notice::the base and the head are one commit, so nothing is compared"

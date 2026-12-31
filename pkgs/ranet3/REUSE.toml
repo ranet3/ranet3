@@ -28,7 +28,12 @@ SPDX-FileCopyrightText = "2026 Yifei Sun"
 SPDX-License-Identifier = "FSL-1.1-ALv2"
 
 [[annotations]]
-path = ["examples/config.json", "gomod2nix.toml", "version.txt"]
+path = [
+  "cmd/ranet3/testdata/oldkeys.txt",
+  "examples/config.json",
+  "gomod2nix.toml",
+  "version.txt",
+]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Yifei Sun"
 SPDX-License-Identifier = "FSL-1.1-ALv2"
