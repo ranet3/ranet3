@@ -115,6 +115,48 @@ func TestDemandLeadsToADirectSession(t *testing.T) {
 	}
 }
 
+// two nodes whose one key is of an ML-DSA set get a session under lists of that set, one hybrid and one cipher alone, with pq.sig and pq.kex required
+// the exchange and the handshake on the link go by the same lists, so neither can run anything else
+func TestMLDSAKeysAloneLeadToADirectSession(t *testing.T) {
+	const kex = "x25519+mlkem768"
+	for _, test := range []struct {
+		set    trustdoc.DeviceAlgorithm
+		cipher string
+	}{{trustdoc.MLDSA44, "aes256gcm"}, {trustdoc.MLDSA65, "chacha20poly1305"}, {trustdoc.MLDSA87, "aes256gcm"}} {
+		info, err := test.set.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(info.Name, bubble.Run(func(t *testing.T) {
+			specs := nodeSpecs(2)
+			for i := range specs {
+				key, _ := localMLDSAAuthority(t, test.set, byte(i+1))
+				specs[i].keys = []trustdoc.DeviceSigner{{Algorithm: test.set, Key: key}}
+				specs[i].crypto = &ike.Crypto{
+					IKE: ike.IKESuites{Cipher: []string{test.cipher}, Kex: []string{kex}, Sig: []string{info.Name}, PQ: ike.PQPolicy{Kex: "required", Sig: "required"}},
+					ESP: ike.ESPSuites{Cipher: []string{test.cipher}},
+				}
+			}
+			m := newDirectMesh(t, specs...)
+			near, far := m.nodes[0], m.nodes[1]
+			m.runs(t)
+			near.wants(far.in6())
+			at, answered := paired(t, near, far)
+			for _, live := range []*liveSession{at, answered} {
+				if local, remote := live.session.Auth(); local != test.set || remote != test.set {
+					t.Errorf("%s proved itself under %v and its peer under %v, want %s", live.local, local, remote, info.Name)
+				}
+				if suite := live.session.Suite(); suite.IKECipher != test.cipher || suite.IKEKex != kex || suite.ESPCipher != test.cipher {
+					t.Errorf("%s runs %s and %s, want %s with %s", live.local, suite.IKE(), suite.ESP(), test.cipher, kex)
+				}
+			}
+			for _, n := range m.nodes {
+				n.left(t)
+			}
+		}))
+	}
+}
+
 // the messages of an exchange go through the session of the ordinary route, whose lookup takes the set's mu, so nothing may send one with that held
 func TestAttemptGoesThroughTheSessionOfTheOrdinaryRoute(t *testing.T) {
 	m := newDirectMesh(t, nodeSpecs(2)...)
