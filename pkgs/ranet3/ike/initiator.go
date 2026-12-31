@@ -229,6 +229,8 @@ type Session struct {
 	childGeneration uint64
 	// pendingChildSPI owns the mux route until the local exchange installs or releases it
 	pendingChildSPI uint32
+	// bareRekey marks a peer's Delete that took the last Child SA while this end's request for the next is open, set and read on Run's goroutine
+	bareRekey bool
 	// childKex is the kex entry of the key exchanges whose secrets keyed the Child SA holding its SPI
 	childKex  keyedEntry
 	withdrawn []uint32

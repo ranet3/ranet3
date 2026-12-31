@@ -84,6 +84,8 @@ type pendingRequest struct {
 	deadline time.Time
 	// reasked marks the send a spent liveness check took for a peer heard after its last send
 	reasked bool
+	// restarted marks a rekey's request whose schedule started over at the peer's Delete of the Child SA it replaces
+	restarted bool
 }
 
 type rekeySchedule struct {
@@ -634,6 +636,7 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			replace(ErrPQUnmet, sa, suite)
 			return nil, nil
 		}
+		s.cutRetiring(lists)
 		child, ikeSA, prf := s.unlistedBy(lists)
 		// no rekey changes the PRF
 		if prf {
@@ -727,6 +730,10 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			if schedule, err := resuite(); err != nil {
 				fail(schedule, err)
 			}
+		}
+		if s.bareRekey {
+			s.bareRekey = false
+			s.restartRekey(pending)
 		}
 		select {
 		case result := <-rekeyResult:
@@ -1295,6 +1302,18 @@ func (s *Session) sendPending(pending *pendingRequest) {
 	again, err := s.retransmit(&pending.transmission, pending.beginSend(s, s.mux.SendIKE))
 	s.counted(pending, again, true)
 	s.noteSend(err)
+}
+
+// restartRekey sends pending at once and starts its schedule over, once for each request, where it is a Child SA's with the sends of a whole schedule left
+// the peer deleted the Child SA it replaces, so this end has none to send on until the answer comes
+// RFC 7296 section 2.4: "To be a good network citizen, retransmission times MUST increase exponentially to avoid flooding the network and making an existing congestion situation worse."
+// beside a new cut the peer's Delete of the last Child SA alone starts them over, and the sends stay within those of one request
+func (s *Session) restartRekey(pending *pendingRequest) {
+	if pending == nil || pending.exchange != CREATE_CHILD_SA || pending.restarted || pending.sent+maxRetransmits > maxRetransmitsWhileBusy {
+		return
+	}
+	pending.attempts, pending.restarted = 0, true
+	s.sendPending(pending)
 }
 
 // counted charges one send of pending and restarts the timer for a scheduled send or a new cut

@@ -63,7 +63,10 @@ const (
 	// the peer's packets sent before it switched still arrive under the replaced Child SA
 	childRetireDelay = 5 * time.Second
 	// a replaced Child SA refuses every rekey until the peer's Delete, which RFC 7296 section 2.8 cannot make a peer send
-	retirementDeadline = 30 * time.Second
+	// a peer whose answer was lost still sends on that SA alone, and sends its rekey again 62 and 94 seconds after the first time, so the wait outlasts those
+	retirementDeadline = 2 * time.Minute
+	// unlistedDeadline is that wait where this end's lists leave the replaced Child SA out or its replacement has other transforms
+	unlistedDeadline = 30 * time.Second
 	// while a simultaneous rekey's candidate is held beside the current IKE SA, a peer's IKE SA rekey is refused, as while a replaced Child SA awaits its Delete
 	// it exceeds the retransmission budget of an exchange the peer does not answer, so a Delete still in flight finds its SA
 	retainedContextDeadline = 2 * time.Minute

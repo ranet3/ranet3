@@ -236,7 +236,9 @@ func (s *Session) restoreReplacedLocked() bool {
 // section 2.25.1: "If a peer receives a request to close a Child SA that does not exist, it SHOULD reply without a Delete payload."
 // so the SA retires whatever comes back, and a peer that does not answer leaves nothing to wait for
 func (s *Session) deleteOverdueChild(child ChildSA) {
-	slog.Warn("ike deleting a replaced Child SA the peer never deleted", "spi", child.LocalSPI, "after", retirementDeadline)
+	// the wait began at the install of its replacement
+	replaced, _ := s.childEstablishedAt()
+	slog.Warn("ike deleting a replaced Child SA the peer never deleted", "spi", child.LocalSPI, "after", time.Since(replaced).Round(time.Millisecond))
 	spi := binary.BigEndian.AppendUint32(nil, child.LocalSPI)
 	if answer, err := s.request(INFORMATIONAL, []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{spi}})}}); err != nil {
 		slog.Warn("ike could not delete a replaced Child SA the peer never deleted", "spi", child.LocalSPI, "err", err)
@@ -297,6 +299,24 @@ func (s *Session) expireChild(now time.Time) error {
 		s.emit("ike.sa.expired", slog.String("sa", "child"), slog.String("spi_in", fmt.Sprintf("%08x", spi)), slog.String("spi_out", fmt.Sprintf("%08x", sa.child.RemoteSPI)))
 	}
 	return nil
+}
+
+// cutRetiring holds the wait for the peer's Delete of a replaced Child SA to unlistedDeadline from its replacement's install where this end's lists leave the SA out or the replacement has other transforms
+// a rekey between two RANet3 ends keeps the transforms while both ends' lists hold them, so others tell of the peer's lists
+// a peer of another make that changes them by itself gets the shorter wait too
+func (s *Session) cutRetiring(lists Suites) {
+	s.childMu.Lock()
+	defer s.childMu.Unlock()
+	if s.suites == nil || s.retiring.LocalSPI == 0 {
+		return
+	}
+	kept := wireCipher(s.child) == wireCipher(s.retiring) && s.childEntryLocked() == s.retiringKex.entry
+	if kept && lists.holdsChild(s.retiring, s.retiringKex.entry) {
+		return
+	}
+	if by := s.childEstablished.Add(unlistedDeadline); by.Before(s.retiringBy) {
+		s.retiringBy = by
+	}
 }
 
 // ChildSequenceSpent tells the session that the outbound SA of the Child SA whose inbound SPI is spi and whose serial is serial has no sequence number left, and never blocks
@@ -517,6 +537,7 @@ func (s *Session) deleteChildren(remoteSPIs []uint32) ([]uint32, error) {
 			return localSPIs, err
 		}
 		localSPIs = append(localSPIs, child.LocalSPI)
+		s.bareRekey = s.bareRekey || child == &s.child && s.pendingChildSPI != 0
 		*child = ChildSA{}
 	}
 	return localSPIs, nil

@@ -244,6 +244,8 @@ type outboundCase struct {
 	seed      func(asker, answerer *Session)
 	// watch sees the header of each IKE message the relay takes, and whether the asking end sent it
 	watch func(fromAsker bool, h *Header)
+	// lose names more IKE messages the relay loses, asked once for each it takes
+	lose func(fromAsker bool, h *Header) bool
 	// hold delays delivery of one relay datagram until its channel is released
 	hold func(fromAsker bool, h *Header) <-chan struct{}
 }
@@ -278,6 +280,9 @@ func dialOutbound(t *testing.T, c outboundCase) *outboundPair {
 			defer mu.Unlock()
 			if c.watch != nil {
 				c.watch(fromAsker, h)
+			}
+			if c.lose != nil && c.lose(fromAsker, h) {
+				return true
 			}
 			switch {
 			case fromAsker && h.ExchangeType == CREATE_CHILD_SA && !h.IsResponse():
@@ -438,7 +443,7 @@ func delayedRelay(t *testing.T, responderPort int, delay time.Duration, lose fun
 // outboundDelay is the relay's one-way delay in the outbound tests, and rekeyAnswered bounds how long a rekey of theirs takes in the bubble, its lost sends and their resends included
 const (
 	outboundDelay = 10 * time.Millisecond
-	rekeyAnswered = 2 * time.Minute
+	rekeyAnswered = retirementDeadline + 2*time.Minute
 	// outboundLifetime is the answering end's Child SA lifetime in the tests the replaced SA's lifetime ends, and rekeyAhead how long before it the asking end rekeys
 	outboundLifetime = 3 * time.Second
 	rekeyAhead       = time.Second
