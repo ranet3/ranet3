@@ -49,7 +49,7 @@ const watchGroups = unix.RTMGRP_LINK | unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV
 
 // hostWakes takes a notification that can change what hostReader reads
 // a route outside main, which holds the reconciler's own table whenever that is another one, and anything on the mesh's device never wakes it
-// nor does a route that is no default, since the read looks at no other and main may hold a full table
+// nor does a route that is neither a default nor a neighborsRoute, since the read looks at no other and main may hold a full table
 // a main default with a hop that does not read wakes it, since that hop may name any device
 func hostWakes(mesh uint32) func(netlink.Message) bool {
 	return func(message netlink.Message) bool {
@@ -59,6 +59,9 @@ func hostWakes(mesh uint32) func(netlink.Message) bool {
 		case unix.RTM_NEWADDR, unix.RTM_DELADDR:
 			return len(message.Data) >= unix.SizeofIfAddrmsg && outsideMesh(binary.NativeEndian.Uint32(message.Data[4:]), mesh)
 		case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
+			if index, _ := neighborsRoute(message, mesh); index != 0 {
+				return true
+			}
 			if len(message.Data) < unix.SizeofRtMsg || message.Data[1] != 0 {
 				return false
 			}
@@ -103,6 +106,7 @@ func (h hostReader) read() (NetworkState, error) {
 			return NetworkState{}, fmt.Errorf("kernel: dump the main table: %w", err)
 		}
 		family.out.Links = upAddresses(addresses, family.af, up)
+		addOnLink(family.out.Links, routes, h.mesh)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
 	}
@@ -180,6 +184,46 @@ func upAddresses(replies []netlink.Message, family uint8, up map[uint32]string) 
 	}
 	slices.SortFunc(out, func(a, b Link) int { return strings.Compare(a.Name, b.Name) })
 	return out
+}
+
+// addOnLink gives links their OnLink by a dump of main, for each host address the longest neighborsRoute of its link that holds it
+// an address from DHCPv6 is a host, and the network it is on comes from a router alone, RFC 5942 section 4
+func addOnLink(links []Link, routes []netlink.Message, mesh uint32) {
+	networks := make(map[int][]netip.Prefix)
+	for _, route := range routes {
+		if index, network := neighborsRoute(route, mesh); index != 0 {
+			networks[int(index)] = append(networks[int(index)], network)
+		}
+	}
+	for i := range links {
+		for _, prefix := range links[i].Prefixes {
+			longest := 0
+			for _, network := range networks[links[i].Index] {
+				if prefix.IsSingleIP() && network.Contains(prefix.Addr()) {
+					longest = max(longest, network.Bits())
+				}
+			}
+			if longest > 0 {
+				links[i].OnLink = append(links[i].OnLink, netip.PrefixFrom(prefix.Addr(), longest))
+			}
+		}
+	}
+}
+
+// neighborsRoute is the link and the network of an IPv6 route of main to a link's neighbors, and index 0 for any other route
+// it is unicast, for every source, leaves by a live link outside the mesh without a gateway, and is neither a default nor a host
+func neighborsRoute(route netlink.Message, mesh uint32) (uint32, netip.Prefix) {
+	if len(route.Data) < unix.SizeofRtMsg || route.Data[0] != unix.AF_INET6 || route.Data[1] == 0 || route.Data[1] >= 128 || route.Data[2] != 0 ||
+		route.Data[7] != unix.RTN_UNICAST || notificationTable(route) != unix.RT_TABLE_MAIN {
+		return 0, netip.Prefix{}
+	}
+	index, gateway := routeHop(route, mesh)
+	for attr, value := range route.Attributes(unix.SizeofRtMsg) {
+		if network, ok := addressFromBytes(value); attr == unix.RTA_DST && ok && !gateway.IsValid() {
+			return index, netip.PrefixFrom(network, int(route.Data[1]))
+		}
+	}
+	return 0, netip.Prefix{}
 }
 
 // upDefault is the default of one family a dump of main holds leaving by a link in up, the one of lowest metric where there are several

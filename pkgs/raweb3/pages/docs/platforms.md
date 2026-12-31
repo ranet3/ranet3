@@ -369,8 +369,9 @@ a warning, and the failures after it at debug until a send goes out again.
 
 A node also watches the host's network, so it does not wait for a liveness
 deadline to find a moved path. On Linux it follows the link, address and route
-notifications of rtnetlink, keeping only defaults in `main`. On macOS it follows
-the route, address and link messages of the
+notifications of rtnetlink. Of the routes it keeps only those in `main`, the
+defaults and each IPv6 route that reaches a network on a link without a gateway.
+On macOS it follows the route, address and link messages of the
 [routing socket](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/net/rtsock.c#L1610),
 and beside them the kernel's
 [network events](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/net/net_kev.h#L34)
@@ -382,8 +383,14 @@ its interface and gateway, the global unicast addresses of the interfaces that
 are up, and each link that is up, the loopback among them, with its index, its
 prefixes and point-to-point far ends. An IPv6 address counts once duplicate
 address detection ends, and never where detection found it duplicated. On Linux
-a far end counts as the network the kernel routes by it. On macOS a far end, and
-an IPv4 address on a point-to-point link or the loopback, count as hosts
+a far end counts as the network the kernel routes by it. There the watch also
+reads the network of each IPv6 address held as a `/128`, as DHCPv6 gives one.
+That is the longest one holding the address that `main` reaches over the same
+link without a gateway. [Direct sessions](routing.md#direct-sessions) alone use
+it. The kill switch, the exit rules and the carve-outs still count such an
+address as a host, since any router of the link can announce a network there. On
+macOS a far end, and an IPv4 address on a point-to-point link or the loopback,
+count as hosts
 ([`in_ifinit`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/in.c#L1787)).
 The mesh's own device is left out of all three, so the reconciler's writes to
 its table and to the tun never count. When the default or an address differs

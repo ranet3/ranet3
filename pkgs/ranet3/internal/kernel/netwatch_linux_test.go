@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // otherTable is a table another routing daemon writes, the reconciler's own among them when it is not main
@@ -39,10 +41,13 @@ func hostAddrMessage(index uint32, prefix netip.Prefix) []byte {
 	return netlink.PutAttr(body, unix.IFA_ADDRESS, netlink.AddressBytes(prefix.Addr()))
 }
 
-// hostRouteMessage is the RTM_NEWROUTE or RTM_DELROUTE body of one IPv4 route out of one device, through gateway where it is valid
+// hostRouteMessage is the RTM_NEWROUTE or RTM_DELROUTE body of one route out of one device, through gateway where it is valid
 func hostRouteMessage(table, index uint32, destination netip.Prefix, gateway netip.Addr) []byte {
 	body := make([]byte, unix.SizeofRtMsg)
 	body[0] = unix.AF_INET
+	if destination.Addr().Is6() {
+		body[0] = unix.AF_INET6
+	}
 	body[1] = uint8(destination.Bits())
 	body[5] = unix.RTPROT_BOOT
 	body[6] = unix.RT_SCOPE_LINK
@@ -58,8 +63,8 @@ func hostRouteMessage(table, index uint32, destination netip.Prefix, gateway net
 	return netlink.PutAttrU32(body, unix.RTA_OIF, index)
 }
 
-// the watch wakes on a link, an address or a main table default outside the mesh's device
-// another table, a route that is no default and the mesh's own device never wake it
+// the watch wakes on a link, an address, a main table default or a main table route to a link's IPv6 neighbors outside the mesh's device
+// another table, any other route and the mesh's own device never wake it
 // a main default with a hop that does not read wakes it, whatever device its first hop names
 func TestHostWakesOutsideTheMeshAndOtherTables(t *testing.T) {
 	const uplink, mesh = 2, 9
@@ -82,6 +87,12 @@ func TestHostWakesOutsideTheMeshAndOtherTables(t *testing.T) {
 		"a main default out of the mesh":       {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, mesh, prefix("0.0.0.0/0"), netip.Addr{})}, mesh, false},
 		"a default in another table":           {netlink.Message{Kind: unix.RTM_DELROUTE, Data: hostRouteMessage(otherTable, uplink, prefix("0.0.0.0/0"), netip.Addr{})}, mesh, false},
 		"a main default on a node without one": {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, mesh, prefix("0.0.0.0/0"), netip.Addr{})}, 0, true},
+		"a route to IPv6 neighbors":            {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, uplink, prefix("2001:db8::/64"), netip.Addr{})}, mesh, true},
+		"a route to IPv6 neighbors gone":       {netlink.Message{Kind: unix.RTM_DELROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, uplink, prefix("2001:db8::/64"), netip.Addr{})}, mesh, true},
+		"such a route out of the mesh":         {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, mesh, prefix("2001:db8::/64"), netip.Addr{})}, mesh, false},
+		"such a route in another table":        {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(otherTable, uplink, prefix("2001:db8::/64"), netip.Addr{})}, mesh, false},
+		"an IPv6 route through a gateway":      {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, uplink, prefix("2001:db8::/64"), netip.MustParseAddr("fe80::1"))}, mesh, false},
+		"an IPv6 route to a host":              {netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, uplink, prefix("2001:db8::5/128"), netip.Addr{})}, mesh, false},
 		"a rule":                               {netlink.Message{Kind: unix.RTM_DELRULE, Data: make([]byte, sizeofFibRuleHdr)}, mesh, false},
 		"a malformed main default on the mesh": {multipathDefault(nexthop(mesh, 0, netip.Addr{}), sizedHop(nexthop(uplink, 0, netip.Addr{}), 64)), mesh, true},
 	} {
@@ -127,7 +138,7 @@ func TestNetworkWatchInNetworkNamespace(t *testing.T) {
 	gateway := netip.MustParseAddr("192.0.2.1")
 	// the mesh's own default sits behind the uplink's, as an exit node's would in main
 	meshDefault := netlink.PutAttrU32(hostRouteMessage(unix.RT_TABLE_MAIN, mesh.index, prefix("0.0.0.0/0"), netip.Addr{}), unix.RTA_PRIORITY, 50)
-	// a main route that is no default wakes nothing
+	// an IPv4 main route that is no default wakes nothing
 	// the read the uplink default's removal costs meets the mesh's address and default, which no notification of their own reaches
 	uplinkRoute := hostRouteMessage(unix.RT_TABLE_MAIN, uplink.index, prefix("203.0.113.0/24"), netip.Addr{})
 	add, del := uint16(unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK), uint16(unix.NLM_F_ACK)
@@ -180,10 +191,11 @@ func TestNetworkWatchInNetworkNamespace(t *testing.T) {
 	}
 }
 
-// routeBurst is how many routes that are no default a test adds to main and deletes again
+// routeBurst is how many routes of each family that are no default a test adds to main and deletes again
 const routeBurst = 64
 
 // a burst of routes in main that are no default costs the watch no read, since a host may hold a full table there
+// an IPv6 route without a gateway does cost one (neighborsRoute), so those of the burst have one, as the routes of a full table do
 // a default in main still costs one and signals
 func TestNetworkWatchReadsNothingForMainRoutesThatAreNoDefault(t *testing.T) {
 	if os.Getuid() != 0 {
@@ -235,15 +247,19 @@ func TestNetworkWatchReadsNothingForMainRoutesThatAreNoDefault(t *testing.T) {
 		kind, flags uint16
 	}{{unix.RTM_NEWROUTE, add}, {unix.RTM_DELROUTE, del}} {
 		for i := range routeBurst {
-			route := hostRouteMessage(unix.RT_TABLE_MAIN, uplink.index, netip.PrefixFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), 32), netip.Addr{})
-			if _, err := conn.execute(kind.kind, kind.flags, route); err != nil {
-				t.Fatalf("route %d: %v", i, err)
+			for _, route := range [][]byte{
+				hostRouteMessage(unix.RT_TABLE_MAIN, uplink.index, netip.PrefixFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), 32), netip.Addr{}),
+				hostRouteMessage(unix.RT_TABLE_MAIN, uplink.index, netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, byte(i)}), 48), netip.MustParseAddr("fe80::1")),
+			} {
+				if _, err := conn.execute(kind.kind, kind.flags, route); err != nil {
+					t.Fatalf("route %d: %v", i, err)
+				}
 			}
 		}
 	}
 	time.Sleep(quietWindow)
 	if burst := reads.Load() - settled; burst != 0 {
-		t.Errorf("%d changes to routes in main that are no default cost %d read(s) of the host", 2*routeBurst, burst)
+		t.Errorf("%d changes to routes in main that are no default cost %d read(s) of the host", 4*routeBurst, burst)
 	}
 
 	if _, err := conn.execute(unix.RTM_NEWROUTE, add, hostRouteMessage(unix.RT_TABLE_MAIN, uplink.index, prefix("0.0.0.0/0"), netip.MustParseAddr("192.0.2.1"))); err != nil {
@@ -515,6 +531,27 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 	links("an IPv6 point-to-point address", change.After.IPv6.Links,
 		Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}})
 
+	// an address held as a host comes ahead of the route to its neighbors, as from DHCPv6
+	held := Link{Name: linkName, Index: int(link.index), Prefixes: []netip.Prefix{prefix("2001:db8::10/64"), prefix("2001:db8:5::1/64"), prefix("2001:db8:7::1/128")}, Peers: []netip.Prefix{prefix("2001:db8:6::/128")}}
+	if _, err := conn.execute(unix.RTM_NEWADDR, add, hostAddrMessage(link.index, prefix("2001:db8:7::1/128"))); err != nil {
+		t.Fatal(err)
+	}
+	change = next("an IPv6 host address")
+	links("an IPv6 host address", change.After.IPv6.Links, held)
+	neighbors := hostRouteMessage(unix.RT_TABLE_MAIN, link.index, prefix("2001:db8:7::/64"), netip.Addr{})
+	if _, err := conn.execute(unix.RTM_NEWROUTE, add, neighbors); err != nil {
+		t.Fatal(err)
+	}
+	covered := held
+	covered.OnLink = []netip.Prefix{prefix("2001:db8:7::1/64")}
+	change = next("a route to its neighbors")
+	links("a route to its neighbors", change.After.IPv6.Links, covered)
+	if _, err := conn.execute(unix.RTM_DELROUTE, unix.NLM_F_ACK, neighbors); err != nil {
+		t.Fatal(err)
+	}
+	change = next("the route to its neighbors gone")
+	links("the route to its neighbors gone", change.After.IPv6.Links, held)
+
 	body := make([]byte, unix.SizeofIfInfomsg)
 	binary.NativeEndian.PutUint32(body[4:], link.index)
 	if _, err := conn.execute(unix.RTM_DELLINK, unix.NLM_F_ACK, body); err != nil {
@@ -696,6 +733,108 @@ func TestReaderKeepsAddressesASocketCanSendFrom(t *testing.T) {
 	}
 	if got, want := linkAddresses(v6), addrs("2001:db8::5", "2001:db8:5::1"); !slices.Equal(got, want) {
 		t.Errorf("the reader takes IPv6's addresses as %v, want %v", got, want)
+	}
+}
+
+// neighborsMessage is the RTM_NEWROUTE of a route of main to the neighbors of the link at index
+func neighborsMessage(index uint32, network string) netlink.Message {
+	return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, index, prefix(network), netip.Addr{})}
+}
+
+// an IPv6 address held as a host is on the longest network main routes to its own link's neighbors, and an address under a network has no other one
+// no other route names a network, and IPv4 has none
+func TestReaderPutsAHostAddressOnItsNeighborsNetwork(t *testing.T) {
+	const uplink, bridge, mesh = 2, 4, 9
+	up := map[uint32]string{uplink: "eth0", bridge: "docker0"}
+	addr := netip.MustParseAddr
+	changed := func(change func(data []byte) []byte) netlink.Message {
+		message := neighborsMessage(uplink, "2001:db8::/64")
+		message.Data = change(message.Data)
+		return message
+	}
+	network := []netip.Prefix{prefix("2001:db8::5/64")}
+	for _, arm := range []struct {
+		name   string
+		routes []netlink.Message
+		onLink []netip.Prefix
+	}{
+		{"no route", nil, nil},
+		{"a route to the neighbors", []netlink.Message{neighborsMessage(uplink, "2001:db8::/64")}, network},
+		{"a shorter one ahead", []netlink.Message{neighborsMessage(uplink, "2001:db8::/48"), neighborsMessage(uplink, "2001:db8::/64")}, network},
+		{"a shorter one behind", []netlink.Message{neighborsMessage(uplink, "2001:db8::/64"), neighborsMessage(uplink, "2001:db8::/48")}, network},
+		{"another network", []netlink.Message{neighborsMessage(uplink, "2001:db8:2::/64")}, nil},
+		{"the network of an address that has its own", []netlink.Message{neighborsMessage(uplink, "2001:db8:1::/64")}, nil},
+		{"another link", []netlink.Message{neighborsMessage(bridge, "2001:db8::/64")}, nil},
+		{"the mesh", []netlink.Message{neighborsMessage(mesh, "2001:db8::/64")}, nil},
+		{"the host alone", []netlink.Message{neighborsMessage(uplink, "2001:db8::5/128")}, nil},
+		{"a default", []netlink.Message{neighborsMessage(uplink, "::/0")}, nil},
+		{"a gateway", []netlink.Message{{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(unix.RT_TABLE_MAIN, uplink, prefix("2001:db8::/64"), addr("fe80::1"))}}, nil},
+		{"another table", []netlink.Message{{Kind: unix.RTM_NEWROUTE, Data: hostRouteMessage(otherTable, uplink, prefix("2001:db8::/64"), netip.Addr{})}}, nil},
+		{"an unreachable network", []netlink.Message{changed(func(data []byte) []byte { data[7] = unix.RTN_UNREACHABLE; return data })}, nil},
+		{"a link without carrier", []netlink.Message{changed(func(data []byte) []byte {
+			binary.NativeEndian.PutUint32(data[8:], unix.RTNH_F_LINKDOWN)
+			return data
+		})}, nil},
+		{"one source alone", []netlink.Message{changed(func(data []byte) []byte {
+			data[2] = 64
+			return netlink.PutAttr(data, unix.RTA_SRC, netlink.AddressBytes(addr("2001:db8:1::")))
+		})}, nil},
+		{"a message shorter than its header", []netlink.Message{{Kind: unix.RTM_NEWROUTE, Data: make([]byte, unix.SizeofRtMsg-1)}}, nil},
+	} {
+		links := upAddresses([]netlink.Message{
+			addressMessage(uplink, netip.Addr{}, addr("2001:db8::5"), 128, 0, false),
+			addressMessage(uplink, netip.Addr{}, addr("2001:db8:1::5"), 64, 0, false),
+		}, unix.AF_INET6, up)
+		addOnLink(links, arm.routes, mesh)
+		want := []Link{{Name: "docker0", Index: bridge}, {Name: "eth0", Index: uplink, Prefixes: []netip.Prefix{prefix("2001:db8::5/128"), prefix("2001:db8:1::5/64")}, OnLink: arm.onLink}}
+		if !sameLinks(links, want) {
+			t.Errorf("%s: the links read %+v, want %+v", arm.name, links, want)
+		}
+		bare := slices.Clone(want)
+		bare[1].OnLink = nil
+		if change, moved := diffFamily(FamilyIPv6, NetworkFamily{Links: bare}, NetworkFamily{Links: links}); moved != (arm.onLink != nil) || change.PathMoved() {
+			t.Errorf("%s: the route signals a change: %t, and one of the path: %t", arm.name, moved, change.PathMoved())
+		}
+	}
+	links := upAddresses([]netlink.Message{addressMessage(uplink, addr("192.0.2.5"), addr("192.0.2.5"), 32, 0, false)}, unix.AF_INET, up)
+	addOnLink(links, []netlink.Message{neighborsMessage(uplink, "192.0.2.0/24")}, mesh)
+	if links[1].OnLink != nil {
+		t.Errorf("an IPv4 host address is on %v", links[1].OnLink)
+	}
+}
+
+// any router of a link can have main route a network there, so such a route moves no set of the kill switch, no exit rule and no carve-out
+func TestRouteToNeighborsMovesNoSetRuleOrCarveOut(t *testing.T) {
+	const uplink = 2
+	overlay := []schema.Prefix{schema.MustPrefix("fd00:9::/32")}
+	read := func(routes ...netlink.Message) NetworkState {
+		// one address outside the overlay, and one in it that a carve-out holds
+		links := upAddresses([]netlink.Message{
+			addressMessage(uplink, netip.Addr{}, netip.MustParseAddr("fd00:1::5"), 128, 0, false),
+			addressMessage(uplink, netip.Addr{}, netip.MustParseAddr("fd00:9:1::5"), 128, 0, false),
+		}, unix.AF_INET6, map[uint32]string{uplink: "eth0"})
+		addOnLink(links, routes, 0)
+		return NetworkState{IPv6: NetworkFamily{Addresses: linkAddresses(links), Links: links}}
+	}
+	without := read()
+	with := read(neighborsMessage(uplink, "fd00:1::/64"), neighborsMessage(uplink, "fd00:9:1::/64"))
+	if sameLinks(without.IPv6.Links, with.IPv6.Links) {
+		t.Fatal("the routes are not read")
+	}
+	for _, forwarded := range [][]string{nil, {"eth0"}} {
+		view := func(network NetworkState) exitView {
+			return exitView{on: true, fallback: true, network: network, forwarded: forwarded}
+		}
+		got, want := view(with).fallbackSetsOf("ranet3", overlay, nil, nil, nil), view(without).fallbackSetsOf("ranet3", overlay, nil, nil, nil)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("forwarding %v the kill switch has the sets\n%+v\nwant\n%+v", forwarded, got, want)
+		}
+		if got, want := derivedRules(DefaultTable, overlay, nil, view(with)), derivedRules(DefaultTable, overlay, nil, view(without)); !reflect.DeepEqual(got, want) {
+			t.Errorf("forwarding %v the exit rules are\n%+v\nwant\n%+v", forwarded, got, want)
+		}
+	}
+	if got, want := CarveOuts(with, overlay), CarveOuts(without, overlay); !slices.Equal(got, want) {
+		t.Errorf("the carve-outs are %v, want %v", got, want)
 	}
 }
 

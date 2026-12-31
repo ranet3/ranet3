@@ -652,6 +652,7 @@ func (d *direct) host() handoff.Host {
 }
 
 // whole is host by view, with the interfaces link.direct.exclude matches, which count as holders of an address too
+// an IPv6 address held as a host names no host there, and OnLink has it under the network of its link's neighbors
 func (d *direct) whole(view *servingState) handoff.Host {
 	network := d.client.networkState()
 	host := handoff.Host{
@@ -668,7 +669,7 @@ func (d *direct) whole(view *servingState) handoff.Host {
 		out := handoff.Family{Default: family.Default.Interface}
 		for _, link := range family.Links {
 			if _, ok := linkInterface(d.interfaceOf, link.Name); ok {
-				prefixes := slices.DeleteFunc(slices.Clone(link.Prefixes), func(prefix netip.Prefix) bool { return d.twiceHeld(family, prefix.Addr()) })
+				prefixes := slices.DeleteFunc(slices.Concat(link.Prefixes, link.OnLink), func(prefix netip.Prefix) bool { return d.twiceHeld(family, prefix.Addr()) })
 				out.Links = append(out.Links, handoff.Link{Name: link.Name, Prefixes: prefixes})
 			}
 		}
