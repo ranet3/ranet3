@@ -5,9 +5,12 @@ package transport
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +205,35 @@ func TestRequestNamesTheInterfaceItCameInOn(t *testing.T) {
 		if err := netlink.configure(elsewhere, []netip.Prefix{netip.PrefixFrom(moved.Addr(), moved.Addr().BitLen())}); err != nil {
 			t.Fatalf("give %s to the dummy link: %v", moved, err)
 		}
+		awaitLocalRoute(t, moved.Addr())
 		request("the dummy link")
+	}
+}
+
+// awaitLocalRoute returns once linux takes a datagram to address, which a link of this namespace was just given, as the host's own
+// linux answers the request for a new IPv6 address ahead of its local route, and a namespace that forwards nothing drops a datagram that comes in between
+func awaitLocalRoute(t *testing.T, address netip.Addr) {
+	t.Helper()
+	if address.Is4() {
+		return
+	}
+	host := fmt.Sprintf("%x 80 ", address.AsSlice())
+	for deadline := time.Now().Add(arrivalBudget); ; time.Sleep(pollInterval) {
+		routes, err := os.ReadFile("/proc/thread-self/net/ipv6_route")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(routes)) {
+			// a route's line ends with its flags and its link
+			if fields := strings.Fields(line); len(fields) == 10 && strings.HasPrefix(line, host) {
+				if flags, err := strconv.ParseUint(fields[8], 16, 32); err == nil && flags&unix.RTF_LOCAL != 0 {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("linux has no local route of %s after %s", address, arrivalBudget)
+		}
 	}
 }
 
