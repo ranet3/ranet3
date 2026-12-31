@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-30
+updated: 2026-12-31
 order: 40
 ---
 
@@ -241,10 +241,9 @@ The module refuses 5 configurations at evaluation:
 - `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
   which the daemon [refuses as well](configuration-reference.md#capexit).
 - `settings` that write `cap.exit` on an exit, which the daemon
-  [refuses as well](configuration-reference.md#capexit). A prefix as short as a
-  route that [counts as a default](routing.md#routes-that-count-as-a-default)
-  passes the module, and not the daemon, where the entries of `overlay` of its
-  family hold as many addresses as it does and leave part of it out.
+  [refuses as well](configuration-reference.md#capexit).
+  [What a switch does](#what-a-switch-does) gives the exits that pass the module
+  and not the daemon.
 - `openFirewall` with a `configFile` set by hand, because the module reads the
   port from `settings`.
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
@@ -388,9 +387,14 @@ describes.
 Both modules refuse `settings` that write `cap.exit.fallback = "none"` and no
 `cap.exit.default`, or `cap.exit` on an exit, at evaluation, with
 [the daemon's refusal](configuration-reference.md#capexit), so no switch begins.
-They do not read a `configFile` set by hand. The daemon refuses a reload to such
-a file and keeps the old configuration, but the next restart or reboot reads
-that file, and the node stays off the mesh until it is corrected.
+They do not read a `configFile` set by hand, and they can pass an exit by a
+prefix other than `0.0.0.0/0` and `::/0` that
+[counts as a default](routing.md#routes-that-count-as-a-default). That is one
+beside entries of `overlay` of its family that hold as many addresses as it does
+and leave part of it out, and one where it or an entry of `overlay` stands in a
+spelling they do not read. The daemon refuses a reload to such a file and keeps
+the old configuration, but the next restart or reboot reads that file, and the
+node stays off the mesh until it is corrected.
 
 A switch need not wait for kernel installation even when the command succeeds.
 If `ExecReload` receives a pending reply or loses the reply, match the file and
@@ -589,10 +593,9 @@ The module refuses 4 configurations at evaluation:
 - `settings` that write `cap.exit.fallback = "none"` and no `cap.exit.default`,
   which the daemon [refuses as well](configuration-reference.md#capexit).
 - `settings` that write `cap.exit` on an exit, which the daemon
-  [refuses as well](configuration-reference.md#capexit). A prefix as short as a
-  route that [counts as a default](routing.md#routes-that-count-as-a-default)
-  passes the module, and not the daemon, where the entries of `overlay` of its
-  family hold as many addresses as it does and leave part of it out.
+  [refuses as well](configuration-reference.md#capexit).
+  [What a switch does](#what-a-switch-does) gives the exits that pass the module
+  and not the daemon.
 - A `configFile` that names `/etc/ranet3/config.<extension>`, the path the
   module links it to.
 - `--control ""` in `extraArgs`, which leaves the activation's reload nothing to
