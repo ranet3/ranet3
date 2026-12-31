@@ -318,6 +318,8 @@ func TestInterfaceThatGoesAfterTheChoiceIsNoFailure(t *testing.T) {
 	for which, after := range []directStep{directSteps[stepQuestion+1], directSteps[stepQuestion]} {
 		t.Run([]string{"the end that asks", "the end that answers"}[which], bubble.Run(func(t *testing.T) {
 			m := newDirectMesh(t, nodeSpecs(2)...)
+			// so the end that answers has read its interfaces for its observers ahead of the question
+			m.flight = messageFlight
 			near, far, moves := m.nodes[0], m.nodes[1], m.nodes[which]
 			var arrived atomic.Bool
 			reads, interfaceOf := 0, moves.direct.interfaceOf
@@ -339,6 +341,8 @@ func TestInterfaceThatGoesAfterTheChoiceIsNoFailure(t *testing.T) {
 			})
 			m.runs(t)
 			near.wants(far.in6())
+			time.Sleep(time.Second)
+			synctest.Wait()
 			if reads != 3 || near.directWith(far.id) != nil {
 				t.Fatalf("the interface was read %d times, and a session is held: %t", reads, near.directWith(far.id) != nil)
 			}

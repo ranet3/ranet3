@@ -146,6 +146,8 @@ func TestExclusionAheadOfTheChoiceEndsTheAttempt(t *testing.T) {
 		t.Run([]string{"the end that asked", "the end that answers"}[which], bubble.Run(func(t *testing.T) {
 			m := newDirectMesh(t, nodeSpecs(2)...)
 			m.wire(t)
+			// so the end that answers has read its interfaces for its observers ahead of the question
+			m.flight = messageFlight
 			near, far, moves, other := m.nodes[0], m.nodes[1], m.nodes[which], m.nodes[1-which]
 			var comes atomic.Bool
 			moves.direct.interfaceOf = func(name string) (*net.Interface, error) {
