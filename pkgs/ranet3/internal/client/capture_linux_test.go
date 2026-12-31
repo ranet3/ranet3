@@ -402,7 +402,7 @@ func TestStatusTellsTheStateOfACapturedEntry(t *testing.T) {
 			t.Errorf("%s the status tells %+v, want %+v", when, got, want)
 		}
 	}
-	unjudged := control.CapturedEntry{State: control.CaptureOff, Reason: "no pass of the reconciler has judged it yet"}
+	unjudged := control.CapturedEntry{State: control.CaptureUnknown, Reason: "the reconciler is stopped or its last pass did not judge it"}
 	tells("ahead of a pass", unjudged, unjudged)
 	states = []kernel.CapturedState{{CapturedEntry: kernel.CapturedEntry{To: a}, Fault: "no address"}, {CapturedEntry: kernel.CapturedEntry{To: b}}}
 	down := control.CapturedEntry{State: control.CaptureRefused, Reason: captureVia + ", no route"}

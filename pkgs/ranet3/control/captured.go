@@ -24,7 +24,8 @@ const (
 	CaptureStopped CaptureState = "stopped"
 	// CaptureOff leaves them to the host's own routes.
 	CaptureOff CaptureState = "not captured"
-	// CaptureUnknown says that the host's routes could not be read.
+	// CaptureUnknown says that the host's routes could not be read, or that no
+	// running reconciler has judged the entry.
 	CaptureUnknown CaptureState = "unknown"
 )
 

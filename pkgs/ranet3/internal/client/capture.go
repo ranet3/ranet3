@@ -252,7 +252,7 @@ func (c *Client) capturedStatus(overlay []schema.Prefix) []control.CapturedEntry
 		case !enabled:
 			entry.State = control.CaptureStopped
 		case at < 0:
-			entry.State, entry.Reason = control.CaptureOff, "no pass of the reconciler has judged it yet"
+			entry.State, entry.Reason = control.CaptureUnknown, "the reconciler is stopped or its last pass did not judge it"
 		case states[at].Fault != "":
 			entry.State, entry.Reason = control.CaptureOff, states[at].Fault
 		case mainErr != nil:
