@@ -110,13 +110,14 @@ type doubt struct {
 
 // doubtEndpoint opens a doubt where source, which a fresh request on the current IKE SA came from, is another address of the peer's than the one the session keeps
 // an end that follows has source checked instead, and goes on at the address it sends to until that check is answered
+// a doubt that was open before the end followed still tells the last such source
 // a pinned session follows nobody either and opens none, since such a request is no sign that its peer moved
 // RFC 7296 section 2.23: "A host behind a NAT SHOULD NOT do this type of dynamic address update if a validated packet has different port and/or address values because it opens a possible DoS attack"
 // so the source of a request alone moves nothing, and Run asks the peer at the address it keeps
 // a request of this end's on the current IKE SA that is no liveness check and has had the maxRetransmits sends of its current cut is past a silent peer's sends
 // so with a doubt open it ends the session at its next deadline, with no check sent, unless its answer comes first
 func (s *Session) doubtEndpoint(source transport.Endpoint) {
-	if s.pinned || s.follows() || transport.SamePeer(source, s.mux.Endpoint()) {
+	if s.pinned || s.doubt == nil && s.follows() || transport.SamePeer(source, s.mux.Endpoint()) {
 		return
 	}
 	opens := s.doubt == nil
