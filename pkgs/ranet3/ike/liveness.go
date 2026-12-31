@@ -1618,7 +1618,8 @@ func (s *Session) dispatch(raw []byte, source transport.Endpoint, pending **pend
 	default:
 		s.followAnswer(source, check)
 	}
-	// the peer answered what this end sent to the address it keeps, wherever the answer came from
+	// the peer answered a request that went to the address this end keeps, wherever the answer came from
+	// a request goes to a candidate too while one waits, and its answer does not tell which of the two addresses it reached (RFC 4555 section 3.7)
 	if matching != nil && matching.doubt != nil && matching.doubt == s.doubt {
 		s.doubtEnded = arrived
 		s.endDoubt()
