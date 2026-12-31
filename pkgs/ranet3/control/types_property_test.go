@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,7 +75,7 @@ func prefixes() hegel.Generator[netip.Prefix] {
 // remembering to. A pointer is sometimes nil and a list sometimes empty, and an
 // empty list is drawn as nil: a field written with omitempty leaves an empty
 // one out, a reader gets nil back, and nothing reading it tells the two apart.
-func fill(tc hegel.TestCase, value reflect.Value) {
+func fill(tc *hegel.T, value reflect.Value) {
 	switch value.Type() {
 	case timeType:
 		value.Set(reflect.ValueOf(hegel.Draw(tc, instants())))
@@ -124,7 +125,11 @@ func fill(tc hegel.TestCase, value reflect.Value) {
 		}
 	case reflect.Struct:
 		for i := range value.NumField() {
-			if value.Type().Field(i).IsExported() {
+			if field := value.Type().Field(i); field.IsExported() {
+				// without a name in the tag the key is the Go name, which is never one lowercase word
+				if key, _, _ := strings.Cut(field.Tag.Get("json"), ","); key == "" && !field.Anonymous {
+					tc.Fatalf("%s.%s has no name in a json tag", value.Type(), field.Name)
+				}
 				fill(tc, value.Field(i))
 			}
 		}
