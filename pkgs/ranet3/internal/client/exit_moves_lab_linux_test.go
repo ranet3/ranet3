@@ -231,7 +231,8 @@ func (m exitMove) String() string {
 
 // check holds that no datagram left by the exit before the change once it was asked for, unless that is left for the uplink, none by the
 // new exit while the tun waited for it, and none past the tun where neither state leaves by the uplink. After the publication only the new
-// state's uplink carried, and it carried each kind of socket. One sent right before the change left by either exit, whenever it did
+// state's uplink carried, and it carried each kind of socket. One sent right before the change left by the exit before, or by the new one
+// once that was asked for
 func (m exitMove) check(t *testing.T, seen []exitSeen) {
 	t.Helper()
 	wrong, after := map[string]int{}, map[exitKind]int{}
@@ -243,7 +244,10 @@ func (m exitMove) check(t *testing.T, seen []exitSeen) {
 		if s.sent >= m.published {
 			after[s.exitKind]++
 		} else if s.sent < m.asked {
-			when, kernel, tun = "right before it", []exitState{m.from}, []exitState{m.from, m.to}
+			when, kernel, tun = "right before it", []exitState{m.from}, []exitState{m.from}
+			if s.captured >= m.asked {
+				tun = append(tun, m.to)
+			}
 		} else {
 			when, kernel = "while it went in", append(kernel, m.from)
 			if m.waits && s.sent < m.released {
@@ -256,7 +260,9 @@ func (m exitMove) check(t *testing.T, seen []exitSeen) {
 		allowed := leavesBy(s.exitKind, kernel, tun)
 		if (m.held || m.unsettled) && s.bound && s.sent < m.published {
 			// the other route's end leaves the family without a default until the next pass
-			allowed = append(allowed, m.to.bare)
+			if s.captured >= m.asked {
+				allowed = append(allowed, m.to.bare)
+			}
 			if s.sent < m.asked {
 				// that route is there right before the change
 				allowed = append(allowed, m.from.bare)
@@ -567,12 +573,13 @@ func (c exitChain) String() string {
 // while it is left for the uplink, between once its report can be read, and want once nothing was in its way
 // two requests for no exit in a row ask for the same, so the second is no move, and was carries on through it unless a pass failed
 // one of the two that asks for no exit has the tun send by the mesh's own default from follows on, between until want was asked for
-// that default is b but while the mesh has none of b's, and what left by a then left while the mesh had its own lead there, for auto as well
-// an entry of that record is stamped behind the write of its route, by eventLag at most, so a passes from eventLag ahead of a's entry on. Behind
-// b's entry nothing is added: b's route was written by then, so what left by a was sent no later than that, however late it reached the uplink
+// that default is b but while the mesh has none of b's, and what left by a or by b then left while the mesh had its own lead there, for auto as well
+// an entry of that record is stamped behind the write of its route, by eventLag at most, so each passes from eventLag ahead of its own entry on. Behind
+// the next entry nothing is added: that route was written by then, so what left by the one before was sent no later, however late it reached the uplink
 // from auto to a or to the list, what left by a ahead of its turn passes while auto still sends and that record is at a, as auto leaves by a too
 // past the tun it left only where the kernel stood on a table that says so, the first request's until a pass had run on the second's
-// what the overlay address sent may do that until the end, as the family can have no default in the mesh's table meanwhile
+// what the overlay address sent may do that until the end, by each state asked for before it left, as the family can have no default in the mesh's
+// table meanwhile
 func (c exitChain) check(t *testing.T, traffic *exitTraffic, seen []exitSeen) byRecord {
 	t.Helper()
 	wrong, own, passed := c.judge(traffic, seen)
@@ -617,9 +624,13 @@ func (c exitChain) judge(traffic *exitTraffic, seen []exitSeen) (wrong, own map[
 		case s.sent < cmp.Or(c.since, c.asked) || s.sent >= c.over:
 			continue
 		case s.sent < c.asked:
-			when, kernel, tun = "right before the first request", []exitState{c.prior, c.was}, []exitState{c.prior, c.want}
-			if c.how == "unread" {
+			when, kernel, tun = "right before the first request", []exitState{c.prior, c.was}, []exitState{c.prior}
+			// it can still be in the tun as each request is made, and leave as that says from then on
+			if c.how == "unread" && s.captured >= c.asked {
 				tun = append(tun, c.between)
+			}
+			if s.captured >= c.second {
+				tun = append(tun, c.want)
 			}
 		case s.sent >= c.published:
 			when, kernel, tun = "after it was in", []exitState{c.want}, []exitState{c.want}
@@ -643,27 +654,38 @@ func (c exitChain) judge(traffic *exitTraffic, seen []exitSeen) (wrong, own map[
 		if s.sent >= min(c.released, c.follows[1]) {
 			tun = append(tun, c.want)
 		}
-		allowed := leavesBy(s.exitKind, kernel, tun)
 		chosen := traffic.chose(s.family, s.sent, s.captured)
 		byMesh := func(state exitState) bool { return state.chosenByMesh(s.exitKind) }
-		follows := slices.ContainsFunc(tun, byMesh)
-		if follows {
+		// the record alone says what the mesh's own choice allows
+		allowed := leavesBy(s.exitKind, kernel, slices.DeleteFunc(slices.Clone(tun), byMesh))
+		if slices.ContainsFunc(tun, byMesh) {
 			passed.followed++
-		}
-		if s.place == "a" && !slices.Contains(allowed, "a") && follows {
-			toA := func(d exitDefault) bool { return d.by == "a" }
-			if slices.ContainsFunc(chosen, toA) {
-				allowed = append(allowed, "a")
-				if slices.ContainsFunc(traffic.chose(s.family, s.sent, s.sent), toA) {
+			if s.place == "a" && !slices.Contains(allowed, "a") {
+				toA := func(d exitDefault) bool { return d.by == "a" }
+				switch {
+				case !slices.ContainsFunc(chosen, toA):
+				case slices.ContainsFunc(traffic.chose(s.family, s.sent, s.sent), toA):
 					passed.atSend++
-				} else {
+				default:
 					passed.onWay, passed.longest = passed.onWay+1, max(passed.longest, s.captured-s.sent)
 				}
+				own[fmt.Sprintf("%s by a %s, the mesh's own default being %v", s.exitKind, when, chosen)]++
 			}
-			own[fmt.Sprintf("%s by a %s, the mesh's own default being %v", s.exitKind, when, chosen)]++
+			for _, d := range chosen {
+				if d.by != "" {
+					allowed = append(allowed, d.by)
+				}
+			}
 		}
 		if s.bound && s.sent < c.published {
-			for _, state := range []exitState{c.prior, c.was, c.between, c.want} {
+			asked := []exitState{c.prior, c.was}
+			if s.captured >= c.asked {
+				asked = append(asked, c.between)
+			}
+			if s.captured >= c.second {
+				asked = append(asked, c.want)
+			}
+			for _, state := range asked {
 				if state.bound == leafUplink || state.bare == leafUplink {
 					allowed = append(allowed, leafUplink)
 				}
@@ -739,6 +761,69 @@ func TestExitChainIsJudgedByTheRecordedDefault(t *testing.T) {
 			}
 			if !maps.Equal(got, want) {
 				t.Errorf("the datagrams by a count %v, want %v, those told as wrong under no name: %v", got, want, wrong)
+			}
+		})
+	}
+}
+
+// What follows the mesh may leave by b as well only while the recorded default of its own family led there, and what the overlay address sends may
+// leave by the uplink, or by a path chosen by name, for no request that had yet to be made as it left
+func TestExitChainAllowsNothingAheadOfItsTime(t *testing.T) {
+	states := map[string]exitState{}
+	for _, state := range exitStates() {
+		states[state.name] = state
+	}
+	const ms = time.Millisecond
+	const asked, second = 2000 * ms, 2300 * ms
+	const toA, toB, lag = 10 * time.Second, 12 * time.Second, 20 * ms
+	var both []exitDefault
+	for _, family := range []int{4, 6} {
+		both = append(both, exitDefault{family, 0, "b"}, exitDefault{family, toA, "a"}, exitDefault{family, toB, "b"})
+	}
+	each := []int{4, 6}
+	for _, c := range []struct {
+		name               string
+		was, between, want string
+		defaults           []exitDefault
+		sent, captured     time.Duration
+		place              string
+		// wrong lists the families whose datagrams are
+		wrong []int
+	}{
+		{"b while the record is at b", "held", "off", "auto", both, toA - time.Second, toA - time.Second + ms, "b", nil},
+		{"b while the record is at a", "held", "off", "auto", both, toA + time.Second, toA + time.Second + ms, "b", each},
+		{"b sent as a's entry begins", "held", "off", "auto", both, toA, toA + ms, "b", nil},
+		{"b captured 20 ms ahead of b's entry", "held", "off", "auto", both, toB - time.Second, toB - lag, "b", nil},
+		{"b captured ahead of that", "held", "off", "auto", both, toB - time.Second, toB - lag - ms, "b", each},
+		{"b without a record", "held", "off", "auto", nil, toA, toA + ms, "b", each},
+		{"b while the record of IPv6 alone is at a", "held", "off", "auto", []exitDefault{{4, 0, "b"}, {6, 0, "b"}, {6, toA, "a"}}, toA + time.Second, toA + time.Second + ms, "b", []int{6}},
+		{"b with no exit chosen while the record is at a", "a", "b", "none", both, toA + time.Second, toA + time.Second + ms, "b", each},
+		{"a path by name ahead of a first request for it", "a", "b", "held", both, asked - 100*ms, asked - ms, "b", each},
+		{"the path as that is made", "a", "b", "held", both, asked - 100*ms, asked, "b", nil},
+		{"a path by name ahead of a second request for it", "a", "held", "b", both, asked - 100*ms, second - ms, "b", each},
+		{"the path as that is made too", "a", "held", "b", both, asked - 100*ms, second, "b", nil},
+		{"the uplink ahead of a first request for none", "a", "none", "b", both, asked - 100*ms, asked - ms, leafUplink, each},
+		{"the uplink as that is made", "a", "none", "b", both, asked - 100*ms, asked, leafUplink, nil},
+		{"the uplink ahead of a second request for none", "a", "b", "none", both, second - 50*ms, second - ms, leafUplink, each},
+		{"the uplink as that is made", "a", "b", "none", both, second - 50*ms, second, leafUplink, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := exitChain{was: states[c.was], between: states[c.between], want: states[c.want], how: "unread", prior: states[c.was], since: ms,
+				asked: asked, first: 2100 * ms, shown: 2200 * ms, second: second, turned: 2400 * ms, taken: 2550 * ms, released: 2600 * ms,
+				published: 2700 * ms, over: 20 * time.Second, follows: [2]time.Duration{never, never}}
+			var seen []exitSeen
+			for _, family := range each {
+				seen = append(seen, exitSeen{exitKind: exitKind{family: family, bound: true}, sent: c.sent, captured: c.captured, place: c.place})
+			}
+			lines, _, _ := m.judge(&exitTraffic{defaults: c.defaults}, seen)
+			var wrong []int
+			for _, family := range each {
+				if slices.ContainsFunc(slices.Collect(maps.Keys(lines)), func(line string) bool { return strings.HasPrefix(line, fmt.Sprintf("IPv%d ", family)) }) {
+					wrong = append(wrong, family)
+				}
+			}
+			if !slices.Equal(wrong, c.wrong) {
+				t.Errorf("told as wrong: %v, want the families %v", lines, c.wrong)
 			}
 		})
 	}
@@ -1124,17 +1209,20 @@ func (lab *pathLab) learned(address netip.Addr) bool {
 	})
 }
 
-// lostDefault says that the leaf has learned no default of b's yet
+// lostDefault says that the leaf has learned no default of b's yet in one family at least, of whatever sources
 func (lab *pathLab) lostDefault() bool {
-	return !slices.ContainsFunc(lab.nodes[pathLeaf].client.Mesh.Routes.Debug(), func(line string) bool {
-		return strings.HasPrefix(line, "0.0.0.0/0 via example/"+lab.nodes[pathExitB].name+":")
+	routes := lab.nodes[pathLeaf].client.Mesh.Routes.Debug()
+	return slices.ContainsFunc([]string{"0.0.0.0/0 ", "::/0 "}, func(family string) bool {
+		return !slices.ContainsFunc(routes, func(line string) bool {
+			return strings.HasPrefix(line, family) && strings.Contains(line, " via example/"+lab.nodes[pathExitB].name+":")
+		})
 	})
 }
 
-// awaitDefault waits for b's default, ahead of which the mesh's own choice can be a
+// awaitDefault waits for b's default of each family, ahead of which the mesh's own choice can be a
 func (lab *pathLab) awaitDefault(t *testing.T) {
 	t.Helper()
-	waitFor(t, convergeBudget, "b's default", func() bool { return !lab.lostDefault() })
+	waitFor(t, convergeBudget, "b's defaults", func() bool { return !lab.lostDefault() })
 }
 
 // a is left for a file without cap.exit, and for one with no exit chosen, while the leaf's kernel hands each datagram to the tun 200 ms late,
