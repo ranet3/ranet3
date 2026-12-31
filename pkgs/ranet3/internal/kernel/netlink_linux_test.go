@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -523,6 +524,9 @@ const dumpedAddresses, interruptedDumps, churnBiteDumps = 512, 100, 1000
 func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("the real netlink path needs root on linux")
+	}
+	if runtime.NumCPU() == 1 {
+		t.Skip("on one CPU an address that comes and goes hardly ever interrupts a dump, so the test would prove nothing")
 	}
 	netnstest.EnterEmpty(t)
 	conn, err := dialNetlink()
