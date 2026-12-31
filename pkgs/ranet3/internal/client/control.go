@@ -53,6 +53,9 @@ func (c *Client) Status() control.Status {
 	for _, count := range c.refusals() {
 		refused += count
 	}
+	reconciler, routes := c.kernelWithResolvers(), c.Routes()
+	// the exit's stop, the disabled list and the down state are of one reading, so a verb meanwhile sets none against another
+	seen := c.seeExit()
 	return control.Status{
 		Version:      version.String(),
 		Node:         cfg.Node.String(),
@@ -72,8 +75,8 @@ func (c *Client) Status() control.Status {
 		ForwardsIPv4: forwardsV4,
 		ForwardsIPv6: forwardsV6,
 		Trust:        view.result.Status(cfg),
-		Kernel:       c.kernelWithResolvers(),
-		Exit:         c.requestedExit(c.Routes()),
+		Kernel:       reconciler,
+		Exit:         c.requestedStatus(seen, routes),
 		Egress:       c.exitStatus(),
 		Border:       c.borderStatus(),
 		Counts: control.Counts{
@@ -102,8 +105,8 @@ func (c *Client) Status() control.Status {
 		Steering:        c.Mesh.Steering().Entries(),
 		SegmentCounters: control.SegmentCounters(c.Mesh.SegmentCounters()),
 		Transit:         control.TransitCounters(c.Mesh.TransitCounters()),
-		Disabled:        c.disabledSubsystems(),
-		Down:            c.downStatus(),
+		Disabled:        seen.disabled,
+		Down:            seen.down,
 		Reload:          reload,
 	}
 }

@@ -36,6 +36,11 @@ import (
 // ledBoth is an exit that gets the host's traffic in both families
 var ledBoth = kernel.ExitLeads{IPv4: kernel.ExitLeadTUN, IPv6: kernel.ExitLeadTUN}
 
+// requestedExit is the exit of a new reading as a status shows it beside routes
+func (c *Client) requestedExit(routes []control.Route) control.ExitStatus {
+	return c.requestedStatus(c.seeExit(), routes)
+}
+
 // statusExit renders exit as ranet3 status does
 func statusExit(exit control.ExitStatus) string {
 	var out strings.Builder

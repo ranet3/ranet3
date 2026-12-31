@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,5 +106,51 @@ func TestStatusRendersTheExitsStatusFieldForField(t *testing.T) {
 	want.ConntrackCount, want.ConntrackMax = nil, nil
 	if got := c.exitStatus(); !reflect.DeepEqual(got, want) {
 		t.Errorf("an exit holding no rules renders\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// verbExit is an exit whose status runs verb first, as a command that comes while a status is read
+type verbExit struct {
+	fakeExit
+	verb func()
+}
+
+func (v *verbExit) Status() egress.Status {
+	v.verb()
+	return v.fakeExit.Status()
+}
+
+// A status names the same stop at the exit and beside it, also where the command that stops comes while it is read
+func TestStatusNamesOneStopWhereACommandComesMeanwhile(t *testing.T) {
+	for verb, stop := range map[string]func(*Client) error{
+		"disable reconciler": func(c *Client) error {
+			_, err := c.SetSubsystem(context.Background(), control.SubsystemReconciler, false)
+			return err
+		},
+		"down": func(c *Client) error {
+			_, err := c.Down(context.Background())
+			return err
+		},
+	} {
+		t.Run(verb, func(t *testing.T) {
+			c, _, _ := downable(t, t.TempDir())
+			c.SetExit(&verbExit{verb: func() {
+				if err := stop(c); err != nil {
+					t.Errorf("the %s while a status is read failed: %v", verb, err)
+				}
+			}})
+			for _, behind := range []bool{false, true} {
+				status, want := c.Status(), ""
+				switch {
+				case status.Down != nil:
+					want = control.ExitStoppedDown
+				case slices.Contains(status.Disabled, control.SubsystemReconciler):
+					want = control.ExitStoppedDisabled
+				}
+				if status.Exit.Stopped != want || behind && want == "" {
+					t.Errorf("behind the %s %t, the status has the exit stopped by %q beside the stop %q", verb, behind, status.Exit.Stopped, want)
+				}
+			}
+		})
 	}
 }

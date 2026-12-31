@@ -73,7 +73,10 @@ type exitReading struct {
 	applied          uint64
 	turned, finished <-chan struct{}
 	steering         *srv6.SteerTable
-	stopped          string
+	// down and disabled are the node's stops, and stopped is the one that keeps the reconciler from the exit
+	down     *control.Down
+	disabled []control.Subsystem
+	stopped  string
 	// switchLeft says that report is of no pass and holds SwitchLeft's error alone
 	switchLeft bool
 }
@@ -109,10 +112,11 @@ func (c *Client) seeExit() exitReading {
 		seen.report.Switch = kernel.ExitSwitchDeleted
 	}
 	seen.steering = c.Mesh.Steering()
+	seen.down, seen.disabled = c.downStatus(), c.disabledSubsystems()
 	switch {
-	case c.downSince.Load() != nil:
+	case seen.down != nil:
 		seen.stopped = control.ExitStoppedDown
-	case !c.subsystemRunning(control.SubsystemReconciler):
+	case slices.Contains(seen.disabled, control.SubsystemReconciler):
 		seen.stopped = control.ExitStoppedDisabled
 	}
 	return seen
@@ -177,12 +181,8 @@ func (c *Client) waitingMTU() *control.MTUWaiting {
 	return &control.MTUWaiting{MTU: growth.mtu, Error: growth.refusal}
 }
 
-// requestedExit is the exit as the status and the list show it, beside the
-// mesh's routes.
-func (c *Client) requestedExit(routes []control.Route) control.ExitStatus {
-	return c.requestedStatus(c.seeExit(), routes)
-}
-
+// requestedStatus is the exit of seen as the status and the list show it, beside
+// the mesh's routes.
 func (c *Client) requestedStatus(seen exitReading, routes []control.Route) control.ExitStatus {
 	view, report, steering := seen.view, seen.report, seen.steering
 	file := view.cfg.Cap.Exit
