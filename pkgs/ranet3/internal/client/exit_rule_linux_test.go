@@ -584,7 +584,7 @@ func (w *ruleWalk) refused(gone bool) {
 	}
 	same := w.proposed.same(w.before.asked)
 	switch {
-	case same && (gone || w.handedBack && !w.refusedBack):
+	case same && !w.k.left && (gone || w.handedBack && !w.refusedBack):
 	case w.staysOpen(), gone && w.before.carries == nil && !w.before.asked.kills && !(w.before.asked.unasked() && w.rule.led):
 		w.rule.open, w.rule.carries = w.before.open, nil
 	default:
@@ -1214,6 +1214,18 @@ func TestTunFollowsTheRuleThroughNamedHistories(t *testing.T) {
 			reads(w)
 			w.clears()
 		}, "", "near"},
+		{"so does the last of 2 tables behind one that has yet to take the exit out", "near", func(w *ruleWalk) {
+			asks(w, "none")
+			w.asks(ruleStateOf("off"), ruleUnrestored, ruleOrdinary, false)
+			if !w.handedBack {
+				t.Fatalf("%s: no table went back", w.told())
+			}
+			w.check()
+			w.publishes()
+			turns(w, true)
+			reads(w)
+			w.clears()
+		}, "", "the mesh"},
 		{"the table before one that kept the exit goes back", "near", func(w *ruleWalk) {
 			w.asks(ruleStateOf("near"), ruleOrdinary, ruleOrdinary, true)
 			if !w.handedBack {

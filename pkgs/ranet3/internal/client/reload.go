@@ -368,7 +368,8 @@ func (c *Client) restorePolicy(run *reloadRun, stage string, cause, restoreErr e
 	if back != nil && run.retabled && !run.returned {
 		c.overtake(run, cause)
 	}
-	c.endBack(run, restoreErr != nil)
+	// The table before can be back beside what a refused last one left.
+	c.endBack(run, restoreErr != nil || errors.Is(cause, kernel.ErrUnrestored))
 	if restoreErr != nil || stage == "retable" && c.tableApart {
 		c.keepRefused(run, cause)
 	}
