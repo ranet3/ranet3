@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Yifei Sun
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# runs eleven tests of control and internal/egress/userspace by name on Linux, as the runner's own user. One skips itself where
+# the user has no further group, and ten where the user may open no ICMP echo socket, as in the sandbox of the checks. It ends
+# red unless each of them passed and no part of one skipped. A push to a branch test-group-lan* starts it, and ci.yaml leaves
+# such a branch out
+name: Group
+
+on:
+  push:
+    branches: ["test-group-lan*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # named, so a step runs with pipefail
+    shell: bash
+
+jobs:
+  Named:
+    runs-on: ubuntu-latest
+    # a job past its limit ends cancelled and a step past its own fails the run, so the limits of the steps add up to less than the job's
+    timeout-minutes: 50
+    steps:
+      - name: Groups
+        timeout-minutes: 1
+        run: |
+          read -ra groups <<< "$(id -G)"
+          echo "the user's groups by number, its own first: ${groups[*]}"
+          [ "${#groups[@]}" -gt 1 ] || { echo "::error::the user has one group alone" && exit 1; }
+          sudo sysctl -w "net.ipv4.ping_group_range=${groups[0]} ${groups[0]}"
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: nixos/nix-installer-action@v1.1.1
+      - name: Run
+        timeout-minutes: 30
+        run: |
+          names=(
+            TestListenGivesSocketAndDirectoriesTheEffectiveGroup
+            TestEchoIsRelayedFromTheLeafsIdentifier
+            TestEchoLeavesFromTheAddressOfTheLeafsClass
+            TestEchoRequestTheHostRefusesIsCounted
+            TestIdleEchoMappingsHoldNoBuffer
+            TestEchoReplyTooLargeForItsBufferIsDropped
+            TestEchoMappingEndsAMinuteAfterItsLastEcho
+            TestEchoIdentifiersAreTheModels
+            TestEchoRequestWhoseMappingClosedIsRefusedAsWithdrawn
+            TestEchoReplyReadBeforeWithdrawIsDropped
+            TestFlowsLineFiguresAreWhatAdmissionHolds
+          )
+          log=$RUNNER_TEMP/named.log red=0 passed=0
+          pattern=$(IFS='|' && echo "${names[*]}")
+          nix develop .#ranet3 --accept-flake-config --command \
+            go test -C pkgs/ranet3 -v -count=1 -timeout=2m -run "^($pattern)\$" ./control ./internal/egress/userspace 2>&1 |
+            tee "$log" || { echo "::error::go test ended red" && red=1; }
+          for name in "${names[@]}"; do
+            if [ "$(grep -c "^--- PASS: $name " "$log")" = 1 ]; then passed=$((passed + 1)); else echo "::error::$name did not pass once" && red=1; fi
+          done
+          if grep -E '^ *--- (SKIP|FAIL): ' "$log"; then echo "::error::a test or a part of one skipped or failed" && red=1; fi
+          {
+            grep -E '^ *--- (PASS|SKIP|FAIL): ' "$log" || true
+            echo "$passed of ${#names[@]} tests named passed"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$red"

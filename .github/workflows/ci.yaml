@@ -4,7 +4,8 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    # group.yaml runs a branch test-group-lan*
+    branches: ["**", "!test-group-lan*"]
   pull_request:
   workflow_dispatch:
 
