@@ -46,6 +46,24 @@ let
       "cap.table.sourced is written"
     else
       "";
+  captured = lib.filter (entry: entry.capture or false) (cap.segment.steer or [ ]);
+  # what the daemon refuses a captured steer entry for as far as the file alone shows it, in its words, and empty for any other.
+  # What it holds against the overlay, the node's own prefixes or the other entries is left to it
+  captureFault =
+    entry:
+    let
+      from = entry.from or null;
+      to = entry.to or null;
+    in
+    if to == null then
+      "config: cap.segment steer from ${toString from} has capture and no to, which would take nearly all this host sends, so name the path in cap.exit.paths"
+    else if cap.table or null == null then
+      "config: cap.segment steer to ${to} has capture and cap.table is absent, so nothing leads its packets into the tun"
+    else if darwin && from != null then
+      "kernel: cap.segment steer from ${from} to ${to} with capture is refused on macOS, which routes what this host sends by its destination alone: remove from"
+    else
+      "";
+  captureFaults = lib.filter (fault: fault != "") (map captureFault captured);
 in
 rec {
   # whether the daemon runs the file rendered from settings, the one case in
@@ -76,8 +94,13 @@ rec {
           "cap.exit is refused on an exit on macOS, which routes a socket bound to no address and no interface by its destination alone, so what this host's services answer to sessions from outside would follow the path: remove cap.exit, or stop offering the exit"
       );
   };
-  # whether the daemon runs the cap.exit of an exit, whose own new connections a path it names then carries
-  exitOwnFlows = generated && cfg.settings ? cap.exit && exitReason != "";
+  # and a captured steer entry it cannot lead into the tun
+  captureRefused = {
+    assertion = generated -> captureFaults == [ ];
+    message = "networking.ranet3.settings gives a file the daemon refuses: ${lib.concatStrings (lib.take 1 captureFaults)}";
+  };
+  # whether the daemon runs the cap.exit or a captured steer entry of an exit, whose own new connections a path then carries
+  exitOwnFlows = generated && (cfg.settings ? cap.exit || captured != [ ]) && exitReason != "";
   # the daemon reads the file's format by its extension, which the link keeps
   etcName = "ranet3/config.${configExtension}";
   configPath = "/etc/${etcName}";

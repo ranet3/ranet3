@@ -244,6 +244,8 @@ let
         }).warnings
     );
   ownFlows = (lib.last exitBlocks).cap;
+  # a captured steer entry beside no cap.exit
+  capturedFlows = (steers { } { to = "198.51.100.0/24"; }).networking.ranet3.settings.cap;
   # the daemon's refusal of a file that writes the kill switch and no exit
   noneNeedsDefault = builtins.head (
     builtins.head (
@@ -348,6 +350,77 @@ let
     }
     (exitNode { } anExit)
   ];
+  # a node with caps and one captured steer entry
+  steers = caps: entry: {
+    networking.ranet3.settings.cap = caps // {
+      segment.steer = [
+        (
+          entry
+          // {
+            via = [ "3fff:b:0:206::1" ];
+            capture = true;
+          }
+        )
+      ];
+    };
+  };
+  # what a module says of a file the daemon refuses by the text pattern finds in file, with values in it
+  refusedAs =
+    file: pattern: values:
+    "networking.ranet3.settings gives a file the daemon refuses: "
+    + filled (builtins.head (builtins.head (goLines file "return fmt\\.Errorf\\(\"${pattern}"))) values;
+  # each captured steer entry that a module answers otherwise than the daemon, as far as the file alone shows its answer
+  capturedWrong =
+    mac: hostOf:
+    let
+      from = "192.0.2.2/32";
+      to = "198.51.100.0/24";
+    in
+    lib.concatMapStrings
+      (
+        {
+          caps ? {
+            table = { };
+          },
+          entry,
+          want ? "",
+        }:
+        let
+          got = ownFailed (hostOf (steers caps entry));
+        in
+        lib.optionalString (
+          got != want
+        ) "the entry ${builtins.toJSON entry} fails with '${got}', want '${want}'\n"
+      )
+      [
+        { entry = { inherit to; }; }
+        {
+          entry = { inherit from to; };
+          want = lib.optionalString mac (
+            refusedAs "internal/kernel/captured_darwin.go"
+              "(kernel: cap\\.segment steer from .*)\", entry\\.From, entry\\.To\\)"
+              [
+                from
+                to
+              ]
+          );
+        }
+        {
+          entry = { inherit from; };
+          want =
+            refusedAs "internal/config/config.go"
+              "(config: cap\\.segment steer from %s has capture and no to,.*)\", from\\)"
+              [ from ];
+        }
+        {
+          caps = { };
+          entry = { inherit to; };
+          want =
+            refusedAs "internal/config/config.go"
+              "(config: cap\\.segment steer to %s has capture and cap\\.table is absent.*)\", to\\)"
+              [ to ];
+        }
+      ];
   etcNames = config: lib.concatStringsSep " " (lib.attrNames config.environment.etc);
   # the module's steps of an activation of the system $1 in nix-darwin's order, with nix-darwin's etc and launchd steps
   # between them as nix-darwin runs them, and the files it installs under $RANET3_ROOT in place of /
@@ -467,17 +540,21 @@ runCommand "ranet3-modules"
     darwinNoneFailed = ownFailed (darwin noneAlone);
     darwinExitsFailed = lib.concatMapStrings (extra: ownFailed (darwin extra)) exitsTaken;
     darwinExitNodesWrong = exitNodesWrong true darwin;
+    darwinCapturedWrong = capturedWrong true darwin;
     anExitRefused = exitRefused anExit.exit (lib.head exitBlocks).refused;
     nixosExitTaken = ownFailed (host false (exitNode (lib.last exitBlocks).cap anExit));
     nixosExitFailed = ownFailed (host false (withExit anExit));
     nixosStrict = strictWarned "strict" ownFlows anExit;
     nixosStrictTrue = strictWarned true ownFlows anExit;
+    nixosStrictCaptured = strictWarned "strict" capturedFlows anExit;
     nixosStrictSilent =
       strictWarned "loose" ownFlows anExit
       + strictWarned "strict" { } anExit
-      + strictWarned "strict" ownFlows (lib.head exitNodes);
+      + strictWarned "strict" ownFlows (lib.head exitNodes)
+      + strictWarned "strict" capturedFlows (lib.head exitNodes);
     nixosNoneFailed = ownFailed (host false noneAlone);
     nixosExitsFailed = lib.concatMapStrings (extra: ownFailed (host false extra)) exitsTaken;
+    nixosCapturedWrong = capturedWrong false (host false);
     darwinOffFailed = failed (darwin {
       networking.ranet3.extraArgs = [
         "--control"
@@ -544,13 +621,16 @@ runCommand "ranet3-modules"
     holds "the darwin assertions that fail with the kill switch and no exit" "$darwinNoneFailed" "$noneNeedsDefault"
     same "the darwin assertions that fail with a file the daemon takes or the module cannot read" "$darwinExitsFailed" ""
     same "the nodes the darwin assertions answer otherwise than the daemon's list" "$darwinExitNodesWrong" ""
+    same "the captured entries the darwin assertions answer otherwise than the daemon" "$darwinCapturedWrong" ""
     holds "the NixOS assertions that fail with cap.exit on an exit" "$nixosExitFailed" "$anExitRefused"
     same "the NixOS assertions that fail with the block an exit takes" "$nixosExitTaken" ""
     holds "the NixOS warnings of an exit under a strict check" "$nixosStrict" "checkReversePath is strict"
     holds "the NixOS warnings of an exit under a check that is true" "$nixosStrictTrue" "checkReversePath is strict"
+    holds "the NixOS warnings of an exit with a captured entry alone under a strict check" "$nixosStrictCaptured" "checkReversePath is strict"
     same "the NixOS warnings of an exit under a loose check, of one without cap.exit and of a leaf" "$nixosStrictSilent" ""
     holds "the NixOS assertions that fail with the kill switch and no exit" "$nixosNoneFailed" "$noneNeedsDefault"
     same "the NixOS assertions that fail with a file the daemon takes or the module cannot read" "$nixosExitsFailed" ""
+    same "the captured entries the NixOS assertions answer otherwise than the daemon" "$nixosCapturedWrong" ""
     holds "the darwin assertions that fail with the socket off" "$darwinOffFailed" "turns the control socket off"
     holds "the darwin assertions that fail with the file at the link" "$darwinSelfFailed" "the link would point at itself"
     # last <case> <postActivation text>: the reload after the secrets

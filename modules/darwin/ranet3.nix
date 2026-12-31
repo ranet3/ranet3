@@ -22,6 +22,7 @@ let
     })
     exitDefault
     exitRefused
+    captureRefused
     etcName
     configPath
     controlSocket
@@ -41,6 +42,7 @@ in
     assertions = [
       exitDefault
       exitRefused
+      captureRefused
       {
         assertion = toString cfg.configFile != configPath;
         message = "networking.ranet3.configFile names ${configPath}, the path the module installs it at, so the link would point at itself.";
