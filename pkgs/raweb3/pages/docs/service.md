@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-30
+updated: 2026-12-31
 order: 40
 ---
 
@@ -388,9 +388,11 @@ describes.
 Both modules refuse `settings` that write `cap.exit.fallback = "none"` and no
 `cap.exit.default`, or `cap.exit` on an exit, at evaluation, with
 [the daemon's refusal](configuration-reference.md#capexit), so no switch begins.
-They do not read a `configFile` set by hand. The daemon refuses a reload to such
-a file and keeps the old configuration, but the next restart or reboot reads
-that file, and the node stays off the mesh until it is corrected.
+They do not read a `configFile` set by hand, and they can pass an exit by a
+prefix other than `0.0.0.0/0` and `::/0`, beside an overlay of as many addresses
+or in a spelling they do not read. The daemon refuses a reload to such a file
+and keeps the old configuration, but the next restart or reboot reads that file,
+and the node stays off the mesh until it is corrected.
 
 A switch need not wait for kernel installation even when the command succeeds.
 If `ExecReload` receives a pending reply or loses the reply, match the file and
