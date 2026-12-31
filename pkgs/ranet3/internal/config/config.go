@@ -1210,7 +1210,7 @@ func (c *Config) validateCapture() error {
 			return fmt.Errorf("config: cap.segment steer from %s has capture and no to, which would take nearly all this host sends, so name the path in cap.exit.paths", from)
 		}
 		if c.Cap.Table == nil {
-			return fmt.Errorf("config: cap.segment steer to %s has capture and cap.table is absent, so nothing writes the rules it needs", to)
+			return fmt.Errorf("config: cap.segment steer to %s has capture and cap.table is absent, so nothing leads its packets into the tun", to)
 		}
 		if _, err := c.Cap.Table.SteerTable(); err != nil {
 			return fmt.Errorf("config: cap.segment steer to %s has capture: %w", to, err)

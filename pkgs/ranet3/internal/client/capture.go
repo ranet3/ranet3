@@ -5,6 +5,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 
@@ -36,7 +37,9 @@ func capturedEntry(policy srv6.Policy) kernel.CapturedEntry {
 	return kernel.CapturedEntry{From: policy.From, To: policy.To}
 }
 
-// refuseCapturedHere refuses a captured steer entry this platform cannot lead.
+// refuseCapturedHere refuses a captured steer entry this platform cannot lead,
+// and on macOS one in a family this host forwards, as the host reads now. A
+// family whose setting cannot be read is not refused.
 func refuseCapturedHere(cfg *config.Config) error {
 	var captured []kernel.CapturedEntry
 	for _, entry := range cfg.Segments().Steer {
@@ -44,7 +47,24 @@ func refuseCapturedHere(cfg *config.Config) error {
 			captured = append(captured, kernel.CapturedEntry{From: entry.From.Prefix, To: entry.To.Prefix})
 		}
 	}
-	return kernel.RefuseCaptured(captured)
+	if err := kernel.RefuseCaptured(captured); err != nil {
+		return err
+	}
+	if !forwardedFollowsTheMode || len(captured) == 0 {
+		return nil
+	}
+	on := forwardedFamilies(hostForwarding())
+	for _, entry := range captured {
+		family := "IPv6"
+		if entry.To.Addr().Is4() {
+			family = "IPv4"
+		}
+		if slices.Contains(on, family) {
+			return fmt.Errorf("config: cap.segment steer to %s has capture and this host forwards %s, and on macOS a forwarded packet follows the entry into the tun, which drops a source this node does not own: turn that forwarding off, or remove capture",
+				entry.To, family)
+		}
+	}
+	return nil
 }
 
 // capturedNow is kernel.Runtime.Captured.
@@ -232,13 +252,13 @@ func (c *Client) capturedStatus(overlay []schema.Prefix) []control.CapturedEntry
 		case !enabled:
 			entry.State = control.CaptureStopped
 		case at < 0:
-			entry.State, entry.Reason = control.CaptureOff, "the reconciler has not put its rules in"
+			entry.State, entry.Reason = control.CaptureOff, "no pass of the reconciler has judged it yet"
 		case states[at].Fault != "":
 			entry.State, entry.Reason = control.CaptureOff, states[at].Fault
 		case mainErr != nil:
 			entry.State, entry.Reason = control.CaptureUnknown, mainErr.Error()
 		case over.IsValid():
-			entry.State, entry.Reason = control.CaptureOff, "main holds all of it by "+over.String()
+			entry.State, entry.Reason = control.CaptureOff, "the host's own route "+over.String()+" holds all of it"
 		case sid.IsValid():
 			entry.State, entry.Reason = control.CaptureRefused, sid.String()+", "+verdict
 		default:

@@ -31,7 +31,7 @@ const (
 // CapturedEntry is a cap.segment steer entry with capture, or one taken out
 // that is still leaving. Source is the outer source its path sends from, and
 // Reason says why the state is no CaptureOn. Longer counts the routes of
-// the host's main table to a part of To, which go ahead of the entry.
+// the host's own to a part of To, main's on linux, which go ahead of the entry.
 type CapturedEntry struct {
 	From   netip.Prefix `json:"from,omitzero"`
 	To     netip.Prefix `json:"to"`
@@ -49,9 +49,9 @@ func capturedLine(e CapturedEntry) string {
 	switch e.Longer {
 	case 0:
 	case 1:
-		line += ", 1 longer route of main goes first"
+		line += ", 1 longer route of the host goes first"
 	default:
-		line += fmt.Sprintf(", %d longer routes of main go first", e.Longer)
+		line += fmt.Sprintf(", %d longer routes of the host go first", e.Longer)
 	}
 	return line + ", sent from " + e.Source.String()
 }

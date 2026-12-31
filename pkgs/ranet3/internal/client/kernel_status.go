@@ -61,7 +61,7 @@ type Reconciler struct {
 	Rules func() []kernel.DumpedRule
 	// Captured reads each captured steer entry as its last pass left it
 	Captured func() []kernel.CapturedState
-	// MainRoutes reads the part of each prefix that the host's main table answers for ahead of a captured entry, which a status read alone asks
+	// MainRoutes reads the part of each prefix that the host's own routes answer for ahead of a captured entry, which a status read alone asks
 	MainRoutes func([]netip.Prefix) ([]kernel.MainRoutes, error)
 	// Lookups reads the lookups its last pass whose batch answered asked
 	Lookups func() []kernel.Lookup
@@ -94,7 +94,7 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Endpoints:       routes.EndpointsChanged,
 		Rules:           routes.DerivedRules,
 		Captured:        func() []kernel.CapturedState { return routes.Stats().Captured },
-		MainRoutes:      kernel.ReadMainRoutes,
+		MainRoutes:      routes.MainRoutes,
 		Lookups:         func() []kernel.Lookup { return routes.Stats().Lookups },
 		Resolvers:       routes.FallbackResolvers,
 		Covers:          routes.CoverInstalled,

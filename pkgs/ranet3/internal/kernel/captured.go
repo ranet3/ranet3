@@ -32,10 +32,10 @@ type CapturedState struct {
 	Fault string
 }
 
-// MainRoutes is the part of a prefix that main's own routes longer than /0
-// answer for (5410), ahead of the rules of a captured entry to it. Over is the
-// longest of them that holds the whole prefix, zero where none does, and Inside
-// counts those that hold a smaller part.
+// MainRoutes is the part of a prefix that the host's own routes longer than /0
+// answer for, main's on linux (5410), ahead of a captured entry to it. Over is
+// the longest of them that holds the whole prefix, zero where none does, and
+// Inside counts those that hold a smaller part.
 type MainRoutes struct {
 	Over   netip.Prefix
 	Inside int

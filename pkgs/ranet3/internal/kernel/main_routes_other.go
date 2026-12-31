@@ -7,6 +7,6 @@ package kernel
 
 import "net/netip"
 
-// ReadMainRoutes has no table main to read here, where a captured entry is a
-// route beside the host's own
+// ReadMainRoutes has no table main to read here. A reconciler with a selection
+// answers from that (Reconciler.MainRoutes).
 func ReadMainRoutes([]netip.Prefix) ([]MainRoutes, error) { return nil, ErrUnsupported }

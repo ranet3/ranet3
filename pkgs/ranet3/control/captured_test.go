@@ -21,14 +21,14 @@ func TestStatusNamesEachCapturedEntry(t *testing.T) {
 			"Steering: to 198.51.100.0/24 is captured, sent from 3fff::2",
 			`{"to":"198.51.100.0/24","source":"3fff::2","state":"captured"}`},
 		{CapturedEntry{From: netip.MustParsePrefix("192.0.2.2/32"), To: to, Source: source, State: CaptureOn, Longer: 1},
-			"Steering: from 192.0.2.2/32 to 198.51.100.0/24 is captured, 1 longer route of main goes first, sent from 3fff::2",
+			"Steering: from 192.0.2.2/32 to 198.51.100.0/24 is captured, 1 longer route of the host goes first, sent from 3fff::2",
 			`{"from":"192.0.2.2/32","to":"198.51.100.0/24","source":"3fff::2","state":"captured","longer":1}`},
 		{CapturedEntry{To: to, Source: source, State: CaptureRefused, Reason: "3fff:b:0:206::1, no route", Longer: 3},
-			"Steering: to 198.51.100.0/24 is refused, 3fff:b:0:206::1, no route, 3 longer routes of main go first, sent from 3fff::2",
+			"Steering: to 198.51.100.0/24 is refused, 3fff:b:0:206::1, no route, 3 longer routes of the host go first, sent from 3fff::2",
 			`{"to":"198.51.100.0/24","source":"3fff::2","state":"refused","reason":"3fff:b:0:206::1, no route","longer":3}`},
-		{CapturedEntry{To: to, Source: source, State: CaptureOff, Reason: "main holds all of it by 198.0.0.0/8"},
-			"Steering: to 198.51.100.0/24 is not captured, main holds all of it by 198.0.0.0/8, sent from 3fff::2",
-			`{"to":"198.51.100.0/24","source":"3fff::2","state":"not captured","reason":"main holds all of it by 198.0.0.0/8"}`},
+		{CapturedEntry{To: to, Source: source, State: CaptureOff, Reason: "the kernel lacks a rule"},
+			"Steering: to 198.51.100.0/24 is not captured, the kernel lacks a rule, sent from 3fff::2",
+			`{"to":"198.51.100.0/24","source":"3fff::2","state":"not captured","reason":"the kernel lacks a rule"}`},
 	} {
 		var out strings.Builder
 		RenderStatus(&out, Status{Capture: []CapturedEntry{tc.entry, {To: to, Source: source, State: CaptureLeaving}}})

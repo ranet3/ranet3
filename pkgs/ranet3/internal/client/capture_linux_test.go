@@ -402,8 +402,8 @@ func TestStatusTellsTheStateOfACapturedEntry(t *testing.T) {
 			t.Errorf("%s the status tells %+v, want %+v", when, got, want)
 		}
 	}
-	unruled := control.CapturedEntry{State: control.CaptureOff, Reason: "the reconciler has not put its rules in"}
-	tells("ahead of a pass", unruled, unruled)
+	unjudged := control.CapturedEntry{State: control.CaptureOff, Reason: "no pass of the reconciler has judged it yet"}
+	tells("ahead of a pass", unjudged, unjudged)
 	states = []kernel.CapturedState{{CapturedEntry: kernel.CapturedEntry{To: a}, Fault: "no address"}, {CapturedEntry: kernel.CapturedEntry{To: b}}}
 	down := control.CapturedEntry{State: control.CaptureRefused, Reason: captureVia + ", no route"}
 	tells("with a fault and a path that is down", control.CapturedEntry{State: control.CaptureOff, Reason: "no address"}, down)
@@ -416,7 +416,7 @@ func TestStatusTellsTheStateOfACapturedEntry(t *testing.T) {
 	up := control.CapturedEntry{State: control.CaptureOn}
 	tells("with the path up", control.CapturedEntry{State: control.CaptureOn, Longer: 3}, up)
 	main[0] = kernel.MainRoutes{Over: netip.MustParsePrefix("198.0.0.0/8")}
-	tells("with a shorter route of main", control.CapturedEntry{State: control.CaptureOff, Reason: "main holds all of it by 198.0.0.0/8"}, up)
+	tells("with a shorter route of the host", control.CapturedEntry{State: control.CaptureOff, Reason: "the host's own route 198.0.0.0/8 holds all of it"}, up)
 	main, unread = nil, errors.New("no dump")
 	unknown := control.CapturedEntry{State: control.CaptureUnknown, Reason: "no dump"}
 	tells("with main unread", unknown, unknown)

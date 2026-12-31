@@ -309,7 +309,8 @@ type Runtime struct {
 	// alone, and with nil such a node sends nothing over its path or by the entry.
 	LocalPorts func() (Ports, error)
 	// Captured reads the captured steer entries, from which alone a pass derives
-	// their rules, and CaptureChanged wakes the loop once it answers otherwise. An
+	// their rules, or their routes where there are no rules, and CaptureChanged
+	// wakes the loop once it answers otherwise. An
 	// entry is in it only while the tun steers by it, so no rule leads a packet
 	// into a tun that does not know the entry. Nil reads none.
 	Captured func() Captured
@@ -875,6 +876,11 @@ type Reconciler struct {
 	// goroutine.
 	steer   routeTable
 	steered []Family
+	// leads is the route of each captured entry of this pass where there are no
+	// policy rules, and lacked and stale each route the last pass that listed the
+	// routes wanted and does not hold, and wanted out and holds. All three belong
+	// to the reconcile goroutine.
+	leads, lacked, stale []Route
 	// look is the platform's lookups, nil where it answers none, also set by
 	// use. lookups holds what the last pass whose batch answered found,
 	// lookFailed whether the last batch failed, and installed what the kernel
@@ -1123,7 +1129,7 @@ type Stats struct {
 	// where none do
 	SwitchWaiting string
 	// Captured is each captured entry as this pass left it, nil where it judged
-	// none and on a platform without rules.
+	// none.
 	Captured []CapturedState
 	Err      string
 	// Stopped says a stopped pass, a withdrawal, recorded this, which holds
@@ -2491,6 +2497,9 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 		exit, status = r.exitPass(held, snapshot, network)
 	}
 	captured := r.readCaptured()
+	if r.rules == nil {
+		r.leads = r.routedEntries(captured.Entries)
+	}
 	var captureErr error
 	if judged && r.rules != nil && len(captured.Entries) > 0 {
 		if exit.steer, captureErr = r.table.SteerTable(); captureErr == nil {
@@ -2642,7 +2651,13 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	if rules != nil && !rules.broken {
 		steerErr = errors.Join(steerErr, r.dropSteer(rules.rules, exit))
 	}
-	if judged && rules != nil {
+	switch {
+	case r.rules == nil:
+		if !r.routedLeft() {
+			report.Captured = captured.Change
+		}
+		r.routePass.Captured = r.routedStates(captured.Entries)
+	case judged && rules != nil:
 		if set := r.derived.Load(); set != nil && !capturedLeft(rules, *set) {
 			report.Captured = captured.Change
 		}
@@ -3094,7 +3109,15 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 		}
 		add, del = slices.Delete(add, at, at+1), slices.Delete(del, old, old+1)
 	}
-	var late []Route
+	remove := func(route Route) {
+		if err := r.plat.DelRoute(route); err != nil {
+			errs = append(errs, fmt.Errorf("delete route %s: %w", route, err))
+			return
+		}
+		removed++
+		delete(held, route)
+	}
+	var late, behind []Route
 	for _, route := range del {
 		if holdBack(route, true) {
 			evaluated = false
@@ -3109,12 +3132,11 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 			delete(held, route)
 			continue
 		}
-		if err := r.plat.DelRoute(route); err != nil {
-			errs = append(errs, fmt.Errorf("delete route %s: %w", route, err))
-		} else {
-			removed++
-			delete(held, route)
+		if !route.Cover && !scoped(route) && r.besideEntry(route) {
+			behind = append(behind, route)
+			continue
 		}
+		remove(route)
 	}
 	heldRoutes := func() []Route { return slices.Collect(maps.Keys(held)) }
 	sample, _ := r.plat.(interface{ sampledAddrs() ([]netip.Prefix, bool) })
@@ -3225,6 +3247,9 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 			add = slices.Insert(add, i+1, handed...)
 		}
 	}
+	for _, route := range behind {
+		remove(route)
+	}
 	r.refused.end()
 	// A cover goes in whole or not at all: part of one would split its
 	// family's traffic between the mesh and whatever holds the rest.
@@ -3294,6 +3319,8 @@ func (r *Reconciler) applyRoutes(desired []Route, families []Family, input *rout
 	// when the pass started and every add and delete above was confirmed, so
 	// the sum is exact and costs no second dump.
 	r.installed = held
+	r.lacked = slices.DeleteFunc(slices.Clone(add), func(route Route) bool { return held[route] })
+	r.stale = slices.DeleteFunc(slices.Clone(del), func(route Route) bool { return !held[route] })
 	r.capturing = false
 	var members []netip.Prefix
 	for route := range held {
@@ -3619,6 +3646,7 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 	if len(r.pickable) > 0 {
 		out = append(out, unsourcedDefault(r.pickable[0]))
 	}
+	out = r.withEntries(out)
 	if policy || apart {
 		out = r.overlayHolds(out, network.carved)
 	}

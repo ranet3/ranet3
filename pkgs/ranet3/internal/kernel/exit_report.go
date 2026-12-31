@@ -36,7 +36,7 @@ type ExitReport struct {
 	Leads         ExitLeads
 	Ports         Ports // The range of the host's new flows, read under an exit on a node that is one itself.
 	// Captured is the change of Runtime.Captured the turn read, zero where it
-	// may have left a rule of an entry that is not in it.
+	// may have left a rule or a route of an entry that is not in it.
 	Captured uint64
 	// StillDeleted says that this turn did not come to delete the switch, and
 	// that an earlier one did, with no pass asking for it since.
