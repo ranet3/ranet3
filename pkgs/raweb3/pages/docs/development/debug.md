@@ -183,9 +183,11 @@ The duration flags take the
   reads fail `Read failing`, since when, how many failed and the last error,
   then the last change the watch acted on and what moved in it, the links after
   it where one came, went, was replaced by another interface of its name, or
-  moved an address or a far end. A change of links alone probes no session, and
-  wakes the reconciler, as [when a pass runs](../routing.md#when-a-pass-runs)
-  gives. A platform without a watch says so. Linux and macOS have a watch.
+  moved an address, a far end or, on Linux, the
+  [network of a `/128` address](../platforms.md#moving-hosts), which this view
+  leaves out. A change of links alone probes no session, and wakes the
+  reconciler, as [when a pass runs](../routing.md#when-a-pass-runs) gives. A
+  platform without a watch says so. Linux and macOS have a watch.
 - `debug rules` is every policy rule the kernel holds, whoever wrote it, in a
   table per family with its priority, its selectors, the table it names, shown
   as `0` for an `l3mdev` rule, which names no table, with any
@@ -1270,8 +1272,11 @@ hold the IPv4 addresses that came and went. `ipv4_links_added` and
 `ipv4_links_removed` name the links outside the mesh that came and went, and
 `ipv4_links_changed` those whose prefixes or far ends moved, which
 `debug netmon` lists in full, and those that another interface replaced under
-the same name. The `ipv6` attributes do the same for IPv6. `probed` counts the
-sessions asked to probe, and `woken` counts the dialers woken.
+the same name. The `ipv6` attributes do the same for IPv6. On Linux
+`ipv6_links_changed` also names a link where the
+[network of a `/128` address](../platforms.md#moving-hosts) moved, which
+`debug netmon` leaves out. `probed` counts the sessions asked to probe, and
+`woken` counts the dialers woken.
 
 A `daemon.reload` names the configuration file in `path`. A socket request
 without a configured path records none. Neither does a reload refused because

@@ -287,10 +287,12 @@ others, until this host's network changes or a session there lasts 10 minutes
 with payload. The other one picks the first that is in one of its own networks,
 and answers with its own address there. An address counts only where the node's
 signed record has an endpoint of its family with the port of `link.port`, and
-none inside the overlay does. The node that asked dials the other one from the
-first address to the second, and the two prove themselves again. The other one
-answers this dial with `link.listen` off too, and sends 1 octet to the first
-node ahead of it, which opens a firewall that lets answers in.
+none inside the overlay does. An IPv6 address held as a `/128` is on Linux in
+[the network `main` routes to its link](platforms.md#moving-hosts), and in none
+without such a route. The node that asked dials the other one from the first
+address to the second, and the two prove themselves again. The other one answers
+this dial with `link.listen` off too, and sends 1 octet to the first node ahead
+of it, which opens a firewall that lets answers in.
 
 The session keeps to this interface and this pair of addresses. Traffic moves to
 it once the other node's host routes arrive over it, by the rules
@@ -2788,7 +2790,9 @@ gives the order for the mirror, its rules and its own lookups.
   interface or moving a prefix or a far end, since the
   [carve-outs](antispoof.md#carve-outs) follow the links. With `cap.exit` on
   Linux that pass also expands `forward` again and derives 5405, 5435 and 5440
-  from the links as they are. A change of links alone probes no session.
+  from the links as they are. On Linux a change of the
+  [network of a `/128` address](platforms.md#moving-hosts) starts a pass too. A
+  change of links alone probes no session.
 - On macOS a read of the host's routes by
   [the selection](#the-underlays-interface-on-macos) that finds them changed
   starts a pass at once, and so does each change of the addresses the underlay

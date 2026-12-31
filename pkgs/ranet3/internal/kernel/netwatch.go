@@ -34,17 +34,20 @@ type NetworkFamily struct {
 // Index tells it from another interface that took its name
 // each prefix is an address under the length of the network it is on, sorted and each once
 // Peers is the far end of each point-to-point address, a network the kernel routes by the link that holds none of its addresses, sorted and each once
+// OnLink is each IPv6 address Prefixes holds as a host under the length of the network main routes to the link's neighbors, on Linux alone
+// a router's word is enough for such a route, so direct sessions alone read OnLink, and no rule, set or carve-out does
 type Link struct {
 	Name     string
 	Index    int
 	Prefixes []netip.Prefix
 	Peers    []netip.Prefix
+	OnLink   []netip.Prefix
 }
 
 // sameLinks compares two link lists, each sorted as the reader gives one
 func sameLinks(a, b []Link) bool {
 	return slices.EqualFunc(a, b, func(x, y Link) bool {
-		return x.Name == y.Name && x.Index == y.Index && slices.Equal(x.Prefixes, y.Prefixes) && slices.Equal(x.Peers, y.Peers)
+		return x.Name == y.Name && x.Index == y.Index && slices.Equal(x.Prefixes, y.Prefixes) && slices.Equal(x.Peers, y.Peers) && slices.Equal(x.OnLink, y.OnLink)
 	})
 }
 
@@ -76,7 +79,7 @@ func (c FamilyChange) PathMoved() bool {
 	return c.DefaultMoved() || len(c.Added) > 0 || len(c.Removed) > 0
 }
 
-// LinksMoved reports whether a link came, went, was replaced under its name, or moved a prefix or a far end
+// LinksMoved reports whether a link came, went, was replaced under its name, or moved a prefix, a far end or a neighbors' network
 func (c FamilyChange) LinksMoved() bool { return !sameLinks(c.LinksBefore, c.LinksAfter) }
 
 // Families is one entry for each family where anything moved
