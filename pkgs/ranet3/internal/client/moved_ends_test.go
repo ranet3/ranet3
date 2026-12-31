@@ -33,6 +33,10 @@ const (
 	followedEndsMeet = unanswered + 2*time.Second + 10*time.Second + unanswered + defaultReconnectDelay
 	// longAfter is long enough for a session that would end again to do so
 	longAfter = 10 * time.Minute
+	// followsWithin is ample for the check of a new address, whose answer comes at once
+	followsWithin = time.Second
+	// inDoubt is before the check of the address in doubt goes again, and checkedAgain is behind that
+	inDoubt, checkedAgain = time.Second, 4 * time.Second
 )
 
 // roamingMesh is two whole nodes on one memory network, each reached at an address of its own that a move changes
@@ -160,7 +164,7 @@ func (m *roamingMesh) move(nodes ...*roamingNode) {
 func (m *roamingMesh) followed(node, other *roamingNode) {
 	m.t.Helper()
 	at := other.at.LocalAddr().String()
-	waitFor(m.t, time.Second, node.name+" following its peer to "+at, func() bool {
+	waitFor(m.t, followsWithin, node.name+" following its peer to "+at, func() bool {
 		return slices.ContainsFunc(recorded(node.events, "ike.endpoint.moved"), func(moved control.Event) bool { return moved.Attrs["endpoint"] == at })
 	})
 }
@@ -310,10 +314,10 @@ func TestSessionsShowAnOpenDoubt(t *testing.T) {
 
 		old := m.bravo.at
 		m.move(m.bravo)
-		time.Sleep(time.Second)
+		time.Sleep(inDoubt)
 		from := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(portOf(m.bravo.at.LocalAddr())))
-		if got := shown(m.alpha); got == nil || got.From != from || got.Age != control.Duration(time.Second) {
-			t.Errorf("a second after bravo moved to %s alpha shows the doubt %+v", from, got)
+		if got := shown(m.alpha); got == nil || got.From != from || got.Age != control.Duration(inDoubt) {
+			t.Errorf("%s after bravo moved to %s alpha shows the doubt %+v", inDoubt, from, got)
 		}
 		if got := shown(m.bravo); got != nil {
 			t.Errorf("bravo, which follows, shows the doubt %+v", got)
@@ -332,8 +336,7 @@ func TestSessionsShowAnOpenDoubt(t *testing.T) {
 		m.mu.Lock()
 		m.hosts[old] = m.bravo
 		m.mu.Unlock()
-		// alpha's check goes again 2 seconds after its first send
-		time.Sleep(4 * time.Second)
+		time.Sleep(checkedAgain)
 		if got := shown(m.alpha); got != nil {
 			t.Errorf("alpha shows the doubt %+v after bravo answered at its old address", got)
 		}

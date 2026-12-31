@@ -4,6 +4,7 @@
 package ike
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -36,7 +37,7 @@ const (
 // the dialing end dialed the first place and sees each datagram come from the place the answering end is at
 type movablePair struct {
 	initiator, responder *Session
-	ended                <-chan error
+	ended, peerEnded     <-chan error
 	doubts, moves        *kindRecorder
 	places               []*transport.MemoryConn
 	near                 *transport.MemoryConn
@@ -52,7 +53,7 @@ type movablePair struct {
 	passes func(dialing bool, place int, header *Header) bool
 }
 
-func dialMovable(t *testing.T, h *responderHarness, places int) *movablePair {
+func dialMovable(t *testing.T, h *responderHarness, places int, set ...func(*PeerConfig)) *movablePair {
 	t.Helper()
 	p := &movablePair{doubts: &kindRecorder{kind: "ike.endpoint.doubted"}, moves: &kindRecorder{kind: "ike.endpoint.moved"}}
 	t.Cleanup(p.running.Wait)
@@ -84,13 +85,16 @@ func dialMovable(t *testing.T, h *responderHarness, places int) *movablePair {
 		p.doubts.record(local, remote, kind, attrs...)
 		p.moves.record(local, remote, kind, attrs...)
 	}
+	for _, change := range set {
+		change(&cfg)
+	}
 	p.initiator, p.responder = dialPaused(t, h, cfg)
 	if p.initiator.follows() {
 		t.Fatal("the dialing end follows, so this proves nothing")
 	}
 	t.Cleanup(p.close)
 	p.ended = runSession(t, p.initiator)
-	runSession(t, p.responder)
+	p.peerEnded = runSession(t, p.responder)
 	synctest.Wait()
 	return p
 }
@@ -268,9 +272,54 @@ func TestDialingEndLeavesTheAddressItsPeerMovedFrom(t *testing.T) {
 				if got := p.doubts.events(); len(got) != 1 || got[0]["from"] != from {
 					t.Errorf("the session recorded the doubts %v, want one from %s", got, from)
 				}
+				if got := p.initiator.OpenDoubt(); got != (Doubt{}) {
+					t.Errorf("the ended session tells the doubt %+v, want none", got)
+				}
 			}))
 		}
 	}
+}
+
+// a peer of another implementation that sends ESP alone from its new address opens no doubt, so this end's Child SA rekey finds out
+// that ESP proves the peer alive until the keys go at the lifetime, and the rekey's first deadline defaultDPDInterval or more later ends the session
+func TestESPAloneHoldsASessionOnlyToItsChildSAsLifetime(t *testing.T) {
+	const longestWait = requestTimeout << (maxRetransmits - 1)
+	bubble.Run(func(t *testing.T) {
+		p := dialMovable(t, newResponderHarness(t, nil), 2, func(cfg *PeerConfig) {
+			cfg.ChildRekeyInterval, cfg.RekeyMargin, cfg.RekeyJitter = DefaultChildRekey, DefaultRekeyMargin, DefaultRekeyJitter
+		})
+		made := time.Now()
+		withdrawn := make(chan struct{})
+		p.initiator.SetChildRetireHandler(func(uint32) error { close(withdrawn); return nil })
+		p.mu.Lock()
+		p.passes = func(dialing bool, _ int, header *Header) bool { return dialing || header.IsResponse() }
+		p.mu.Unlock()
+		p.move(1)
+		p.running.Go(func() {
+			// off the full second, so none comes as the keys go
+			for time.Sleep(peerESPEvery / 2); ; time.Sleep(peerESPEvery) {
+				select {
+				case <-withdrawn:
+					return
+				case <-p.initiator.Mux().Done():
+					return
+				default:
+					p.initiator.NoteTraffic()
+				}
+			}
+		})
+		time.Sleep(DefaultChildRekey)
+		synctest.Wait()
+		stillRunning(t, p.ended)
+		_, err := p.lost(t)
+		if past := time.Since(made) - DefaultChildRekey; past < defaultDPDInterval || past >= defaultDPDInterval+longestWait {
+			t.Errorf("the session ended %s past its Child SA's lifetime, want from %s to less than %s", past, defaultDPDInterval, defaultDPDInterval+longestWait)
+		}
+		if err == nil || !strings.Contains(err.Error(), "peer unresponsive after ") {
+			t.Errorf("the session ended with %v, want its peer unresponsive", err)
+		}
+		wantDoubts(t, p.doubts, 0)
+	})(t)
 }
 
 // the check at the old address stays the same one while the peer moves on, and the error names the place it was heard from last
@@ -408,10 +457,17 @@ func TestCloseThatOutlastsADoubtSendsItsDelete(t *testing.T) {
 		p := dialMovable(t, newResponderHarness(t, nil), 2)
 		p.waitOutDoubt(t, afterThisSend)
 		started := p.requests()
-		p.running.Go(func() { _ = p.initiator.DeleteIKE() })
-		_, _ = p.lost(t)
+		p.mu.Lock()
+		p.firstLives = true
+		p.mu.Unlock()
+		if err := p.initiator.DeleteIKE(); err != nil {
+			t.Errorf("the closing session's Delete ended with %v, want the peer's answer", err)
+		}
 		if got := p.requests() - started; got != 1 {
 			t.Errorf("the closing session started %d requests, want its Delete alone", got)
+		}
+		if err := endedWithin(t, p.peerEnded, "peer's"); !errors.Is(err, errPeerDeletedIKE) {
+			t.Errorf("the peer's session ended with %v, want the closing one's Delete, %v", err, errPeerDeletedIKE)
 		}
 	})(t)
 }
@@ -482,12 +538,26 @@ func TestRekeyOutstandingAsThePeerMovesHasASilentPeersSends(t *testing.T) {
 		p.chat()
 		p.move(1)
 		started := time.Now()
+		var sends []time.Duration
+		p.mu.Lock()
+		p.passes = func(dialing bool, _ int, header *Header) bool {
+			if dialing && header.ExchangeType == CREATE_CHILD_SA {
+				sends = append(sends, time.Since(started))
+			}
+			return true
+		}
+		p.mu.Unlock()
 		p.running.Go(func() { _ = p.initiator.RekeyChild() })
 		time.Sleep(peerESPEvery)
 		p.responder.Probe()
 		_, _ = p.lost(t)
 		if took := time.Since(started); took != requestBudget {
 			t.Errorf("the session ended %s after its rekey went out, want %s", took, requestBudget)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second}; !slices.Equal(sends, want) {
+			t.Errorf("the rekey went out after %v, want %v", sends, want)
 		}
 	})(t)
 }
