@@ -105,6 +105,7 @@ func (h hostReader) read() (NetworkState, error) {
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
+		family.out.Longer = longerRoutes(routes, family.af)
 	}
 	return state, nil
 }
@@ -210,6 +211,30 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 		}
 	}
 	return best
+}
+
+// longerRoutes counts the routes longer than /0 a dump of main holds of one family, which go ahead of an exit's default (5410). A
+// link-local, multicast or loopback destination is no part of what an exit carries.
+func longerRoutes(replies []netlink.Message, family uint8) int {
+	count := 0
+	for _, reply := range replies {
+		if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg || reply.Data[0] != family {
+			continue
+		}
+		if reply.Data[1] == 0 || notificationTable(reply) != unix.RT_TABLE_MAIN {
+			continue
+		}
+		for attr, value := range reply.Attributes(unix.SizeofRtMsg) {
+			if attr != unix.RTA_DST {
+				continue
+			}
+			destination, ok := addressFromBytes(value)
+			if ok && !destination.IsLinkLocalUnicast() && !destination.IsMulticast() && !destination.IsLoopback() {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // routeHop is the device and gateway of the first hop of a route outside the mesh that the kernel marks neither dead nor without carrier

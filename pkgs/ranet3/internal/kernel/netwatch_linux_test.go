@@ -651,6 +651,28 @@ func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
 	}
 }
 
+// The reader counts the routes of main that go ahead of an exit's default, halves of the default among them
+func TestReaderCountsTheRoutesLongerThanADefault(t *testing.T) {
+	route := func(table uint32, destination string) netlink.Message {
+		body := hostRouteMessage(table, 2, prefix(destination), netip.Addr{})
+		if prefix(destination).Addr().Is6() {
+			body[0] = unix.AF_INET6
+		}
+		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
+	}
+	dump := []netlink.Message{
+		route(unix.RT_TABLE_MAIN, "0.0.0.0/0"), route(unix.RT_TABLE_MAIN, "0.0.0.0/1"), route(unix.RT_TABLE_MAIN, "198.51.100.0/24"),
+		route(unix.RT_TABLE_MAIN, "198.51.100.128/25"), route(unix.RT_TABLE_MAIN, "169.254.0.0/16"), route(200, "203.0.113.0/24"),
+		route(unix.RT_TABLE_MAIN, "::/0"), route(unix.RT_TABLE_MAIN, "2001:db8:a::/64"), route(unix.RT_TABLE_MAIN, "fe80::/64"),
+		route(unix.RT_TABLE_MAIN, "ff00::/8"),
+	}
+	for family, want := range map[uint8]int{unix.AF_INET: 3, unix.AF_INET6: 1} {
+		if got := longerRoutes(dump, family); got != want {
+			t.Errorf("main holds %d routes of family %d longer than /0, want %d", got, family, want)
+		}
+	}
+}
+
 // nexthop is one rtnexthop of an RTA_MULTIPATH, its gateway left out where invalid
 func nexthop(index uint32, flags uint8, gateway netip.Addr) []byte {
 	hop := make([]byte, unix.SizeofRtNexthop)
