@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-30
+updated: 2026-12-31
 order: 20
 ---
 
@@ -539,7 +539,8 @@ While the doubt is open:
 
 - A liveness check goes to the stored endpoint as soon as no other request is
   outstanding and checks are not [held back](../development/debug.md#commands),
-  but no sooner than 10 seconds after the answer that ended the last doubt.
+  but no sooner than 10 seconds after the answer that ended the last doubt. A
+  probe, as after a change of this node's network, does not wait that long.
 - An answer to a request that started after the doubt opened ends it, from
   whatever address the answer comes, unless the request was
   [a check of a new address](#the-check-of-a-new-address). The peer's ESP
