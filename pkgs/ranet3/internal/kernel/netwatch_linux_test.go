@@ -651,6 +651,37 @@ func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
 	}
 }
 
+// The reader counts the routes of main that take a part of what a route for a prefix would carry, halves of the default among them
+func TestReaderCountsTheRoutesLongerThanAPrefix(t *testing.T) {
+	route := func(table uint32, destination string) netlink.Message {
+		body := hostRouteMessage(table, 2, prefix(destination), netip.Addr{})
+		if prefix(destination).Addr().Is6() {
+			body[0] = unix.AF_INET6
+		}
+		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
+	}
+	dump := []netlink.Message{
+		route(unix.RT_TABLE_MAIN, "0.0.0.0/0"), route(unix.RT_TABLE_MAIN, "0.0.0.0/1"), route(unix.RT_TABLE_MAIN, "198.51.100.0/24"),
+		route(unix.RT_TABLE_MAIN, "198.51.100.128/25"), route(unix.RT_TABLE_MAIN, "169.254.0.0/16"), route(200, "203.0.113.0/24"),
+		route(unix.RT_TABLE_MAIN, "::/0"), route(unix.RT_TABLE_MAIN, "2001:db8:a::/64"), route(unix.RT_TABLE_MAIN, "fe80::/64"),
+		route(unix.RT_TABLE_MAIN, "ff00::/8"),
+	}
+	for _, c := range []struct {
+		within string
+		want   int
+	}{
+		{"0.0.0.0/0", 3}, {"198.51.100.0/24", 1}, {"203.0.113.0/24", 0}, {"::/0", 1}, {"2001:db8::/32", 1}, {"2001:db8:b::/48", 0},
+	} {
+		within, family := prefix(c.within), uint8(unix.AF_INET)
+		if within.Addr().Is6() {
+			family = unix.AF_INET6
+		}
+		if got := longerRoutes(dump, family, within); got != c.want {
+			t.Errorf("main holds %d routes longer than %s in it, want %d", got, within, c.want)
+		}
+	}
+}
+
 // nexthop is one rtnexthop of an RTA_MULTIPATH, its gateway left out where invalid
 func nexthop(index uint32, flags uint8, gateway netip.Addr) []byte {
 	hop := make([]byte, unix.SizeofRtNexthop)

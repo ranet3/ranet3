@@ -86,9 +86,10 @@ func (h hostReader) read() (NetworkState, error) {
 	up := upLinks(links, h.mesh)
 	var state NetworkState
 	for _, family := range []struct {
-		af  uint8
-		out *NetworkFamily
-	}{{unix.AF_INET, &state.IPv4}, {unix.AF_INET6, &state.IPv6}} {
+		af     uint8
+		out    *NetworkFamily
+		within netip.Prefix
+	}{{unix.AF_INET, &state.IPv4, netip.PrefixFrom(netip.IPv4Unspecified(), 0)}, {unix.AF_INET6, &state.IPv6, netip.PrefixFrom(netip.IPv6Unspecified(), 0)}} {
 		body := make([]byte, unix.SizeofIfAddrmsg)
 		body[0] = family.af
 		addresses, err := h.conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
@@ -105,6 +106,7 @@ func (h hostReader) read() (NetworkState, error) {
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
 		family.out.Default = upDefault(routes, family.af, up, h.mesh)
+		family.out.Longer = longerRoutes(routes, family.af, family.within)
 	}
 	return state, nil
 }
@@ -210,6 +212,30 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, me
 		}
 	}
 	return best
+}
+
+// longerRoutes counts the routes of one family a dump of main holds that lie in within and are longer than it, which take their part of
+// what an exit's route for within would carry (5410). A link-local, multicast or loopback destination is no part of that.
+func longerRoutes(replies []netlink.Message, family uint8, within netip.Prefix) int {
+	count := 0
+	for _, reply := range replies {
+		if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg || reply.Data[0] != family {
+			continue
+		}
+		if int(reply.Data[1]) <= within.Bits() || notificationTable(reply) != unix.RT_TABLE_MAIN {
+			continue
+		}
+		for attr, value := range reply.Attributes(unix.SizeofRtMsg) {
+			if attr != unix.RTA_DST {
+				continue
+			}
+			destination, ok := addressFromBytes(value)
+			if ok && within.Contains(destination) && !destination.IsLinkLocalUnicast() && !destination.IsMulticast() && !destination.IsLoopback() {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // routeHop is the device and gateway of the first hop of a route outside the mesh that the kernel marks neither dead nor without carrier
