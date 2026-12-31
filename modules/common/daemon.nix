@@ -6,6 +6,8 @@
   lib,
   cfg,
   options,
+  # whether the module's daemon runs on macOS, where an exit takes no cap.exit
+  darwin ? false,
 }:
 
 let
@@ -25,6 +27,29 @@ let
       controlArgs (lib.tail args);
   sockets = controlArgs cfg.extraArgs;
   exitReason = import ./exit-reason.nix { inherit lib; } cfg.settings;
+  cap = cfg.settings.cap or { };
+  # what the daemon refuses the cap.exit of an exit for, in its words and order, and empty for a block it takes on Linux
+  exitBlock =
+    let
+      exit = cap.exit or { };
+      fallback = exit.fallback or null;
+    in
+    if fallback == null then
+      "cap.exit writes no fallback"
+    else if fallback != "uplink" then
+      "cap.exit writes fallback = \"${fallback}\""
+    else if exit.default or null == "auto" then
+      "cap.exit writes default = \"auto\""
+    else if exit.forward or [ ] != [ ] then
+      "cap.exit writes forward"
+    else if exit.inbound or [ ] != [ ] then
+      "cap.exit writes inbound"
+    else if exit.lan or [ ] != [ ] then
+      "cap.exit writes lan"
+    else if cap.table.sourced or null != null then
+      "cap.table.sourced is written"
+    else
+      "";
 in
 rec {
   # whether the daemon runs the file rendered from settings, the one case in
@@ -34,17 +59,29 @@ rec {
   # The daemon refuses a file with fallback = "none" and no default at every
   # start, and a restart has ended the old daemon by then, which takes a host
   # reached over the mesh alone out of reach. So the evaluation refuses such
-  # settings, in the daemon's words.
+  # settings, in the daemon's words. An exit is refused that fallback whatever
+  # its default, by exitRefused.
   exitDefault = {
     assertion =
-      generated -> (cfg.settings.cap.exit.fallback or null == "none" -> cfg.settings.cap.exit ? default);
+      generated -> (cap.exit.fallback or null == "none" -> cap.exit ? default || exitReason != "");
     message = "networking.ranet3.settings gives a file the daemon refuses: config: cap.exit fallback = \"none\" is written and default is absent, so the file chooses no exit for the kill switch: write default = \"auto\" or a path's name to have both, or remove fallback for direct egress";
   };
-  # it refuses an exit cap.exit in the same way (exit-reason.nix)
+  # it refuses an exit (exit-reason.nix) a block that sends more over a path than the connections the exit opens itself in the
+  # same way, and on macOS every block
   exitRefused = {
-    assertion = generated -> (cfg.settings ? cap.exit -> exitReason == "");
-    message = "networking.ranet3.settings gives a file the daemon refuses: config: cap.exit permits this node to use another exit, and this node is an exit (${exitReason}), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit";
+    assertion =
+      generated -> (cfg.settings ? cap.exit -> exitReason == "" || !darwin && exitBlock == "");
+    message =
+      "networking.ranet3.settings gives a file the daemon refuses: config: this node is an exit (${exitReason}), and "
+      + (
+        if exitBlock != "" then
+          "${exitBlock}: an exit takes cap.exit only on Linux and only to send the connections it opens itself over a path, with fallback = \"uplink\" written and without default = \"auto\", forward, inbound, lan or cap.table.sourced"
+        else
+          "cap.exit is refused on an exit on macOS, which routes a socket bound to no address and no interface by its destination alone, so what this host's services answer to sessions from outside would follow the path: remove cap.exit, or stop offering the exit"
+      );
   };
+  # whether the daemon runs the cap.exit of an exit, whose own new connections a path it names then carries
+  exitOwnFlows = generated && cfg.settings ? cap.exit && exitReason != "";
   # the daemon reads the file's format by its extension, which the link keeps
   etcName = "ranet3/config.${configExtension}";
   configPath = "/etc/${etcName}";

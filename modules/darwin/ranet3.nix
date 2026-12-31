@@ -15,7 +15,11 @@ let
   cfg = config.networking.ranet3;
   ranet3 = lib.getExe cfg.package;
   socketfilterfw = "/usr/libexec/ApplicationFirewall/socketfilterfw";
-  inherit (import ../common/daemon.nix { inherit lib cfg options; })
+  inherit
+    (import ../common/daemon.nix {
+      inherit lib cfg options;
+      darwin = true;
+    })
     exitDefault
     exitRefused
     etcName

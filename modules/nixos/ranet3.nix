@@ -14,6 +14,7 @@
 let
   cfg = config.networking.ranet3;
   ranet3 = lib.getExe cfg.package;
+  inherit (config.networking) firewall;
   # the daemon names its tun ranet3 unless link.tun says otherwise
   # ranet* also covers a ranet%d template and a ranet0 that a hand-written configFile names
   tunNames = [
@@ -32,6 +33,7 @@ let
     generated
     exitDefault
     exitRefused
+    exitOwnFlows
     etcName
     configPath
     controlSocket
@@ -60,6 +62,17 @@ in
         message = "networking.ranet3.extraArgs turns the control socket off, which ranet3 reload asks the daemon through, while a change to the config file still reloads the service.";
       }
     ];
+
+    # the firewall's strict check can look the way back up with no protocol and no port, which the rules that carry an exit's own
+    # connections select by, and then it drops the answer. The host may hold an exception, so this is no assertion.
+    warnings =
+      lib.optional
+        (
+          exitOwnFlows
+          && firewall.enable
+          && (firewall.checkReversePath == true || firewall.checkReversePath == "strict")
+        )
+        "networking.ranet3.settings gives cap.exit to a node that is an exit, and networking.firewall.checkReversePath is strict, which can drop the answers to a connection this host opens over a path: set it to \"loose\", or accept what arrives on the tun in networking.firewall.extraReversePathFilterRules.";
 
     users.groups.${cfg.group} = { };
 
