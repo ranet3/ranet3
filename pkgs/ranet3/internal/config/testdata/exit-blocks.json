@@ -1,0 +1,40 @@
+[
+  {
+    "name": "an empty block",
+    "cap": { "exit": {} },
+    "refused": "cap.exit writes no fallback"
+  },
+  {
+    "name": "auto and no fallback",
+    "cap": { "exit": { "default": "auto" } },
+    "refused": "cap.exit writes no fallback"
+  },
+  {
+    "name": "the kill switch",
+    "cap": { "exit": { "default": "auto", "fallback": "none" } },
+    "refused": "cap.exit writes fallback = \"none\""
+  },
+  {
+    "name": "auto with the uplink",
+    "cap": { "exit": { "default": "auto", "fallback": "uplink" } },
+    "refused": "cap.exit writes default = \"auto\""
+  },
+  {
+    "name": "a forwarded link",
+    "cap": { "exit": { "fallback": "uplink", "forward": ["docker0"] } },
+    "refused": "cap.exit writes forward"
+  },
+  {
+    "name": "sourced destinations",
+    "cap": {
+      "exit": { "fallback": "uplink" },
+      "table": { "sourced": { "to": ["2001:db8:ffff::/48"] } }
+    },
+    "refused": "cap.table.sourced is written"
+  },
+  {
+    "name": "the uplink alone",
+    "cap": { "exit": { "fallback": "uplink" } },
+    "refused": ""
+  }
+]

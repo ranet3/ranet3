@@ -83,15 +83,19 @@ func TestExitIsRefusedExactlyOnAnExit(t *testing.T) {
 		if err := c.Validate(); err != nil {
 			ht.Fatalf("advertising %v, announcing %v and an egress segment %v without cap.exit: %v", advertise, announce, segment, err)
 		}
-		auto := "auto"
-		for _, file := range []*exitchoice.File{{}, {Default: &auto}} {
-			c.Cap.Exit = file
+		auto, uplink := "auto", "uplink"
+		// taken is whether an exit takes the block, as every other node takes each
+		for _, block := range []struct {
+			file  *exitchoice.File
+			taken bool
+		}{{&exitchoice.File{}, false}, {&exitchoice.File{Default: &auto}, false}, {&exitchoice.File{Default: &auto, Fallback: &uplink}, false}, {&exitchoice.File{Fallback: &uplink}, true}} {
+			c.Cap.Exit = block.file
 			err := c.Validate()
-			switch {
-			case exit && (err == nil || !strings.Contains(err.Error(), "and this node is an exit (")):
-				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v: got %v, want cap.exit refused on an exit", advertise, announce, segment, file.Default != nil, err)
-			case !exit && err != nil:
-				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v: %v", advertise, announce, segment, file.Default != nil, err)
+			switch refused := exit && !block.taken; {
+			case refused && (err == nil || !strings.Contains(err.Error(), "this node is an exit (")):
+				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v and uplink %v: got %v, want cap.exit refused on an exit", advertise, announce, segment, block.file.Default != nil, block.file.Fallback != nil, err)
+			case !refused && err != nil:
+				ht.Fatalf("advertising %v, announcing %v and an egress segment %v with auto %v and uplink %v: %v", advertise, announce, segment, block.file.Default != nil, block.file.Fallback != nil, err)
 			}
 		}
 	})

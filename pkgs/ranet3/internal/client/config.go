@@ -37,6 +37,9 @@ import (
 // missing switch is reported before the exit mode it would have carried.
 func refuseExitModeHere(cfg *config.Config) error {
 	if cfg.Cap.Exit != nil {
+		if because := cfg.AnExit(); because != "" && forwardedFollowsTheMode {
+			return fmt.Errorf("config: this node is an exit (%s), and cap.exit is refused on an exit on macOS, which routes a socket bound to no address and no interface by its destination alone, so what this host's services answer to sessions from outside would follow the path: remove cap.exit, or stop offering the exit", because)
+		}
 		mode, err := cfg.ExitPolicy()
 		if err != nil {
 			return err

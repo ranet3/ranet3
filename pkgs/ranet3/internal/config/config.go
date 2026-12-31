@@ -263,6 +263,19 @@ func (c *Config) ExitReason(overlay []schema.Prefix) schema.Exit {
 	return schema.ExitOf(c.Advertised(), c.Routes().Announced(), len(c.Segments().Egress()) > 0, overlay)
 }
 
+// AnExit is why this node is an exit under its own overlay, as a refusal words it, empty for one that is none
+func (c *Config) AnExit() string {
+	switch exit := c.ExitReason(c.Overlay); {
+	case exit.Advertised.IsValid():
+		return fmt.Sprintf("cap.egress advertises %s", exit.Advertised)
+	case exit.Announced.IsValid():
+		return fmt.Sprintf("cap.route announces %s, which counts as a default", exit.Announced)
+	case exit.EgressSegment:
+		return fmt.Sprintf("cap.segment local %s delivers to egress", c.Segments().Egress()[0].SID)
+	}
+	return ""
+}
+
 // Advertised is the prefixes cap.egress advertises, nil without the block
 func (c *Config) Advertised() []netip.Prefix {
 	if c.Cap.Egress == nil {
@@ -1005,7 +1018,7 @@ func (c *Config) validateAcrossCapabilities() error {
 	if err := c.validateConnected(); err != nil {
 		return err
 	}
-	if err := c.validateExit(); err != nil {
+	if err := c.validateExitLAN(); err != nil {
 		return err
 	}
 	if err := c.validateSteerTo(); err != nil {
@@ -1141,18 +1154,9 @@ func (c *Config) validateConnected() error {
 	return nil
 }
 
-// A saved choice can activate an exit even when the file has no default.
-func (c *Config) validateExit() error {
+func (c *Config) validateExitLAN() error {
 	if c.Cap.Exit == nil {
 		return nil
-	}
-	switch exit := c.ExitReason(c.Overlay); {
-	case exit.Advertised.IsValid():
-		return exitRefused(fmt.Sprintf("cap.egress advertises %s", exit.Advertised))
-	case exit.Announced.IsValid():
-		return exitRefused(fmt.Sprintf("cap.route announces %s, which counts as a default", exit.Announced))
-	case exit.EgressSegment:
-		return exitRefused(fmt.Sprintf("cap.segment local %s delivers to egress", c.Segments().Egress()[0].SID))
 	}
 	overlay := c.Overlay
 	return schema.CheckPrefixes("config: cap.exit lan", c.Cap.Exit.LAN, func(prefix netip.Prefix) string {
@@ -1177,10 +1181,6 @@ func (c *Config) validateExitNeeds() error {
 		return errors.New("config: cap.exit is written and overlay is absent, so the mode cannot tell the mesh's addresses from the uplink's: write overlay with the prefixes the mesh numbers its nodes from")
 	}
 	return nil
-}
-
-func exitRefused(because string) error {
-	return fmt.Errorf("config: cap.exit permits this node to use another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit", because)
 }
 
 func (c *Config) validateSteerTo() error {

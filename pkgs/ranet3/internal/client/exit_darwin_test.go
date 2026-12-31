@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/config"
+	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
@@ -103,6 +104,22 @@ func TestExitModeRefusesWhatThisBuildLacksAtTheStartAndAtReload(t *testing.T) {
 	const invalid = "cap.exit: fallback is empty"
 	if err := refuseExitModeHere(&cfg); err == nil || err.Error() != invalid {
 		t.Errorf("empty fallback with forward and sourced returned %v, want %q", err, invalid)
+	}
+}
+
+// A Mac that is an exit is refused the block a Linux exit takes, and a Mac that is none takes it
+func TestExitModeIsRefusedOnAnExitHere(t *testing.T) {
+	const refused = "config: this node is an exit (cap.egress advertises 0.0.0.0/0), and cap.exit is refused on an exit on macOS, which routes a socket bound to no address and no interface by its destination alone, so what this host's services answer to sessions from outside would follow the path: remove cap.exit, or stop offering the exit"
+	east, uplink := "east", "uplink"
+	var cfg config.Config
+	macExitStart(&cfg)
+	cfg.Cap.Exit = &exitchoice.File{Default: &east, Fallback: &uplink, Paths: map[string][]schema.Addr{"east": macVia}}
+	if err := refuseExitModeHere(&cfg); err != nil {
+		t.Errorf("a path on a node that is no exit was refused with %v", err)
+	}
+	cfg.Cap.Egress = &egress.Egress{Advertise: []schema.Prefix{schema.MustPrefix("0.0.0.0/0")}}
+	if err := refuseExitModeHere(&cfg); err == nil || err.Error() != refused {
+		t.Errorf("a path on an exit was refused with %v, want %q", err, refused)
 	}
 }
 

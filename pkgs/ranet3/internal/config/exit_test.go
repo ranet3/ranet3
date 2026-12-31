@@ -260,8 +260,10 @@ func TestExitRefusalsReachTheLoader(t *testing.T) {
 	}
 }
 
-func TestExitIsRefusedOnAnExit(t *testing.T) {
-	const refusal = "config: cap.exit permits this node to use another exit, and this node is an exit (%s), whose own traffic and whose egress leave by its own uplink: remove cap.exit, or stop offering the exit"
+// An exit is refused a block with no fallback or with auto, for each reason it is one, and takes one that writes uplink alone
+func TestExitBlockOnAnExit(t *testing.T) {
+	const refusal = `config: this node is an exit (%s), and %s: an exit takes cap.exit only on Linux and only to send the connections it opens itself over a path, with fallback = "uplink" written and without default = "auto", forward or cap.table.sourced`
+	uplink := "uplink"
 	for _, c := range []struct {
 		reason, clause      string
 		toml, yaml, jsonish string
@@ -286,12 +288,26 @@ func TestExitIsRefusedOnAnExit(t *testing.T) {
 		},
 	} {
 		for format, body := range map[string]string{"toml": c.toml, "yaml": c.yaml, "json": c.jsonish} {
-			want := fmt.Sprintf(refusal, c.clause)
-			for _, def := range []string{"", "auto"} {
-				block := pathlessExit{}.block(format, def)
+			for _, written := range []struct {
+				exit      pathlessExit
+				def, what string
+			}{
+				{pathlessExit{}, "", "cap.exit writes no fallback"},
+				{pathlessExit{}, "auto", "cap.exit writes no fallback"},
+				{pathlessExit{fallback: &uplink}, "auto", `cap.exit writes default = "auto"`},
+				{pathlessExit{fallback: &uplink}, "", ""},
+			} {
+				block := written.exit.block(format, written.def)
 				extension, text := exitLeaf(format, block+strings.TrimPrefix(body, "{}"))
-				if _, err := load(t, extension, text); err == nil || err.Error() != want {
-					t.Errorf("cap.exit with default %q beside %s in %s was refused with %v, want %q", def, c.reason, format, err, want)
+				_, err := load(t, extension, text)
+				if written.what == "" {
+					if err != nil {
+						t.Errorf("cap.exit %q beside %s in %s was refused with %v, want it taken", block, c.reason, format, err)
+					}
+					continue
+				}
+				if want := fmt.Sprintf(refusal, c.clause, written.what); err == nil || err.Error() != want {
+					t.Errorf("cap.exit %q beside %s in %s was refused with %v, want %q", block, c.reason, format, err, want)
 				}
 			}
 		}

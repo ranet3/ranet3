@@ -1496,7 +1496,7 @@ func leafConfig() Config {
 // The case is checked against the schema before it is rendered, so a
 // capability that grows a field fails here until fullConfig or leafConfig
 // writes one, rather than passing a round trip that never carried it. An exit
-// is refused cap.exit, so the exit's file and the leaf's carry the two halves.
+// is refused the leaf's cap.exit, so the two files carry the two halves.
 func TestEveryWrittenFieldSurvivesEachEncoder(t *testing.T) {
 	every := fullConfig()
 	every.Cap.Exit = leafConfig().Cap.Exit

@@ -11,29 +11,42 @@ import (
 	"testing"
 )
 
-// TestExitNodesLoadAsListed holds the refusal of cap.exit to testdata/exit-nodes.json, the list checks/modules holds the
-// assertion of the NixOS and nix-darwin modules to. exit is why a node is an exit, empty for one that is none, and left
-// marks an exit whose refusal the modules leave to the daemon. Without cap.exit each node loads.
-func TestExitNodesLoadAsListed(t *testing.T) {
-	text, err := os.ReadFile("testdata/exit-nodes.json")
+// readList reads a list of cases that checks/modules reads too, refusing a field T lacks and an empty list
+func readList[T any](t *testing.T, name string) []T {
+	t.Helper()
+	text, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var nodes []struct {
+	var out []T
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&out); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s holds nothing", name)
+	}
+	return out
+}
+
+// TestExitNodesLoadAsListed holds the refusal of cap.exit to testdata/exit-nodes.json and testdata/exit-blocks.json, the lists
+// checks/modules holds the assertion of the NixOS and nix-darwin modules to. exit is why a node is an exit, empty for one that is
+// none, and left marks an exit whose refusal the modules leave to the daemon. refused names what an exit is refused a block for, empty
+// for one it takes. Without cap.exit each node loads.
+func TestExitNodesLoadAsListed(t *testing.T) {
+	nodes := readList[struct {
 		Name    string          `json:"name"`
 		Overlay json.RawMessage `json:"overlay"`
 		Cap     map[string]any  `json:"cap"`
 		Exit    string          `json:"exit"`
 		Left    bool            `json:"left"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&nodes); err != nil {
-		t.Fatal(err)
-	}
-	if len(nodes) == 0 {
-		t.Fatal("the list holds no node")
-	}
+	}](t, "testdata/exit-nodes.json")
+	blocks := readList[struct {
+		Name    string         `json:"name"`
+		Cap     map[string]any `json:"cap"`
+		Refused string         `json:"refused"`
+	}](t, "testdata/exit-blocks.json")
 	for _, node := range nodes {
 		t.Run(node.Name, func(t *testing.T) {
 			if node.Left && node.Exit == "" {
@@ -57,16 +70,20 @@ func TestExitNodesLoadAsListed(t *testing.T) {
 				_, err = load(t, ".json", string(body))
 				return err
 			}
-			table := map[string]any{"table": map[string]any{}}
-			if err := loaded(table); err != nil {
+			if err := loaded(map[string]any{"table": map[string]any{}}); err != nil {
 				t.Fatalf("without cap.exit it was refused with %v", err)
 			}
-			table["exit"] = map[string]any{}
-			switch err := loaded(table); {
-			case node.Exit == "" && err != nil:
-				t.Errorf("it is no exit and was refused with %v", err)
-			case node.Exit != "" && (err == nil || err.Error() != exitRefused(node.Exit).Error()):
-				t.Errorf("it was refused with %v, want %v", err, exitRefused(node.Exit))
+			for _, block := range blocks {
+				caps := map[string]any{"table": map[string]any{}}
+				maps.Copy(caps, block.Cap)
+				err := loaded(caps)
+				if node.Exit == "" || block.Refused == "" {
+					if err != nil {
+						t.Errorf("%s was refused with %v, want it taken", block.Name, err)
+					}
+				} else if want := exitRefused(node.Exit, block.Refused); err == nil || err.Error() != want.Error() {
+					t.Errorf("%s was refused with %v, want %v", block.Name, err, want)
+				}
 			}
 		})
 	}
