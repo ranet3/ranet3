@@ -4,10 +4,14 @@
 package client
 
 import (
+	"errors"
+	"net/netip"
 	"slices"
 
+	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
 )
 
@@ -185,4 +189,67 @@ func (c *Client) drainLeaving(read exitRead) {
 		// followExit can be asleep on what it read before.
 		c.reread()
 	}
+}
+
+// capturedStatus reads the captured entries as the tun, the reconciler's last
+// pass and the host's main table have them now, those that leave last.
+func (c *Client) capturedStatus(overlay []schema.Prefix) []control.CapturedEntry {
+	enabled, leaving := c.Mesh.SteeringEnabled(), c.Mesh.Leaving().Policies()
+	captured := slices.DeleteFunc(c.Mesh.Steering().Policies(), func(policy srv6.Policy) bool { return !policy.Capture })
+	among := func(policies []srv6.Policy, entry srv6.Policy) bool {
+		return slices.ContainsFunc(policies, func(policy srv6.Policy) bool { return capturedEntry(policy) == capturedEntry(entry) })
+	}
+	var states []kernel.CapturedState
+	var main []kernel.MainRoutes
+	var mainErr error
+	if r := c.reconcilerNow(); enabled && len(captured) != 0 {
+		if r.Captured != nil {
+			states = r.Captured()
+		}
+		if r.MainRoutes != nil {
+			to := make([]netip.Prefix, 0, len(captured))
+			for _, policy := range captured {
+				to = append(to, policy.To)
+			}
+			if main, mainErr = r.MainRoutes(to); errors.Is(mainErr, kernel.ErrUnsupported) {
+				mainErr = nil
+			}
+		}
+	}
+	var out []control.CapturedEntry
+	for i, policy := range captured {
+		if !enabled && among(leaving, policy) {
+			continue
+		}
+		entry := control.CapturedEntry{From: policy.From, To: policy.To, Source: policy.Source}
+		var over netip.Prefix
+		if i < len(main) {
+			over, entry.Longer = main[i].Over, main[i].Inside
+		}
+		at := slices.IndexFunc(states, func(state kernel.CapturedState) bool { return state.CapturedEntry == capturedEntry(policy) })
+		sid, verdict := kernel.UnresolvedSegment(c.Mesh.Routes, c.Mesh.Segments().Holds, overlay, policy.Source, policy.Path)
+		switch {
+		case !enabled:
+			entry.State = control.CaptureStopped
+		case at < 0:
+			entry.State, entry.Reason = control.CaptureOff, "the reconciler has not put its rules in"
+		case states[at].Fault != "":
+			entry.State, entry.Reason = control.CaptureOff, states[at].Fault
+		case mainErr != nil:
+			entry.State, entry.Reason = control.CaptureUnknown, mainErr.Error()
+		case over.IsValid():
+			entry.State, entry.Reason = control.CaptureOff, "main holds all of it by "+over.String()
+		case sid.IsValid():
+			entry.State, entry.Reason = control.CaptureRefused, sid.String()+", "+verdict
+		default:
+			entry.State = control.CaptureOn
+		}
+		out = append(out, entry)
+	}
+	for _, policy := range leaving {
+		if !enabled || !among(captured, policy) {
+			out = append(out, control.CapturedEntry{From: policy.From, To: policy.To, Source: policy.Source, State: control.CaptureLeaving})
+		}
+	}
+	return out
 }

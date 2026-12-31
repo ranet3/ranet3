@@ -100,6 +100,7 @@ func (c *Client) Status() control.Status {
 		MeshAddresses:   MeshAddresses(cfg),
 		Segments:        segmentText(c.Mesh.Segments()),
 		Steering:        c.Mesh.Steering().Entries(),
+		Capture:         c.capturedStatus(cfg.Overlay),
 		SegmentCounters: control.SegmentCounters(c.Mesh.SegmentCounters()),
 		Transit:         control.TransitCounters(c.Mesh.TransitCounters()),
 		Disabled:        c.disabledSubsystems(),

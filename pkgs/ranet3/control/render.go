@@ -93,6 +93,9 @@ func RenderStatus(w io.Writer, s Status) {
 	for _, note := range exitNotes(s.Exit) {
 		fmt.Fprintln(w, "Exit: "+note)
 	}
+	for _, entry := range s.Capture {
+		fmt.Fprintln(w, "Steering: "+capturedLine(entry))
+	}
 	if waiting := s.MTUWaiting; waiting != nil {
 		note := fmt.Sprintf("TUN: MTU %d waits until the reconciler has applied the requested exit", waiting.MTU)
 		if waiting.Error != "" {

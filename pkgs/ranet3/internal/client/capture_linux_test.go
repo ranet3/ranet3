@@ -7,6 +7,7 @@ package client
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
 )
@@ -371,4 +373,61 @@ func TestStopEndsTheDrainOfAnEntry(t *testing.T) {
 	if over, late := p.c.drain.signals(); over != nil || late != nil {
 		t.Error("a drain goes on behind the begin of the stop")
 	}
+}
+
+// The status tells of an entry by the last pass first, then by the host's own routes, and by its path only where the kernel leads into the tun
+func TestStatusTellsTheStateOfACapturedEntry(t *testing.T) {
+	p := aheadOf(t)
+	drains := slowDrains(p.publishCase)
+	p.reload(t, captureTo(captureVia, captureA, captureB))
+	p.passes(1, aheadOff)
+	a, b := netip.MustParsePrefix(captureA), netip.MustParsePrefix(captureB)
+	var states []kernel.CapturedState
+	main := make([]kernel.MainRoutes, 2)
+	var unread error
+	adapter := p.c.reconcilerNow()
+	adapter.Captured = func() []kernel.CapturedState { return states }
+	adapter.MainRoutes = func(to []netip.Prefix) ([]kernel.MainRoutes, error) {
+		if !slices.Equal(to, []netip.Prefix{a, b}) {
+			t.Errorf("the status asks for main's routes to %v", to)
+		}
+		return main, unread
+	}
+	p.c.SetReconciler(adapter)
+	tells := func(when string, first, second control.CapturedEntry) {
+		t.Helper()
+		first.To, second.To = a, b
+		first.Source, second.Source = schema.MustAddr("3fff::2").Addr, schema.MustAddr("3fff::2").Addr
+		if got, want := p.c.Status().Capture, []control.CapturedEntry{first, second}; !slices.Equal(got, want) {
+			t.Errorf("%s the status tells %+v, want %+v", when, got, want)
+		}
+	}
+	unruled := control.CapturedEntry{State: control.CaptureOff, Reason: "the reconciler has not put its rules in"}
+	tells("ahead of a pass", unruled, unruled)
+	states = []kernel.CapturedState{{CapturedEntry: kernel.CapturedEntry{To: a}, Fault: "no address"}, {CapturedEntry: kernel.CapturedEntry{To: b}}}
+	down := control.CapturedEntry{State: control.CaptureRefused, Reason: captureVia + ", no route"}
+	tells("with a fault and a path that is down", control.CapturedEntry{State: control.CaptureOff, Reason: "no address"}, down)
+	states[0].Fault = ""
+	p.c.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(schema.MustAddr(captureVia).Addr, 64).Masked(), &netstack.Peer{ID: "example/peer"})
+	covered := control.CapturedEntry{State: control.CaptureRefused, Reason: captureVia + ", no route of its own"}
+	tells("with a route that only covers the segment", covered, covered)
+	p.c.Mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(schema.MustAddr(captureVia).Addr, 128), &netstack.Peer{ID: "example/peer"})
+	main[0].Inside = 3
+	up := control.CapturedEntry{State: control.CaptureOn}
+	tells("with the path up", control.CapturedEntry{State: control.CaptureOn, Longer: 3}, up)
+	main[0] = kernel.MainRoutes{Over: netip.MustParsePrefix("198.0.0.0/8")}
+	tells("with a shorter route of main", control.CapturedEntry{State: control.CaptureOff, Reason: "main holds all of it by 198.0.0.0/8"}, up)
+	main, unread = nil, errors.New("no dump")
+	unknown := control.CapturedEntry{State: control.CaptureUnknown, Reason: "no dump"}
+	tells("with main unread", unknown, unknown)
+	if _, err := p.c.SetSubsystem(t.Context(), control.SubsystemSteering, false); err != nil {
+		t.Fatal(err)
+	}
+	leaving := control.CapturedEntry{State: control.CaptureLeaving}
+	tells("with steering stopped", leaving, leaving)
+	p.passes(2, aheadOff)
+	close(drainAsked(t, drains))
+	p.publish()
+	ended := control.CapturedEntry{State: control.CaptureStopped}
+	tells("behind the drain", ended, ended)
 }

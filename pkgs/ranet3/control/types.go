@@ -317,6 +317,9 @@ type Status struct {
 	// Steering lists the cap.segment steer policies for this node's own
 	// packets in configuration order. It excludes the selected exit path.
 	Steering []string `json:"steering,omitempty"`
+	// Capture lists the entries of Steering with capture in the same order, and
+	// behind them those taken out that are still leaving
+	Capture []CapturedEntry `json:"capture,omitempty"`
 	// SegmentCounters is always present, zeroes included. Omitting it while
 	// nothing had happened yet would read the same as a node with no segment
 	// routing at all, and those are the two states a reader is trying to tell
