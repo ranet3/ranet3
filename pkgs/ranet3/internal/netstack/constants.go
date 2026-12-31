@@ -86,15 +86,12 @@ const (
 )
 
 // controlQueueSize is how many control packets one peer may have in flight.
-// It has to hold a whole periodic dump, which is one packet per thirty-eight
-// plain prefixes or thirty-one source-specific ones, or the dump is truncated
-// and the rest waits for the next interval.
-//
-// A full queue carries fewer prefixes than maxRouteKeys, so a table at its own
-// limit still truncates, and because the dump walks maps each one carries a
-// different subset: a prefix missed four dumps running expires at the
-// neighbor. A table that large needs a dump that resumes where the last one
-// stopped, and this one samples afresh each time.
+// Full, it can carry fewer prefixes than babel's maxRouteKeys. An update that
+// needs more goes in parts: babel owes the neighbor the prefixes of each
+// refused packet and sends them in the triggered updates that follow. The walk
+// over the table can start at another place each time, so a prefix in the
+// first part of one update can be in the last part of the next, past the
+// interval the first one named.
 const controlQueueSize = 256
 
 // defaultCloseGrace bounds how long Close waits for the ordered sender.
