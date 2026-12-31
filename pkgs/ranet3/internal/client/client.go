@@ -1001,6 +1001,7 @@ func (c *Client) KernelRuntime() kernel.Runtime {
 		EgressSegment: len(cfg.Segments().Egress()) > 0,
 		LocalSID:      func(sid netip.Addr) bool { return c.Mesh.Segments().Holds(sid) },
 		Sessions:      c.LiveSessions,
+		LocalPorts:    func() (kernel.Ports, error) { return kernel.ParsePorts(Sysctl("net/ipv4/ip_local_port_range")) },
 		Sends:         c.liveSends,
 		Host:          c.host,
 		Events:        c.events,

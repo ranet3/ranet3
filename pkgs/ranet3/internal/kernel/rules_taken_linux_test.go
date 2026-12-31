@@ -35,11 +35,12 @@ type takenLabRule struct {
 	priority uint32
 	iif      string
 	from, to netip.Prefix
+	flow     Flow
 	body     []byte
 }
 
 func (r takenLabRule) is(rule DumpedRule) bool {
-	return r.family == rule.Family && r.priority == rule.Priority && r.iif == rule.IIF && r.from == rule.From && r.to == rule.To
+	return r.family == rule.Family && r.priority == rule.Priority && r.iif == rule.IIF && r.from == rule.From && r.to == rule.To && r.flow == rule.Flow
 }
 
 // takenLab is a namespace of the mesh's rules in mode off and mode 2 beside
@@ -53,7 +54,10 @@ type takenLab struct {
 	rules []takenLabRule
 }
 
-func openTakenLab(t *testing.T) *takenLab {
+func openTakenLab(t *testing.T) *takenLab { return openRuleLab(t, takenRules(false)) }
+
+// openRuleLab is takenLab's namespace under rules
+func openRuleLab(t *testing.T, rules []DumpedRule) *takenLab {
 	if os.Getuid() != 0 {
 		t.Skip("the real netlink path needs root on linux")
 	}
@@ -108,7 +112,7 @@ func openTakenLab(t *testing.T) *takenLab {
 		}
 	}
 	lab := &takenLab{conn: conn}
-	for _, rule := range takenRules(false) {
+	for _, rule := range rules {
 		lab.install(t, rule)
 	}
 	return lab
@@ -119,7 +123,7 @@ func openTakenLab(t *testing.T) *takenLab {
 func (l *takenLab) install(t *testing.T, rule DumpedRule) {
 	t.Helper()
 	held := Rule{Family: rule.Family, Priority: rule.Priority, From: schema.PrefixFrom(rule.From), To: schema.PrefixFrom(rule.To), IIF: rule.IIF,
-		FWMark: rule.FWMark, Table: schema.TableID(rule.Table), target: rule.Goto, suppress: rule.Suppress}
+		FWMark: rule.FWMark, Table: schema.TableID(rule.Table), target: rule.Goto, suppress: rule.Suppress, flow: rule.Flow}
 	action := uint8(0)
 	switch rule.Action {
 	case "goto":
@@ -135,7 +139,7 @@ func (l *takenLab) install(t *testing.T, rule DumpedRule) {
 	if action != 0 {
 		body[7] = action
 	}
-	l.rules = append(l.rules, takenLabRule{family: rule.Family, priority: rule.Priority, iif: rule.IIF, from: rule.From, to: rule.To, body: body})
+	l.rules = append(l.rules, takenLabRule{family: rule.Family, priority: rule.Priority, iif: rule.IIF, from: rule.From, to: rule.To, flow: rule.Flow, body: body})
 	if rule.Protocol == unix.RTPROT_KERNEL {
 		return
 	}

@@ -71,6 +71,10 @@ const (
 	// family's floor or longer, and for a hold of any length, which
 	// suppression never refuses.
 	priorityMesh = 5420
+	// priorityHostPastMesh is the gotos, on an exit that sends its own new flows
+	// over a path, that keep on main its BGP sessions and its TCP from each port
+	// outside the range of new flows, to priorityMeshEnd.
+	priorityHostPastMesh = 5429
 	// priorityOwn looks the mesh's table up for a source among this node's own prefixes.
 	priorityOwn = 5430
 	// priorityLinkSource looks main up, in modes 2 and 3, for the host's own
@@ -104,6 +108,16 @@ const (
 	// priorityDownRefused fails as unreachable each lookup to an overlay prefix
 	// that priorityDownMain passed on.
 	priorityDownRefused = 32765
+)
+
+// The protocols and the port a rule of the reconciler's selects by, as an IP
+// header numbers them and as BGP listens, and the last port a range of a rule
+// can hold.
+const (
+	protocolTCP  = 6
+	protocolUDP  = 17
+	portBGP      = 179
+	lastRulePort = 65534
 )
 
 // linuxLoopback is the name Linux gives its loopback link, the input every

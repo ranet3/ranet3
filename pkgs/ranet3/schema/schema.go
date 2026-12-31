@@ -290,8 +290,9 @@ func CapturesTheMachine(prefix netip.Prefix, overlay []Prefix) bool {
 	return prefix.Bits() < floor && !insideOverlay(prefix.Masked(), overlay)
 }
 
-// Exit names why a node is an exit, which withholds every route
-// CapturesTheMachine counts and never runs cap.exit: the first prefix cap.egress
+// Exit names why a node is an exit, which withholds every learned route
+// CapturesTheMachine counts and runs cap.exit for its own new flows alone: the
+// first prefix cap.egress
 // advertises that it counts, the first cap.route announces that it counts, and
 // an egress segment of cap.segment. Its zero value is a node that is none.
 type Exit struct {

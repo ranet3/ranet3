@@ -39,18 +39,21 @@ type fibRoute struct {
 
 // fibPacket is one lookup: a packet's source, its destination, its mark and the
 // link it arrived on, empty for the host's own lookup, which the kernel makes
-// with the loopback link as its input
+// with the loopback link as its input. An unspecified source is one that is not
+// chosen yet, and so is the source port 0 of TCP.
 type fibPacket struct {
 	source, destination netip.Addr
 	mark                uint32
 	iif                 string
+	proto               uint8
+	sport, dport        uint16
 }
 
 // input is the link the kernel gives p's lookup as its input
 func (p fibPacket) input() string { return cmp.Or(p.iif, linuxLoopback) }
 
 func (p fibPacket) String() string {
-	return fmt.Sprintf("from %s to %s mark %#x iif %s", p.source, p.destination, p.mark, p.input())
+	return fmt.Sprintf("from %s to %s mark %#x iif %s protocol %d from port %d to port %d", p.source, p.destination, p.mark, p.input(), p.proto, p.sport, p.dport)
 }
 
 // fib is the model of Linux's policy routing: the rules in the order the
@@ -92,6 +95,7 @@ func sourceBits(route fibRoute) int {
 // matches is fib_rule_match and the families' match for one rule
 // a rule naming a mark and no mask matches the mark exactly, as the kernel's
 // default mask of all ones does
+// an IPv6 lookup with no source matches no rule that names one (fib6_rule_match)
 func matches(rule Rule, p fibPacket) bool {
 	if familyOf(p.destination) != rule.Family {
 		return false
@@ -99,7 +103,13 @@ func matches(rule Rule, p fibPacket) bool {
 	if rule.To.IsValid() && !rule.To.Contains(p.destination) || rule.From.IsValid() && !rule.From.Contains(p.source) {
 		return false
 	}
+	if rule.From.IsValid() && p.source == netip.IPv6Unspecified() {
+		return false
+	}
 	if rule.IIF != "" && rule.IIF != p.input() {
+		return false
+	}
+	if rule.flow.Proto != 0 && rule.flow.Proto != p.proto || !inPorts(rule.flow.Sport, p.sport) || !inPorts(rule.flow.Dport, p.dport) {
 		return false
 	}
 	mask := rule.FWMask
@@ -107,6 +117,12 @@ func matches(rule Rule, p fibPacket) bool {
 		mask = ^uint32(0)
 	}
 	return (rule.FWMark^p.mark)&mask == 0
+}
+
+// inPorts reports a port that a rule's ports select, all of them where it names
+// none
+func inPorts(ports Ports, port uint16) bool {
+	return ports == (Ports{}) || ports.First <= port && port <= ports.Last
 }
 
 // walk is fib_rules_lookup over the rules, which each name a family
@@ -438,6 +454,7 @@ func drawExitMode(ht *hegel.T, overlay []schema.Prefix) exitView {
 	mode := drawExitLinks(ht, overlay)
 	mode.on = hegel.Draw(ht, hegel.Booleans())
 	mode.fallback = mode.on && hegel.Draw(ht, hegel.Booleans())
+	mode.ports = hegel.Draw(ht, hegel.SampledFrom([]Ports{{32768, 60999}, {1024, 65534}, {1, 1024}, {}}))
 	return mode
 }
 
@@ -540,7 +557,7 @@ func interpretExit(t *testing.T, ht testing.TB, overlay []schema.Prefix, entries
 		}
 	}
 	exit := rt.EgressSegment || slices.ContainsFunc(rt.Advertised, counts) || slices.ContainsFunc(rt.Announced, counts)
-	mode.on, mode.fallback = d.enabled(), d.protects()
+	mode.on, mode.fallback, mode.anExit = d.enabled(), d.protects(), exit
 	table := d.apply(Table{}, mode.forwarded).Normalized()
 	d.check(ht, table)
 	if mode.on {
@@ -656,7 +673,9 @@ var (
 // network, the host's own and arriving on the link, which mode 2 decides. It
 // adds a lookup from and into each own prefix the mirror throws under
 // fallback = "none", the host's own and arriving on each link forward names,
-// which 5445 decides.
+// which 5445 decides. Where an exit's own flows take the mode it adds each of
+// these once more as a flow of a protocol with its ports, from its source or
+// from none yet.
 func (h interpreted) packets(ht *hegel.T) []fibPacket {
 	var out []fibPacket
 	inputs := []string{"", "", "eth0", "br-1a", "eth1", "ppp0", "docker0", "dummy0"}
@@ -745,6 +764,29 @@ func (h interpreted) packets(ht *hegel.T) []fibPacket {
 			}
 		}
 	}
+	if !h.mode.ownFlows() {
+		return out
+	}
+	var flows []fibPacket
+	for _, proto := range []uint8{protocolTCP, protocolUDP, 1} {
+		for _, sport := range []uint16{0, 22, portBGP, 1024, 40000, 61000, 65535} {
+			for _, dport := range []uint16{443, portBGP} {
+				flows = append(flows, fibPacket{proto: proto, sport: sport, dport: dport})
+			}
+		}
+	}
+	for _, p := range slices.Clone(out) {
+		// twice as many as there are flows, the second half of them with no source yet
+		at := hegel.Draw(ht, hegel.Integers(0, 2*len(flows)-1))
+		p.proto, p.sport, p.dport = flows[at/2].proto, flows[at/2].sport, flows[at/2].dport
+		if at%2 == 1 {
+			p.source = netip.IPv4Unspecified()
+			if p.destination.Is6() {
+				p.source = netip.IPv6Unspecified()
+			}
+		}
+		out = append(out, p)
+	}
 	return out
 }
 
@@ -768,17 +810,45 @@ func (h interpreted) inOverlay(address netip.Addr) bool {
 	return slices.ContainsFunc(h.rt.Overlay, func(prefix schema.Prefix) bool { return prefix.Contains(address) })
 }
 
-// modeTwo reports p of a family mode 2 adds its rules to, one the tun holds an
-// overlay address of
+// modeTwo reports p of a family mode 2 adds a leaf's rules to, one the tun holds
+// an overlay address of
 func (h interpreted) modeTwo(p fibPacket) bool {
-	return h.mode.on && !slices.Contains(h.mode.unaddressed, familyOf(p.destination))
+	return h.mode.on && !h.mode.ownFlows() && !slices.Contains(h.mode.unaddressed, familyOf(p.destination))
+}
+
+// ownSend reports p a new flow of an exit's own, which alone its mode takes: a
+// lookup of the host's own for UDP from the ports of new flows, and for TCP that
+// 5429 does not send past, which is no BGP and has no port yet or one of those,
+// 65535 among them. A family has it while the tun holds an overlay address of it
+// and one of this node's own prefixes lies in the overlay.
+func (h interpreted) ownSend(p fibPacket, landing uint32) bool {
+	if !h.mode.ownFlows() || h.mode.ports == (Ports{}) || slices.Contains(h.mode.unaddressed, familyOf(p.destination)) ||
+		p.input() != linuxLoopback || !slices.ContainsFunc(h.own, func(prefix netip.Prefix) bool {
+		return familyOf(prefix.Addr()) == familyOf(p.destination) && schema.InsideOverlay(prefix, h.rt.Overlay)
+	}) {
+		return false
+	}
+	switch p.proto {
+	case protocolTCP:
+		return landing > priorityHostPastMesh || p.dport != portBGP && (p.sport == 0 || p.sport == 65535 || inPorts(h.mode.ports, p.sport))
+	case protocolUDP:
+		return inPorts(h.mode.ports, p.sport)
+	}
+	return false
+}
+
+// ownInside reports source inside one of this node's own prefixes of the overlay
+func (h interpreted) ownInside(source netip.Addr) bool {
+	return slices.ContainsFunc(h.own, func(prefix netip.Prefix) bool {
+		return prefix.Contains(source) && schema.InsideOverlay(prefix, h.rt.Overlay)
+	})
 }
 
 // uplinkSource reports p the host's own lookup in mode 2 from an address of a
 // link outside the mesh that neither the overlay nor an own prefix holds, which
 // 5405 takes
 func (h interpreted) uplinkSource(p fibPacket) bool {
-	return h.modeTwo(p) && p.input() == linuxLoopback && !h.inOverlay(p.source) && !h.owns(p.source) && slices.ContainsFunc(h.mode.links(), func(link Link) bool {
+	return h.modeTwo(p) && p.input() == linuxLoopback && !h.inOverlay(p.source) && !h.owns(p, 0) && slices.ContainsFunc(h.mode.links(), func(link Link) bool {
 		return slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == p.source })
 	})
 }
@@ -816,9 +886,13 @@ func (h interpreted) linkSource(p fibPacket) bool {
 	return false
 }
 
-// caughtAll reports p the host's own lookup in mode 2, or one arriving on a
-// link forward expands to, which 5440 takes
-func (h interpreted) caughtAll(p fibPacket) bool {
+// caughtAll reports p a lookup 5440 takes: in mode 2 the host's own or one
+// arriving on a link forward expands to, and of an exit's own flows one with no
+// source yet. An IPv6 one with a source comes there only past 5435.
+func (h interpreted) caughtAll(p fibPacket, landing uint32) bool {
+	if h.ownSend(p, landing) {
+		return p.source.IsUnspecified() || p.source.Is6() && landing > priorityLinkSource
+	}
 	return h.modeTwo(p) && (p.input() == linuxLoopback || slices.Contains(h.mode.forwarded, p.iif))
 }
 
@@ -833,7 +907,7 @@ func (h interpreted) pastOwn(p fibPacket, landing, past uint32) string {
 			return route.device
 		}
 	}
-	if landing <= priorityCatchAll && h.caughtAll(p) {
+	if landing <= priorityCatchAll && h.caughtAll(p, landing) {
 		if route, ok := lookup(h.kernel.tables[DefaultTable], p); ok && !route.throw {
 			return answer(route)
 		}
@@ -850,9 +924,16 @@ func (h interpreted) pastOwn(p fibPacket, landing, past uint32) string {
 	return h.others(p, past, math.MaxUint32)
 }
 
-// owns reports source inside one of this node's own prefixes
-func (h interpreted) owns(source netip.Addr) bool {
-	return slices.ContainsFunc(h.own, func(prefix netip.Prefix) bool { return prefix.Contains(source) })
+// owns reports a lookup 5430 takes, one from a source inside one of this node's
+// own prefixes, and of an exit's own flows from one in the overlay
+func (h interpreted) owns(p fibPacket, landing uint32) bool {
+	if p.source == netip.IPv6Unspecified() {
+		return false
+	}
+	if h.mode.ownFlows() {
+		return h.ownSend(p, landing) && h.ownInside(p.source)
+	}
+	return slices.ContainsFunc(h.own, func(prefix netip.Prefix) bool { return prefix.Contains(p.source) })
 }
 
 // others is where the rules of another program at priorities from lo up to hi
@@ -906,7 +987,8 @@ func answer(route fibRoute) string {
 // network forward leaves out to main, and the host's own and a forwarded
 // link's to the mirror. Under fallback = "none", in either family, a lookup
 // left goes to main for an own prefix the mirror throws, and the host's own and
-// a forwarded link's are unreachable otherwise.
+// a forwarded link's are unreachable otherwise. On an exit under "uplink" 5430
+// and 5440 take its own new flows alone (ownSend).
 func (h interpreted) expected(p fibPacket) string {
 	if before := h.others(p, 0, priorityUnderlayPastOverlay); before != "none" {
 		return before
@@ -941,7 +1023,7 @@ func (h interpreted) expected(p fibPacket) string {
 	if route, ok := lookup(h.host.tables[schema.TableMain], p); ok && (route.destination.Bits() > 0 || route.unreachable) && reaches(priorityMain) {
 		return answer(route)
 	}
-	mesh, own := reaches(priorityMesh), reaches(priorityOwn) && h.owns(p.source)
+	mesh, own := reaches(priorityMesh), reaches(priorityOwn) && h.owns(p, landing)
 	if inside {
 		// past 5110 an overlay destination meets the mirror at 5420 and 5430 as any other does, the overlay's hold among its routes
 		suppress := schema.MinSubnetBits4 - 1
@@ -993,8 +1075,9 @@ func (h interpreted) withoutCountedHolds() *netstack.RouteTable {
 // fallback, the last two with the tun holding an overlay address of each family
 // and holding none of either in turn, mode 3's mirror holding no route that
 // counts but the two steered defaults while its path is up. 5430 holds no
-// selector a different one of its selectors holds, and still takes a lookup
-// from every source some own prefix holds, nested own prefixes among them.
+// selector a different one of its selectors holds for the same flow, and still
+// takes a lookup from every source some own prefix holds, nested own prefixes
+// among them.
 func TestRuleWalkSendsEveryPacketWhereTheRulesSay(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		build := drawInterpreted(t, ht)
@@ -1006,7 +1089,7 @@ func TestRuleWalkSendsEveryPacketWhereTheRulesSay(t *testing.T) {
 					continue
 				}
 				if slices.ContainsFunc(h.kernel.rules, func(o Rule) bool {
-					return o.Priority == priorityOwn && o != rule && o.Family == rule.Family && holds(o.From.Prefix, rule.From.Prefix)
+					return o.Priority == priorityOwn && o != rule && o.Family == rule.Family && o.flow == rule.flow && holds(o.From.Prefix, rule.From.Prefix)
 				}) {
 					ht.Fatalf("5430 selects %s, which another of its selectors holds, from own prefixes %v", rule.From, h.own)
 				}
@@ -1507,8 +1590,15 @@ func TestRuleWalkNamedCases(t *testing.T) {
 	overlay, forwarding, defaultsAndSubnets := namedOverlay, namedForwarding, namedDefaults
 	marked := func(p fibPacket, mark uint32) fibPacket { p.mark = mark; return p }
 	arriving := func(link string, p fibPacket) fibPacket { p.iif = link; return p }
+	flow := func(proto uint8, sport, dport uint16, p fibPacket) fibPacket {
+		p.proto, p.sport, p.dport = proto, sport, dport
+		return p
+	}
 	refusing := forwarding
 	refusing.fallback = true
+	// an exit that reads the ports of its new flows
+	exiting := forwarding
+	exiting.ports = Ports{32768, 60999}
 	// a subnet router announcing the LAN through eth1 it holds an address in
 	routerLinks := NetworkState{
 		IPv4: NetworkFamily{Links: []Link{
@@ -1674,6 +1764,33 @@ func TestRuleWalkNamedCases(t *testing.T) {
 				arriving("br-1a", from("203.0.113.130", "203.0.113.40")): "eth0",
 				from("192.0.2.5", "203.0.113.9"):                         tunDevice,
 			},
+		},
+		"mode 3 on an exit with its path up, which its own new flows alone take": {
+			entries:       append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "192.0.2.0/26"), at(netstack.Local, "3fff::/64")),
+			mode:          exiting,
+			egressSegment: true,
+			sids:          []netip.Addr{interpretedSID},
+			packets: map[fibPacket]string{
+				// with no source yet at 5440, and from the overlay address it gets then at 5430
+				flow(protocolTCP, 0, 443, from("0.0.0.0", "203.0.113.40")): tunDevice, flow(protocolTCP, 0, 443, from("192.0.2.5", "203.0.113.40")): tunDevice,
+				flow(protocolTCP, 0, 443, from("::", "2001:db8:c::1")): tunDevice, flow(protocolTCP, 40000, 443, from("3fff::5", "2001:db8:c::1")): tunDevice,
+				flow(protocolUDP, 40000, 53, from("0.0.0.0", "203.0.113.40")): tunDevice, flow(protocolUDP, 40000, 53, from("3fff::5", "2001:db8:c::1")): tunDevice,
+				// what a service answers, BGP, a protocol with no ports, and a source of the uplink's
+				flow(protocolTCP, 22, 40000, from("192.0.2.5", "203.0.113.40")): "eth0", flow(protocolUDP, 53, 40000, from("3fff::5", "2001:db8:c::1")): "eth0",
+				flow(protocolTCP, 40000, portBGP, from("192.0.2.5", "203.0.113.40")): "eth0", flow(protocolTCP, 0, portBGP, from("::", "2001:db8:c::1")): "eth0",
+				from("192.0.2.5", "203.0.113.40"): "eth0", from("::", "2001:db8:c::1"): "eth0",
+				flow(protocolTCP, 40000, 443, from("198.51.100.10", "203.0.113.40")): "eth0", flow(protocolTCP, 40000, 443, from("2001:db8:a::10", "2001:db8:c::1")): "eth0",
+				// what it forwards, from its own overlay addresses too
+				arriving("eth1", flow(protocolTCP, 40000, 443, from("192.0.2.5", "203.0.113.40"))):      "eth0",
+				arriving("br-1a", flow(protocolTCP, 40000, 443, from("203.0.113.130", "203.0.113.40"))): "eth0",
+			},
+		},
+		"mode 3 on an exit that holds no IPv4 prefix of its own in the overlay, whose own IPv4 flows stay on main": {
+			entries:       append(slices.Clone(defaultsAndSubnets), learnedAt("3fff:8::46/128"), at(netstack.Local, "3fff::/64")),
+			mode:          exiting,
+			egressSegment: true,
+			sids:          []netip.Addr{interpretedSID},
+			packets:       map[fibPacket]string{flow(protocolTCP, 0, 443, from("0.0.0.0", "203.0.113.40")): "eth0", flow(protocolTCP, 0, 443, from("::", "2001:db8:c::1")): tunDevice},
 		},
 		"a subnet router's LAN address in mode 2, which 5405 leaves to 5430": {
 			entries: router,

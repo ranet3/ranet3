@@ -115,7 +115,7 @@ func runBeside(t *testing.T, c exitBeside) {
 				}
 			} else {
 				besideEntries(d, state == besideRetracted)
-				d.mode(t, []string{exitBridge}, true, nil)
+				d.mode(t, []string{exitBridge}, true)
 				besideConverged(t, lab, state == besideLive)
 			}
 			t.Logf("the leaf holds the rules\n%s", exitAllRules(t, lab.leaf))
@@ -234,7 +234,7 @@ func TestExitLabCrashHelper(t *testing.T) {
 	leaf := netnstest.JoinThread(t, path)
 	d := startExitDaemon(t, leaf)
 	besideEntries(d, false)
-	d.mode(t, []string{exitBridge}, true, nil)
+	d.mode(t, []string{exitBridge}, true)
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 

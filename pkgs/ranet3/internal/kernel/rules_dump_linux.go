@@ -136,10 +136,15 @@ func decodeDumpedRuleChecked(message netlink.Message) (DumpedRule, bool, error) 
 			rule.Unread |= SelectorUIDRange
 		case unix.FRA_IP_PROTO:
 			rule.Unread |= SelectorIPProto
+			if len(value) == 1 {
+				rule.Flow.Proto = value[0]
+			}
 		case unix.FRA_SPORT_RANGE:
 			rule.Unread |= SelectorSport
+			rule.Flow.Sport = portsFromBytes(value)
 		case unix.FRA_DPORT_RANGE:
 			rule.Unread |= SelectorDport
+			rule.Flow.Dport = portsFromBytes(value)
 		case fraDSCP:
 			rule.Unread |= SelectorDSCP
 		case fraFlowlabel:
@@ -151,6 +156,20 @@ func decodeDumpedRuleChecked(message netlink.Message) (DumpedRule, bool, error) 
 		rule.Unread |= SelectorDSCP
 	}
 	return rule, true, nil
+}
+
+// portsFromBytes reads struct fib_rule_port_range of linux/fib_rules.h, the two ends in the host's order, and is no range for any
+// other length
+func portsFromBytes(value []byte) Ports {
+	if len(value) != 4 {
+		return Ports{}
+	}
+	return Ports{First: binary.NativeEndian.Uint16(value), Last: binary.NativeEndian.Uint16(value[2:])}
+}
+
+// portBytes is the range as portsFromBytes reads it
+func portBytes(ports Ports) []byte {
+	return binary.NativeEndian.AppendUint16(binary.NativeEndian.AppendUint16(nil, ports.First), ports.Last)
 }
 
 // actionName is the action as `ip rule` spells it

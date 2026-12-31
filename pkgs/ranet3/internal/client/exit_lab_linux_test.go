@@ -229,15 +229,15 @@ func startExitDaemon(t *testing.T, leaf *netnstest.Thread) *exitDaemon {
 	return d
 }
 
-// mode hands the reconciler the leaf's table running cap.exit with forward and fallback = "uplink", mode off where on is false, and the announcements,
-// and waits for a pass that took them, since the state a wait looks for may be the one the last table left
-func (d *exitDaemon) mode(t *testing.T, forward []string, on bool, announced []netip.Prefix) {
+// mode hands the reconciler the leaf's table running cap.exit with forward and fallback = "uplink", mode off where on is false,
+// and waits for a pass that took it, since the state a wait looks for may be the one the last table left
+func (d *exitDaemon) mode(t *testing.T, forward []string, on bool) {
 	t.Helper()
 	var mode *kernel.ExitMode
 	if on {
 		mode = &kernel.ExitMode{Forward: forward, Fallback: kernel.FallbackUplink}
 	}
-	d.hand(t, d.node.config().Cap.Table.WithMode(mode), announced)
+	d.hand(t, d.node.config().Cap.Table.WithMode(mode), nil)
 }
 
 // withoutOverlayAddress hands the reconciler the table it runs less its addresses of each of families, 4 or 6, which the reconciler
@@ -536,8 +536,8 @@ type exitLabArm struct {
 	// on runs cap.exit, forwarding the links forward names
 	on      bool
 	forward []string
-	// retracted holds the mesh's defaults unreachable, and exit makes this node an exit with another exit's halves learned
-	retracted, exit bool
+	// retracted holds the mesh's defaults unreachable
+	retracted bool
 	// strict sets rp_filter 1 on the uplink, and fib writes NixOS's reverse path chain, "strict" or "loose"
 	strict bool
 	fib    string
@@ -638,12 +638,6 @@ func exitLabArms() []exitLabArm {
 		probes: slices.Concat(rulesOut(internet4), rulesOut(internet6),
 			rulesRow("192.0.2.5", tun, tun, tun, up, up), rulesRow("3fff::5", tun, tun, tun, up, up)),
 		flows: flows(up, up), replies: answered(true, true),
-	}, {
-		// an exit withholds every route that counts as a default, so mode 2's catch-all finds none and its own traffic leaves by its uplink
-		name: "an exit with another exit's halves", on: true, exit: true, catchAlls: lo,
-		probes: slices.Concat(rulesOut(internet4), rulesOut(internet6),
-			rulesRow("192.0.2.5", tun, tun, tun, up, up), rulesRow("3fff::5", tun, tun, tun, up, up)),
-		flows: flows(up, up), replies: answered(true, true),
 	}}, unaddressed, []exitLabArm{{
 		// another writer's overlay addresses on the tun, cap.table writing none, address both families, so the host's own traffic,
 		// connected or not, follows the mode into the tun from them
@@ -676,16 +670,8 @@ func TestTUNExitModeSendsEachSocketWhereModeTwoSays(t *testing.T) {
 				exitLabHost[4].subnet.String(): d.learned, exitLabHost[6].subnet.String(): d.learned,
 				"0.0.0.0/0": d.learned, "::/0": d.learned,
 			}
-			var announced []netip.Prefix
-			switch {
-			case arm.retracted:
+			if arm.retracted {
 				entries["0.0.0.0/0"], entries["::/0"] = netstack.Unreachable, netstack.Unreachable
-			case arm.exit:
-				entries["0.0.0.0/0"], entries["::/0"] = netstack.Local, netstack.Local
-				for _, half := range []string{"0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"} {
-					entries[half] = d.learned
-				}
-				announced = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 			}
 			for prefix, value := range entries {
 				d.node.Mesh.Routes.Set(netip.Prefix{}, netip.MustParsePrefix(prefix), value)
@@ -703,7 +689,7 @@ func TestTUNExitModeSendsEachSocketWhereModeTwoSays(t *testing.T) {
 				reverseFib(t, lab.leaf, arm.fib == "strict")
 				t.Cleanup(func() { reverseFibRemove(t, lab.leaf) })
 			}
-			d.mode(t, arm.forward, arm.on, announced)
+			d.mode(t, arm.forward, arm.on)
 			// catchAll is the arm's rules at 5440 with none in each family of unaddressed
 			catchAll := func(unaddressed ...int) []string {
 				var want []string
@@ -718,7 +704,7 @@ func TestTUNExitModeSendsEachSocketWhereModeTwoSays(t *testing.T) {
 				return want
 			}
 			waitFor(t, convergeBudget, "the reconciler to install the arm's catch-all and its routes", func() bool {
-				return slices.Equal(exitRules(t, lab.leaf, 5440), catchAll()) && exitDefaults(t, lab.leaf, !arm.retracted && !arm.exit)
+				return slices.Equal(exitRules(t, lab.leaf, 5440), catchAll()) && exitDefaults(t, lab.leaf, !arm.retracted)
 			})
 			switch {
 			case arm.unaddressed != 0:
@@ -730,7 +716,7 @@ func TestTUNExitModeSendsEachSocketWhereModeTwoSays(t *testing.T) {
 				exitByHand(t, lab.leaf)
 				d.settled(t, lab.leaf, "kernel", catchAll())
 			}
-			waitFor(t, convergeBudget, "the mesh's defaults", func() bool { return exitDefaults(t, lab.leaf, !arm.retracted && !arm.exit) })
+			waitFor(t, convergeBudget, "the mesh's defaults", func() bool { return exitDefaults(t, lab.leaf, !arm.retracted) })
 			t.Logf("the leaf holds the rules\n%s", exitAllRules(t, lab.leaf))
 			if status := d.routes.Stats().Exit; status != nil {
 				t.Logf("the exit status reads %+v", *status)

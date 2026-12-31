@@ -303,6 +303,11 @@ type Runtime struct {
 	// has no sessions, and New and SetTable refuse cap.exit with it. It is
 	// here rather than in the capability because no operator writes it down.
 	Sessions func() int
+	// LocalPorts reads the range of ports the host gives its new flows, which
+	// tells an exit's own from what its services answer (ownFlowRules). A pass
+	// asks it on a node that is an exit under cap.exit alone, and with nil such
+	// a node sends nothing over its path.
+	LocalPorts func() (Ports, error)
 	// Sends reports where the live sessions send their underlay now, each
 	// with the source and interface its datagrams carry. Nil reports none
 	Sends func() []Send
@@ -636,6 +641,8 @@ type Rule struct {
 	FWMark, FWMask uint32
 	// IIF is FRA_IIFNAME, the device a packet arrived on, empty for any
 	IIF string
+	// flow is FRA_IP_PROTO, FRA_SPORT_RANGE and FRA_DPORT_RANGE, which only a rule at a priority flowPriority names holds
+	flow Flow
 	// Table is the table a lookup reads
 	Table schema.TableID
 	// Priority is FRA_PRIORITY, the rule's position in the list
@@ -726,6 +733,9 @@ func (r Rule) String() string {
 	if r.l3mdev {
 		parts = append(parts, "l3mdev")
 	}
+	if r.flow != (Flow{}) {
+		parts = append(parts, r.flow.String())
+	}
 	parts = append(parts, "family "+string(r.Family))
 	switch r.action {
 	case actionGoto:
@@ -748,6 +758,7 @@ func (r Rule) dumped(proto uint8) DumpedRule {
 	held := DumpedRule{
 		Family: r.Family, Priority: r.Priority, To: r.To.Prefix, From: r.From.Prefix, IIF: r.IIF, OIF: r.oif,
 		FWMark: r.FWMark, FWMask: r.FWMask, L3mdev: r.l3mdev, Invert: r.invert,
+		Flow: r.flow, Unread: r.flow.selectors(),
 		Action: r.action.String(), Goto: r.target, Suppress: r.suppress, Protocol: proto,
 	}
 	if r.FWMark != 0 && r.FWMask == 0 {
@@ -2466,6 +2477,11 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 	if judged {
 		exit, status = r.exitPass(held, snapshot, network)
 	}
+	var portsErr error
+	if exit.ownFlows() && r.rules != nil {
+		exit.ports, portsErr = r.localPorts()
+		report.Ports = exit.ports
+	}
 	var own []netip.Prefix
 	if judged && r.rules != nil {
 		own = r.ownPrefixes(snapshot)
@@ -2545,8 +2561,31 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 			}
 		}
 	}
+	// On an exit no default of the mesh's table stands beside a 5430 or 5440 that selects what the exit forwards. Under a path such a
+	// rule goes out ahead of the defaults, and where it cannot, or the ports are not known, the defaults do. A pass that judges no mode
+	// only looks. One that cannot list the rules leaves the routes an earlier pass judged, since lookups that may stand would go on to
+	// main without the defaults while the tun refuses, and takes the defaults of an earlier process out.
+	ownFlows, unlisted := r.rules != nil && r.ownFlows(), false
+	if ownFlows {
+		wide := func(rule Rule) bool {
+			return (rule.Priority == priorityOwn || rule.Priority == priorityCatchAll) && rule.flow == (Flow{})
+		}
+		ready := !rules.broken && !slices.ContainsFunc(rules.rules, wide)
+		if judged {
+			ready = rules.narrow(derivedRules(r.table.ID, r.rt.Overlay, own, exit)) && portsErr == nil
+		}
+		unlisted = rules.broken && r.derived.Load() != nil
+		if !ready && !unlisted {
+			desired = slices.DeleteFunc(slices.Clone(desired), r.captures)
+		}
+	}
 	var routesErr error
-	if canWriteRoutes {
+	switch {
+	case unlisted:
+		routesErr = errors.New("kernel: leave routes unchanged until the rules are listed")
+	case !canWriteRoutes:
+		routesErr = errors.New("kernel: leave routes unchanged until exit refusal is installed")
+	default:
 		input := routeInput{bare: r.bare, listed: listed}
 		report.RoutesJudged, routesErr = r.applyRoutes(desired, r.coverFamilies(status), &input, rules)
 		report.RoutePending = input.pending
@@ -2556,8 +2595,6 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 				report.RoutePending = "tun addresses were not listed"
 			}
 		}
-	} else {
-		routesErr = errors.New("kernel: leave routes unchanged until exit refusal is installed")
 	}
 	report.RouteError = exitFailure(routesErr)
 	// a pass whose listing failed wrote nothing and tells the record the last pass
@@ -2580,15 +2617,20 @@ func (r *Reconciler) reconcilePass() (report ExitReport, err error) {
 		r.exitStatus.Fallback = fallback
 	}
 	exit.unheld = fallback == nil || !fallback.chained
+	// and an exit without a path has that 5430 only once a listing shows the defaults out
+	if r.rules != nil && r.table.Mode() == nil && r.exit() && (r.installed == nil || slices.ContainsFunc(slices.Collect(maps.Keys(r.installed)), r.captures)) {
+		own = nil
+	}
 	var rulesErr error
 	report.RulesJudged, rulesErr = r.applyRules(rules, own, exit, judged)
-	report.RuleError = exitFailure(rulesErr)
+	// without the ports the pass derived no lookup of the path
+	report.RuleError = appendFailure(exitFailure(portsErr), rulesErr)
 	if judged && asked {
 		r.wordRules(fallback, rules, own, exit)
 		r.reportFallbackState(fallback)
 		report.Switch, report.SwitchError = requestedSwitch(fallback, fallbackErr)
 	}
-	err = errors.Join(switchErr, addressErr, routesErr, rulesErr, fallbackErr)
+	err = errors.Join(switchErr, addressErr, portsErr, routesErr, rulesErr, fallbackErr)
 	unmirrored := err
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
@@ -2698,7 +2740,7 @@ func (r *Reconciler) sampleCapture() {
 	}
 	allowed, changed := r.liveness.sample(r.now(), r.rt.Sessions())
 	r.capture = allowed
-	// capture becoming allowed is reported by applyRoutes, since an exit installs no route that counts
+	// capture becoming allowed is reported by applyRoutes, since an exit installs no learned route that counts
 	if changed && !allowed && r.carriesUnsourced(maps.Keys(r.installed)) {
 		slog.Warn("kernel is withdrawing the routes that would carry this machine's own traffic",
 			"grace", r.table.Grace,
@@ -3449,10 +3491,11 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 		// the host's own traffic that ends at it with an error. RFC 8966 section
 		// 3.5.4 is kept for it by the mesh's own lookup, for each tun read no
 		// steering policy takes past it.
-		// An exit declines every route that counts, capture allowed or not:
-		// with another exit's default in this table, on linux the exit's own
-		// traffic from its own prefixes would take it into the tun at 5430 and
-		// out of that exit (routing.md, where a lookup ends on Linux).
+		// An exit declines every learned route that counts, capture allowed or
+		// not: with another exit's default in this table, on linux what comes
+		// from its own prefixes would take it into the tun at 5430 and out of
+		// that exit (routing.md, where a lookup ends on Linux). The two
+		// defaults of a path it names go in below, beside ownFlowRules.
 		// Mode 3 declines every route that counts as well, and installs its
 		// own two defaults below in their place: what such a route covers
 		// would otherwise leave by an exit the path does not name.
@@ -3650,6 +3693,26 @@ func (r *Reconciler) carveThrows(out []Route, carved []netip.Prefix, snapshot []
 // exit reports whether this node is an exit, as schema.Exit says
 func (r *Reconciler) exit() bool {
 	return schema.ExitOf(r.rt.Advertised, r.rt.Announced, r.rt.EgressSegment, r.rt.Overlay).Is()
+}
+
+// ownFlows reports whether the table in force sends this exit's own new flows
+// alone over its path, as exitView.ownFlows does where the pass judges the mode
+func (r *Reconciler) ownFlows() bool {
+	mode := r.table.Mode()
+	return mode != nil && exitView{on: true, anExit: r.exit(), fallback: mode.Refuses()}.ownFlows()
+}
+
+// localPorts is the range of the host's new flows as Runtime.LocalPorts reads
+// it now, the zero value beside an error
+func (r *Reconciler) localPorts() (Ports, error) {
+	if r.rt.LocalPorts == nil {
+		return Ports{}, errors.New("kernel: this node is an exit and nothing reads the ports the host gives its own flows, so none takes the path")
+	}
+	ports, err := r.rt.LocalPorts()
+	if err != nil {
+		return Ports{}, err
+	}
+	return ports, nil
 }
 
 // limitedBroadcast is the one entry the darwin kernel installs that carries no

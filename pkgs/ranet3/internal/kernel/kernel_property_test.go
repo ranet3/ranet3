@@ -355,7 +355,10 @@ func announcements() hegel.Generator[[]netip.Prefix] {
 // another writer already put foreign, the plain fake or, where covering, the covering fake with no policy rules, as darwin's
 // byLength has the link key an IPv4 address by its length as well, as linux does
 func reloadHarness(t *testing.T, table Table, overlay []schema.Prefix, announced, foreign []netip.Prefix, byLength, covering bool) (*Reconciler, *fakeKernel) {
-	r, routes, fake := harness(t, table, Runtime{Announced: announced, Overlay: overlay, Sessions: func() int { return 1 }})
+	r, routes, fake := harness(t, table, Runtime{
+		Announced: announced, Overlay: overlay, Sessions: func() int { return 1 },
+		LocalPorts: func() (Ports, error) { return Ports{32768, 60999}, nil },
+	})
 	fake.byLength = byLength
 	routes.Set(netip.Prefix{}, prefix("10.0.0.0/8"), nil)
 	routes.Set(netip.Prefix{}, prefix("2001:db8:100::/48"), nil)

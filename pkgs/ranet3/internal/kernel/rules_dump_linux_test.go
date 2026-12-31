@@ -148,7 +148,7 @@ func TestNetlinkDumpRulesReadsEveryOwner(t *testing.T) {
 	l3mdev = netlink.PutAttrU32(l3mdev, unix.FRA_PRIORITY, 1000)
 	l3mdev = netlink.PutAttr(l3mdev, unix.FRA_L3MDEV, []byte{1})
 	l3mdev = netlink.PutAttr(l3mdev, unix.FRA_PROTOCOL, []byte{unix.RTPROT_KERNEL})
-	// the selectors DumpedRule holds no value of, which the dump marks unread
+	// the selectors TakeRule does not read, which the dump marks unread
 	unread4 := make([]byte, sizeofFibRuleHdr)
 	unread4[0], unread4[3], unread4[7] = unix.AF_INET, 0x10, unix.FR_ACT_TO_TBL
 	unread4 = netlink.PutAttrU32(unread4, unix.FRA_PRIORITY, 300)
@@ -222,8 +222,10 @@ func TestNetlinkDumpRulesReadsEveryOwner(t *testing.T) {
 		{Family: FamilyIPv6, Priority: 101, From: netip.MustParsePrefix("3fff:1::/32"), Action: "lookup", Table: 300, Protocol: unix.RTPROT_STATIC},
 		{Family: FamilyIPv4, Priority: 200, IIF: device, Invert: true, Action: "unreachable", Protocol: unix.RTPROT_STATIC},
 		{Family: FamilyIPv6, Priority: 1000, L3mdev: true, Action: "lookup", Protocol: unix.RTPROT_KERNEL},
-		{Family: FamilyIPv4, Priority: 300, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC, Unread: SelectorDSCP | SelectorUIDRange | SelectorIPProto | SelectorDport},
-		{Family: FamilyIPv6, Priority: 301, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC, Unread: flowlabelUnread},
+		{Family: FamilyIPv4, Priority: 300, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC,
+			Flow: Flow{Proto: protocolUDP, Dport: Ports{53, 53}}, Unread: SelectorDSCP | SelectorUIDRange | SelectorIPProto | SelectorDport},
+		{Family: FamilyIPv6, Priority: 301, Action: "lookup", Table: 400, Protocol: unix.RTPROT_STATIC,
+			Flow: Flow{Sport: Ports{1024, 2048}}, Unread: flowlabelUnread},
 	} {
 		if !slices.Contains(dumped, want) {
 			t.Errorf("the dump does not hold %+v in:\n%+v", want, dumped)

@@ -113,6 +113,15 @@ func (p *netlinkPlatform) ruleMessage(rule Rule) []byte {
 	if rule.l3mdev {
 		body = netlink.PutAttr(body, unix.FRA_L3MDEV, []byte{1})
 	}
+	if rule.flow.Proto != 0 {
+		body = netlink.PutAttr(body, unix.FRA_IP_PROTO, []byte{rule.flow.Proto})
+	}
+	if rule.flow.Sport != (Ports{}) {
+		body = netlink.PutAttr(body, unix.FRA_SPORT_RANGE, portBytes(rule.flow.Sport))
+	}
+	if rule.flow.Dport != (Ports{}) {
+		body = netlink.PutAttr(body, unix.FRA_DPORT_RANGE, portBytes(rule.flow.Dport))
+	}
 	return body
 }
 
@@ -186,13 +195,16 @@ func (p *netlinkPlatform) decodeRule(message netlink.Message) (Rule, bool) {
 func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
 	// a rule with a selector this file cannot write is never ours
 	// an add naming no tos or dscp matches one holding either, and a delete matches one holding any
-	if held.Protocol != p.table.Proto || held.Priority == 0 || held.Unread != 0 {
+	if held.Protocol != p.table.Proto || held.Priority == 0 {
+		return Rule{}, false
+	}
+	if held.Unread != 0 && (held.Unread != held.Flow.selectors() || !flowPriority(held.Priority)) {
 		return Rule{}, false
 	}
 	rule := Rule{
 		Family: held.Family, To: schema.PrefixFrom(held.To), From: schema.PrefixFrom(held.From),
 		FWMark: held.FWMark, FWMask: held.FWMask, IIF: held.IIF, Priority: held.Priority, suppress: held.Suppress,
-		invert: held.Invert, oif: held.OIF, l3mdev: held.L3mdev,
+		invert: held.Invert, oif: held.OIF, l3mdev: held.L3mdev, flow: held.Flow,
 	}
 	// Only the actions this file writes, each in the shape it writes it. A
 	// rule that blackholes or prohibits is not one of ours however it is
@@ -218,6 +230,12 @@ func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
 		rule.FWMask = 0
 	}
 	return rule, true
+}
+
+// flowPriority reports a priority at which the reconciler writes rules that select by a Flow. At any other one a rule that does is
+// another writer's, whatever protocol it carries.
+func flowPriority(priority uint32) bool {
+	return priority == priorityHostPastMesh || priority == priorityOwn || priority == priorityCatchAll
 }
 
 func (p *netlinkPlatform) AddRule(rule Rule) error {
@@ -323,5 +341,7 @@ func deleteMatches(held, del DumpedRule) bool {
 		(!del.To.IsValid() || held.To == del.To) && (!del.From.IsValid() || held.From == del.From) &&
 		(del.IIF == "" || held.IIF == del.IIF) && (del.OIF == "" || held.OIF == del.OIF) &&
 		(del.FWMark == 0 || held.FWMark == del.FWMark) && (del.FWMask == 0 || held.FWMask == del.FWMask) &&
+		(del.Flow.Proto == 0 || held.Flow.Proto == del.Flow.Proto) &&
+		(del.Flow.Sport == Ports{} || held.Flow.Sport == del.Flow.Sport) && (del.Flow.Dport == Ports{} || held.Flow.Dport == del.Flow.Dport) &&
 		(!del.Suppress.set || held.Suppress == del.Suppress) && (!del.L3mdev || held.L3mdev)
 }

@@ -2168,6 +2168,8 @@ func TestStartOrderHoldsEveryDerivedPriority(t *testing.T) {
 		IPv6: NetworkFamily{Links: []Link{{Name: "eth0", Prefixes: []netip.Prefix{prefix("2001:db8:a::10/64")}}}},
 	}
 	own := []netip.Prefix{prefix("203.0.113.240/28"), prefix("2001:db8:f0::/48")}
+	// a family has the rules of an exit's own flows only beside a prefix of its own inside the overlay
+	assigned := append(slices.Clone(own), prefix("192.0.2.7/32"), prefix("3fff::7/128"))
 	seen := map[uint32]bool{}
 	for _, exit := range []exitView{
 		{},
@@ -2175,8 +2177,9 @@ func TestStartOrderHoldsEveryDerivedPriority(t *testing.T) {
 		{on: true, network: links, forwarded: []string{"eth1"}, unheld: true},
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, own: own, lan: own},
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, unaddressed: []Family{FamilyIPv4, FamilyIPv6}},
+		{on: true, network: links, anExit: true, ports: Ports{32768, 60999}},
 	} {
-		for _, rule := range derivedRules(DefaultTable, downOverlay, own, exit) {
+		for _, rule := range derivedRules(DefaultTable, downOverlay, assigned, exit) {
 			seen[rule.Priority] = true
 			for _, refusing := range []bool{false, true} {
 				if stepOf(rule.Priority, refusing) == stepNone {
