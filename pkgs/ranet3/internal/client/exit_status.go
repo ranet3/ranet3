@@ -209,10 +209,13 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		}
 	}
 
-	steered := seen.steered()
+	steered, verified := seen.steered(), seen.inPlace()
 	out.Switch = string(report.Switch)
 	unread := report.Leads.Any(kernel.ExitLeadUnread)
-	out.Applied = appliedChoice(steering, file, view.goesOn, view.steersFor == control.ExitKindAuto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
+	// Auto steers the tun as a request for no exit does, so a report that has that
+	// one in place ends the auto that went on, also ahead of publishExit.
+	auto := view.steersFor == control.ExitKindAuto && (!verified || !view.requested.unasked())
+	out.Applied = appliedChoice(steering, file, view.goesOn, auto || report.Leads.Any(kernel.ExitLeadTUN) || unread && out.Requested.Kind == control.ExitKindAuto)
 	if named := out.Requested.Kind == control.ExitKindPath || out.Requested.Kind == control.ExitKindList; steered && named && out.Held == "" {
 		out.Applied = out.Requested
 	}
@@ -231,7 +234,7 @@ func (c *Client) requestedStatus(seen exitReading, routes []control.Route) contr
 		out.Traffic, out.Switch = control.ExitTrafficUplink, ""
 		return out
 	}
-	out.Verified = seen.inPlace()
+	out.Verified = verified
 	out.Uncarried = c.uncarried(out.Applied, steering.Default(), report.Leads, routes, view.cfg.Overlay)
 	unsettled := unread && out.Uncarried == "" && !steering.RefusesDefault() && out.Applied.Kind != control.ExitKindOff
 	ipv4, ipv6 := trafficOf(out, report, report.Leads.IPv4, view.exitLeft), trafficOf(out, report, report.Leads.IPv6, view.exitLeft)

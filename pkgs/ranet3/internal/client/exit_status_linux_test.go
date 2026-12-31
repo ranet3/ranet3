@@ -388,6 +388,11 @@ func TestExitTextOpensWithWhatTheReportShows(t *testing.T) {
 								}
 								want := cmp.Or(direct, opens(leads, ends, word))
 								for _, judged := range []bool{true, false} {
+									want := want
+									if judged && stop == "" && request.file == nil && tun.name == "auto" && ends == uplink && left == "nothing" {
+										// a report that has the file without cap.exit in place ends the auto that went on
+										want = request.direct
+									}
 									what := fmt.Sprintf("the tun on %s, alive %t, leads %q, the switch %q, deleted before %t, undone %s, judged %t",
 										tun.name, tun.alive, leads, state.word, state.before, left, judged)
 									check(what, want, leftOut, routes, func(r *kernel.ExitReport) {

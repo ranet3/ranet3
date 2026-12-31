@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/exitchoice"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // Each command moves the sockets of the two-exit lab's leaf once it has answered,
@@ -265,7 +267,7 @@ func TestTUNExitCommandBehindABlockNotInYet(t *testing.T) {
 		change := c.exitView().change()
 		waitFor(t, convergeBudget, "a pass to put in "+what, func() bool { report, _, _, _ := lab.routes.ExitReports(); return report.Applied(change) })
 	}
-	for _, name := range []string{"a", "list"} {
+	for i, name := range []string{"a", "list"} {
 		choice := exitAsked("a")
 		if name == "list" {
 			choice = exitAsked("", pathSIDW, pathSIDA)
@@ -273,8 +275,16 @@ func TestTUNExitCommandBehindABlockNotInYet(t *testing.T) {
 		lab.reloadTo(t, off)
 		waitFor(t, convergeBudget, "mode off to be published", lab.published)
 		lab.reports.hold()
-		asked := time.Since(traffic.start)
-		lab.reloadTo(t, none)
+		asked, before := time.Since(traffic.start), lab.requested()
+		// the block alone asks for the table that is in, so the file changes that beside it
+		lab.change(t, func(cfg *config.Config) {
+			table := *cfg.Cap.Table
+			table.Reconcile = schema.Duration(time.Minute + time.Duration(i)*time.Second)
+			cfg.Cap.Table, cfg.Cap.Exit = &table, none.block
+		})
+		if lab.requested() == before {
+			t.Fatal("the reload hands no table over, so nothing is pending behind it and this proves nothing")
+		}
 		passed("the block")
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		if err := lab.nodes[pathLeaf].ns.Do(func() error { _, err := c.UseExit(ctx, (*control.ExitChoice)(choice)); return err }); err != nil {

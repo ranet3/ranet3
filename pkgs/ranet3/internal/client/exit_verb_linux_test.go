@@ -1108,6 +1108,60 @@ func TestExitClearNamesTheExitThatGoesOn(t *testing.T) {
 	v.answered(t, answer, control.ExitApplied, "saved")
 }
 
+// Auto steers the tun as a request for no exit does, so nothing but the report tells the two apart until the client has read it. From that report on
+// the status names auto no more, and the client's own step behind it changes nothing in the status.
+func TestStatusNamesAutoNoMoreFromTheReportOfNoExitOn(t *testing.T) {
+	routes := []control.Route{
+		{Destination: netip.MustParsePrefix("0.0.0.0/0"), Via: "example/gateway:0@0"}, {Destination: netip.MustParsePrefix("::/0"), Via: "example/gateway:0@0"},
+	}
+	auto := publishExitOf("auto", "none", "near", "far")
+	goesOn := func(t *testing.T, p *publishCase) {
+		t.Helper()
+		if got := p.c.requestedExit(routes); got.Applied.Kind != control.ExitKindAuto || got.Verified {
+			t.Fatalf("ahead of the report the status is %+v, want auto to go on, so this proves nothing", got)
+		}
+	}
+	ended := func(t *testing.T, p *publishCase, kind string) {
+		t.Helper()
+		ahead := p.c.requestedExit(routes)
+		if ahead.Applied.Kind != kind || !ahead.Verified || ahead.Uncarried != "" || ahead.Traffic != control.ExitTrafficUplink {
+			t.Errorf("behind the report the status is %+v, want %s applied and verified, with the traffic on the uplink", ahead, kind)
+		}
+		p.publish()
+		if behind := p.c.requestedExit(routes); !reflect.DeepEqual(ahead, behind) {
+			t.Errorf("the client's step takes the status from\n%+v to\n%+v", ahead, behind)
+		}
+	}
+	t.Run("a clear", func(t *testing.T) {
+		v := verbOf(t, auto)
+		answer := v.clear()
+		table := v.taken(t)
+		goesOn(t, v.publishCase)
+		v.settle(table.ExitChange(), verifies(table))
+		// the command answers by the report, ahead of the client's step as well
+		detail := v.answered(t, answer, control.ExitApplied, "saved")
+		if want := "This node sends its internet traffic by its own uplink, chosen with ranet3 exit clear at "; !strings.HasPrefix(detail, want) || strings.Contains(detail, "carries nothing") {
+			t.Errorf("the command says %q, want it to open with %q", detail, want)
+		}
+		ended(t, v.publishCase, control.ExitKindNone)
+	})
+	for _, reload := range []struct {
+		name, kind string
+		change     func(*config.Config)
+	}{
+		{"a file with no exit chosen", control.ExitKindNone, publishNone},
+		{"a file without cap.exit", control.ExitKindOff, func(next *config.Config) { next.Cap.Exit = nil }},
+	} {
+		t.Run(reload.name, func(t *testing.T) {
+			p := aheadFrom(t, auto)
+			p.reload(t, reload.change)
+			goesOn(t, p.publishCase)
+			p.settle(p.stamp(), aheadOff)
+			ended(t, p.publishCase, reload.kind)
+		})
+	}
+}
+
 // A reload that removes cap.exit leaves the switch to delete, and until it is gone the status does not tell of the uplink.
 func TestExitStatusWaitsForTheSwitchOfARemovedBlock(t *testing.T) {
 	v := verbOf(t, publishExitOf("near", "none", "near", "far"))

@@ -115,17 +115,23 @@ func TestNoExitChosenKeepsTheTunOpen(t *testing.T) {
 			}
 			fails("at the start")
 			ctx := context.Background()
-			for name, ask := range map[string]func(context.Context) (control.Result, error){"down": p.c.Down, "up": p.c.Up} {
-				if _, err := ask(ctx); err != nil {
-					t.Fatalf("%s: %v", name, err)
+			for _, verb := range []struct {
+				name string
+				ask  func(context.Context) (control.Result, error)
+			}{{"down", p.c.Down}, {"up", p.c.Up}} {
+				if _, err := verb.ask(ctx); err != nil {
+					t.Fatalf("%s: %v", verb.name, err)
 				}
-				p.opensToMesh(t, "ahead of a pass on "+name)
-				fails("on " + name)
+				p.opensToMesh(t, "ahead of a pass on "+verb.name)
+				fails("on " + verb.name)
 			}
-			for name, change := range map[string]func(*config.Config){"a file without the block": func(next *config.Config) { next.Cap.Exit = nil }, "a file with it": publishNone} {
-				p.reload(t, change)
-				p.opensToMesh(t, "ahead of a pass on "+name)
-				fails("on " + name)
+			for _, file := range []struct {
+				name   string
+				change func(*config.Config)
+			}{{"a file without the block", func(next *config.Config) { next.Cap.Exit = nil }}, {"a file with it", publishNone}} {
+				p.reload(t, file.change)
+				p.opensToMesh(t, "ahead of a pass on "+file.name)
+				fails("on " + file.name)
 			}
 			p.settle(p.stamp(), aheadOff)
 			p.publish()
