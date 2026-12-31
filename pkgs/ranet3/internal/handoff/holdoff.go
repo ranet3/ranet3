@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Yifei Sun
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-// Package handoff decides when this node attempts a direct session with another node on one link,
-// between which addresses, and how many attempts it holds.
+// Package handoff decides when this node attempts a direct session with another node, on one link or between a public address of each,
+// between which addresses, how many attempts it holds, and how many at a public address it makes with one node within an hour.
 // One owner serializes the calls and supplies now
 // as nonnegative, nondecreasing elapsed time from one monotonic origin.
 package handoff
