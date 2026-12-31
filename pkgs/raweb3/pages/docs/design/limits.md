@@ -400,7 +400,10 @@ be refused. The dial then fails, and the dialer dials again after its reconnect
 delay, by which time the pass has cut the address. An attempt sends its first
 datagram to a public address again for up to 3 seconds instead. The Mac's own
 traffic to such an address leaves by the host's route too, where on Linux it
-would take the mesh's.
+would take the mesh's. The cut leaves the kill switch's rejects whole, so while
+`cap.exit` asks for the switch, this traffic leaves only inside a route of the
+host's longer than a reject's key, as
+[the one list](../routing.md#the-kill-switch-on-macos) gives.
 
 On macOS a datagram sent on the shared socket while another send on it is in
 flight can leave by the interface that other send names, or by the one an
@@ -1841,11 +1844,11 @@ routes over each.
   session with can try that address, up to 12 times within an hour each.
 - A node that tried a public address with 1,024 others within the last hour
   tries none with a further one.
-- A session asks its peer once in 30 seconds where this host is. Where the
-  network changes within 30 seconds of a question, the next attempt can have no
-  public address to name. It then fails where no link joins the two, and the one
-  after it comes 62 seconds later or more, unless the network changes again. The
-  traffic stays on its path through the third node meanwhile.
+- A session asks its peer at most once in 30 seconds where this host is. Where
+  the network changes within 30 seconds of a question, the next attempt can have
+  no public address to name. It then fails where no link joins the two, and the
+  one after it comes 62 seconds later or more, unless the network changes again.
+  The traffic stays on its path through the third node meanwhile.
 - An exchange goes only between 2 addresses that are each announced as an
   unsourced `/32` or `/128`. An address that lies only inside a wider announced
   prefix gets no direct session, whichever node asks.
