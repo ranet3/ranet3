@@ -1038,8 +1038,8 @@ func TestUpWhoseStartFailsBesideAStopNamesBoth(t *testing.T) {
 	}
 }
 
-// a verb that waits for the last withdrawal of a failed mesh gives up as its caller leaves, and the node's locks are free
-// again: a down, a disable of the reconciler, a repeat of it and an up on its way back
+// a verb that waits for the last withdrawal of a failed mesh gives up as its caller leaves, the node's locks are free again
+// and a disable stays recorded: a down, a disable of the reconciler, a repeat of it and an up on its way back
 func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {
 	disable := func(ctx context.Context, c *Client) error {
 		_, err := c.SetSubsystem(ctx, control.SubsystemReconciler, false)
@@ -1048,10 +1048,11 @@ func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {
 	down := func(ctx context.Context, c *Client) error { _, err := c.Down(ctx); return err }
 	for verb, test := range map[string]struct {
 		before, ask func(context.Context, *Client) error
+		disabled    bool
 	}{
 		"down":             {ask: down},
-		"disable":          {ask: disable},
-		"a second disable": {before: disable, ask: disable},
+		"disable":          {ask: disable, disabled: true},
+		"a second disable": {before: disable, ask: disable, disabled: true},
 		"up":               {before: down, ask: func(ctx context.Context, c *Client) error { _, err := c.Up(ctx); return err }},
 	} {
 		t.Run(verb, func(t *testing.T) {
@@ -1073,7 +1074,11 @@ func TestStopWhoseCallerLeavesWaitsNoLongerForTheLastWithdrawal(t *testing.T) {
 			if err := awaited(t, "the answer of the "+verb+" whose caller left", answered); !errors.Is(err, context.Canceled) {
 				t.Errorf("the %s whose caller left answered %v, want %v", verb, err, context.Canceled)
 			}
-			within(t, "the status behind the "+verb, func() { c.Status() })
+			var status control.Status
+			within(t, "the status behind the "+verb, func() { status = c.Status() })
+			if slices.Contains(status.Disabled, control.SubsystemReconciler) != test.disabled {
+				t.Errorf("the status behind the %s lists %v as disabled, want the reconciler there %t", verb, status.Disabled, test.disabled)
+			}
 			within(t, "the stop behind the "+verb, c.BeginStop)
 		})
 	}
