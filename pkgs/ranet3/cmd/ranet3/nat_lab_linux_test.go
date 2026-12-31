@@ -48,6 +48,8 @@ const (
 	natMeets = 60 * time.Second
 	// natWholeAttempt is longer than one attempt at a direct session, the end of its exchange included
 	natWholeAttempt = 30 * time.Second
+	// natAlone is how many times each end hears the other while the transit node has to forward nothing
+	natAlone = 20
 )
 
 // natLabNodes are two ends and the node each has a session with, each in an organization of its own
@@ -78,6 +80,23 @@ type natEnd struct {
 	received map[uint64]bool
 }
 
+// natLab is the two ends, the control socket of the transit node and the routers between the three
+type natLab struct {
+	ends     [2]*natEnd
+	transit  *control.Client
+	internet *netnstest.Internet
+}
+
+// forwarded is how many packets the transit node sent on
+func (l *natLab) forwarded(t *testing.T) uint64 {
+	t.Helper()
+	status, err := l.transit.Status()
+	if err != nil {
+		t.Fatalf("read the status of the transit node: %v", err)
+	}
+	return status.Transit.Forwarded
+}
+
 func (e *natEnd) heard() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -105,10 +124,11 @@ func TestNATNodeHelper(t *testing.T) {
 	os.Exit(runDaemon(options{configPath: filepath.Join(dir, "config.yaml"), controlPath: os.Getenv(natNodeSocket), stateDir: filepath.Join(dir, "state"), level: slog.LevelInfo}))
 }
 
-// startNATNodes runs the daemons of two ends behind nats, or on a routed host where one has none, and of a transit node everyone reaches, in one family, and returns the ends once each holds its overlay address
-func startNATNodes(t *testing.T, family string, nats [2][]netnstest.NAT, exit natExit) [2]*natEnd {
+// startNATNodes runs the daemons of two ends behind nats, or on a routed host where one has none, and of a transit node everyone reaches, in one family, and returns once each end holds its overlay address
+func startNATNodes(t *testing.T, family string, nats [2][]netnstest.NAT, exit natExit) *natLab {
 	t.Helper()
 	internet := netnstest.StartInternet(t)
+	lab := &natLab{internet: internet}
 	var hosts [3]*netnstest.Host
 	for i, chain := range nats {
 		if chain == nil {
@@ -153,7 +173,6 @@ func startNATNodes(t *testing.T, family string, nats [2][]netnstest.NAT, exit na
 	trust := filepath.Join(dir, "trust.cose")
 	signDaemonTrust(t, trust, authority, document)
 
-	var ends [2]*natEnd
 	for i, node := range natLabNodes {
 		dial, more, offered := fmt.Sprintf("dial:\n  to: [%q]\n", natLabNodes[natTransit].name+":0"), "", ""
 		if exit.chosen {
@@ -188,11 +207,13 @@ cap:
 		}
 		socket := socketPath(t)
 		startNATNode(t, node.name, hosts[i], natNodePath(dir, i), socket)
-		if i != natTransit {
-			ends[i] = &natEnd{host: hosts[i], control: control.Dial(socket), received: make(map[uint64]bool)}
+		if i == natTransit {
+			lab.transit = control.Dial(socket)
+			continue
 		}
+		lab.ends[i] = &natEnd{host: hosts[i], control: control.Dial(socket), received: make(map[uint64]bool)}
 	}
-	for i, end := range ends {
+	for i, end := range lab.ends {
 		natWaits(t, natLabNodes[i].name+" to hold its overlay address", func() bool {
 			return hosts[i].Do(func() (err error) {
 				end.conn, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(natLabNodes[i].overlay, natDataPort)))
@@ -211,7 +232,7 @@ cap:
 			}
 		}()
 	}
-	return ends
+	return lab
 }
 
 func natNodePath(dir string, place int) string {
@@ -317,20 +338,23 @@ func natEachHears(t *testing.T, ends [2]*natEnd, how string) {
 }
 
 // two nodes behind NATs that never dial each other get a session of their own once their traffic crosses a third node, wherever each NAT has one port for every destination
+// the third node then forwards nothing between them until the way of that session is cut, and all of it again after that
 func TestNATNodesGetASessionOfTheirOwn(t *testing.T) {
 	kept, moved := netnstest.NAT{Mapping: netnstest.PortKept}, netnstest.NAT{Mapping: netnstest.PortMoved}
 	for name, test := range map[string]struct {
 		family string
 		nats   [2][]netnstest.NAT
+		cut    bool
 	}{
-		"two homes":                       {"ip4", [2][]netnstest.NAT{{kept}, {kept}}},
-		"two homes with moved ports":      {"ip4", [2][]netnstest.NAT{{moved}, {moved}}},
-		"a home and one behind a carrier": {"ip4", [2][]netnstest.NAT{{kept}, {kept, moved}}},
-		"two firewalls over IPv6":         {"ip6", [2][]netnstest.NAT{{kept}, {kept}}},
-		"a routed server and a home":      {"ip4", [2][]netnstest.NAT{nil, {kept}}},
+		"two homes":                       {"ip4", [2][]netnstest.NAT{{kept}, {kept}}, true},
+		"two homes with moved ports":      {"ip4", [2][]netnstest.NAT{{moved}, {moved}}, false},
+		"a home and one behind a carrier": {"ip4", [2][]netnstest.NAT{{kept}, {kept, moved}}, false},
+		"two firewalls over IPv6":         {"ip6", [2][]netnstest.NAT{{kept}, {kept}}, false},
+		"a routed server and a home":      {"ip4", [2][]netnstest.NAT{nil, {kept}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ends := startNATNodes(t, test.family, test.nats, natExit{})
+			lab := startNATNodes(t, test.family, test.nats, natExit{})
+			ends := lab.ends
 			natSends(t.Context(), ends)
 			natEachHears(t, ends, "over the transit node")
 			for place := range ends {
@@ -339,10 +363,35 @@ func TestNATNodesGetASessionOfTheirOwn(t *testing.T) {
 				})
 			}
 			natEachHears(t, ends, "over the session of their own")
+			var outer [2]netip.Addr
 			for place := range ends {
-				if row := natHandoff(t, ends, place); row.Session == nil || !row.Session.Outer.IsValid() || row.Public.Attempts == 0 {
-					t.Errorf("%s has %+v, want a session between public addresses", natLabNodes[place].name, row)
+				row := natHandoff(t, ends, place)
+				if row.Session == nil || !row.Session.Outer.IsValid() || row.Public.Attempts == 0 {
+					t.Fatalf("%s has %+v, want a session between public addresses", natLabNodes[place].name, row)
 				}
+				outer[place] = row.Session.Outer.Addr()
+			}
+			if !test.cut {
+				return
+			}
+			var still uint64
+			// the last messages of the exchange that led to the session still cross the transit node
+			natWaits(t, "the transit node to forward nothing while each end hears the other", func() bool {
+				still = lab.forwarded(t)
+				for range natAlone {
+					natEachHears(t, ends, "over the session of their own alone")
+				}
+				return lab.forwarded(t) == still
+			})
+			lab.internet.Cut(t, outer[0], outer[1])
+			for place := range ends {
+				natWaits(t, fmt.Sprintf("%s to send to %s over the transit node again", natLabNodes[place].name, natLabNodes[1-place].name), func() bool {
+					return natVia(t, ends, place) == natLabNodes[natTransit].name
+				})
+			}
+			natEachHears(t, ends, "over the transit node again")
+			if lab.forwarded(t) == still {
+				t.Error("the transit node forwarded nothing after the cut, so its count shows nothing")
 			}
 		})
 	}
@@ -359,7 +408,7 @@ func TestNATNodesGetASessionOfTheirOwnBesideAnExit(t *testing.T) {
 		"the exit takes the rest":          {true, kernel.FallbackPassing},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ends := startNATNodes(t, "ip4", [2][]netnstest.NAT{home, home}, natExit{chosen: true, offered: test.offered})
+			ends := startNATNodes(t, "ip4", [2][]netnstest.NAT{home, home}, natExit{chosen: true, offered: test.offered}).ends
 			natSends(t.Context(), ends)
 			natEachHears(t, ends, "over the transit node")
 			for place, end := range ends {
@@ -401,7 +450,7 @@ func TestNATNodesGetASessionOfTheirOwnBesideAnExit(t *testing.T) {
 
 // where no dial can pass, the traffic of two nodes stays on the transit node and loses nothing to the attempts
 func TestNATNodesStayOnTransitWhereNoDialPasses(t *testing.T) {
-	ends := startNATNodes(t, "ip4", [2][]netnstest.NAT{{{Mapping: netnstest.PortKept}}, {{Mapping: netnstest.PortEach}}}, natExit{})
+	ends := startNATNodes(t, "ip4", [2][]netnstest.NAT{{{Mapping: netnstest.PortKept}}, {{Mapping: netnstest.PortEach}}}, natExit{}).ends
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	natSends(ctx, ends)

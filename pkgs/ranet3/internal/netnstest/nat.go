@@ -386,6 +386,12 @@ func (nat NAT) write(t testing.TB, router *Thread, outer, inner netip.Addr, port
 }
 `, chain(fmt.Sprintf("iifname %q", natOut), arrive), chain(fmt.Sprintf("oifname %q meta nfproto ipv4", natOut), translate),
 		chain(fmt.Sprintf("iifname %q", natOut), forward), chain(fmt.Sprintf("iifname %q", natOut), input), natIn)
+	load(t, router, script)
+}
+
+// load has router take the rules of script beside those it has
+func load(t testing.TB, router *Thread, script string) {
+	t.Helper()
 	if err := router.Do(func() error {
 		nft := exec.Command("nft", "-f", "-")
 		nft.Stdin = strings.NewReader(script)
@@ -394,6 +400,22 @@ func (nat NAT) write(t testing.TB, router *Thread, outer, inner netip.Addr, port
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("write a NAT: %v\n%s", err, script)
+		t.Fatalf("write the rules of a router: %v\n%s", err, script)
 	}
+}
+
+// Cut has the core drop what goes between a and b, both ways, and leaves each its way to everyone else
+func (n *Internet) Cut(t testing.TB, a, b netip.Addr) {
+	t.Helper()
+	family := "ip6"
+	if a.Is4() {
+		family = "ip"
+	}
+	load(t, n.core, fmt.Sprintf(`table inet cut {
+  chain forward { type filter hook forward priority filter;
+    %[1]s saddr %[2]s %[1]s daddr %[3]s drop
+    %[1]s saddr %[3]s %[1]s daddr %[2]s drop
+  }
+}
+`, family, a, b))
 }

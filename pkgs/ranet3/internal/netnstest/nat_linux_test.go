@@ -175,6 +175,36 @@ func TestSiteFiltersItsIPv6(t *testing.T) {
 	}
 }
 
+// a cut ends the way between two addresses in both directions, and each keeps its way to a third one and back
+func TestCutEndsTheWayBetweenTwoAddresses(t *testing.T) {
+	for family, of := range map[string]func(*Host) netip.Addr{
+		"IPv4": func(host *Host) netip.Addr { return host.IPv4 },
+		"IPv6": func(host *Host) netip.Addr { return host.IPv6 },
+	} {
+		t.Run(family, func(t *testing.T) {
+			internet := StartInternet(t)
+			var sockets [3]*net.UDPConn
+			var at [3]netip.AddrPort
+			for i := range sockets {
+				host := internet.Host(t)
+				sockets[i], at[i] = natSocket(t, host, natHostPort), netip.AddrPortFrom(of(host), natHostPort)
+			}
+			if seen := natSeen(t, sockets[0], sockets[1], at[1]); seen != at[0] {
+				t.Errorf("ahead of the cut the first host is seen at %s, want %s", seen, at[0])
+			}
+			internet.Cut(t, at[0].Addr(), at[1].Addr())
+			for i := range 2 {
+				natSend(t, sockets[i], at[1-i], "cut")
+				natSeen(t, sockets[i], sockets[2], at[2])
+				natSend(t, sockets[2], at[1-i], "third")
+				if text, _, _ := natReceive(t, sockets[1-i], natWait); text != "third" {
+					t.Errorf("%s received %q behind the cut, want the datagram of the third host", at[1-i], text)
+				}
+			}
+		})
+	}
+}
+
 // a routed host is seen at the address its loopback holds, and reached there
 func TestRoutedHostSendsFromItsLoopback(t *testing.T) {
 	internet := StartInternet(t)
