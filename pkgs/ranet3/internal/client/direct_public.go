@@ -109,7 +109,7 @@ func tells(ctx context.Context, session seenAsker) {
 	}
 }
 
-// outers is the last address of each family that an observer saw this host at since the network last changed and that another host can reach, behind an interface it holds and link.direct.exclude does not match
+// outers is the last address of each family that an observer saw this host at since the network last changed and that another host can reach, from a local address that an interface holds and none that link.direct.exclude matches does
 // an address that twiceHeld rules out has none, since its attempt would end at once
 func (d *direct) outers(host handoff.Host, network kernel.NetworkState) []handoff.Outer {
 	links := [2][]kernel.Link{network.IPv4.Links, network.IPv6.Links}
@@ -125,11 +125,15 @@ func (d *direct) outers(host handoff.Host, network kernel.NetworkState) []handof
 		if seen.Local.Addr().Is6() {
 			family = 1
 		}
-		at := slices.IndexFunc(links[family], func(link kernel.Link) bool {
-			return slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == seen.Local.Addr() })
-		})
-		if at >= 0 && host.Reachable(seen.Address) && !d.excludes(links[family][at].Name) && !d.twiceHeld(network.IPv4, seen.Local.Addr()) && seen.At.After(told[family]) {
-			last[family], told[family] = handoff.Outer{Address: seen.Address, Link: links[family][at].Name, Local: seen.Local}, seen.At
+		// what the observer saw does not tell by which of several holders the datagrams left
+		var holders []string
+		for _, link := range links[family] {
+			if slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == seen.Local.Addr() }) {
+				holders = append(holders, link.Name)
+			}
+		}
+		if len(holders) > 0 && host.Reachable(seen.Address) && !slices.ContainsFunc(holders, d.excludes) && !d.twiceHeld(network.IPv4, seen.Local.Addr()) && seen.At.After(told[family]) {
+			last[family], told[family] = handoff.Outer{Address: seen.Address, Link: holders[0], Local: seen.Local}, seen.At
 		}
 	}
 	return slices.DeleteFunc(last[:], func(outer handoff.Outer) bool { return !outer.Address.IsValid() })
