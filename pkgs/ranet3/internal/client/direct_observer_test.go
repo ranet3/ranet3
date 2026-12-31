@@ -384,6 +384,8 @@ func TestChangeSoonAfterAQuestionLeavesNoPublicAddress(t *testing.T) {
 // an attempt begins under the set's mu, so what it reads of the host and of the sessions may not take that lock again
 // the test runs in no bubble, whose clock stands while a goroutine waits for a lock
 func TestAttemptBeginsWithTheLockOfTheSessionsHeld(t *testing.T) {
+	// lockWait is far longer than begin takes, which returns at once unless it waits for its own lock
+	const lockWait = 10 * time.Second
 	for name, flags := range map[string]net.Flags{"an address on a link": sharedLink, "peers that see the host alone": net.FlagUp | net.FlagPointToPoint} {
 		t.Run(name, func(t *testing.T) {
 			m := newNATMesh(t)
@@ -396,7 +398,7 @@ func TestAttemptBeginsWithTheLockOfTheSessionsHeld(t *testing.T) {
 			}()
 			select {
 			case <-began:
-			case <-time.After(10 * time.Second):
+			case <-time.After(lockWait):
 				t.Fatal("begin waits for a lock it holds")
 			}
 			set.mu.Lock()
