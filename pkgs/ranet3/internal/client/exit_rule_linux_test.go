@@ -248,6 +248,8 @@ func newRuleWalk(t *testing.T, start ruleState, fail func(string, ...any)) *rule
 		}
 		return over, noFault
 	}
+	// A history that fails can leave a reload pending, whose worker the next test would count.
+	t.Cleanup(func() { within(t, "the end of the walk", w.c.BeginStop) })
 	w.settle(1, w.edit(w.k.seen))
 	return w
 }
