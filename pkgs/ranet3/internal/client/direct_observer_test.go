@@ -175,6 +175,35 @@ func TestObservationOfTheOtherFamilyIsNotNamed(t *testing.T) {
 	})(t)
 }
 
+// an address no other host can reach takes the place of none that one can, however late a peer tells it
+func TestUnreachableObservationHidesNoOther(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m := newNATMesh(t)
+		m.dual(m.near)
+		ipv6 := m.adds(t, m.near, "3fff:9::1", "3fff:8::7", "3fff:1:1::2")
+		later := []*vantage{m.adds(t, m.near, "203.0.113.251", "100.64.0.9", "192.168.1.2"), m.adds(t, m.near, "3fff:9::2", "fd00::9", "3fff:1:1::2")}
+		m.within(func() {
+			for _, v := range later {
+				v.late = time.Second
+			}
+		})
+		<-m.near.direct.observes(t.Context())
+		for _, v := range later {
+			if _, seen := v.session.SeenState(); seen.Address != v.outer {
+				t.Fatalf("a peer told %+v, want %s", seen, v.outer)
+			}
+		}
+		port := uint16(portOf(m.near.hub))
+		want := []handoff.Outer{
+			{Address: m.outer(m.near), Link: "lan", Local: netip.AddrPortFrom(netip.MustParseAddr("192.168.1.2"), port)},
+			{Address: ipv6.outer, Link: "lan", Local: netip.AddrPortFrom(netip.MustParseAddr("3fff:1:1::2"), port)},
+		}
+		if outer := m.near.direct.host().Outer; !slices.Equal(outer, want) {
+			t.Errorf("the host has the outer addresses %+v, want %+v", outer, want)
+		}
+	})(t)
+}
+
 // a peer that never answers holds an attempt back for three seconds, and the address another one told is named then
 func TestSilentPeerHoldsAnAttemptForThreeSeconds(t *testing.T) {
 	bubble.Run(func(t *testing.T) {

@@ -109,7 +109,7 @@ func tells(ctx context.Context, session seenAsker) {
 	}
 }
 
-// outers is the last address of each family that an observer saw this host at since the network last changed, behind an interface it holds and link.direct.exclude does not match
+// outers is the last address of each family that an observer saw this host at since the network last changed and that another host can reach, behind an interface it holds and link.direct.exclude does not match
 // an address that twiceHeld rules out has none, since its attempt would end at once
 func (d *direct) outers(host handoff.Host, network kernel.NetworkState) []handoff.Outer {
 	links := [2][]kernel.Link{network.IPv4.Links, network.IPv6.Links}
@@ -128,7 +128,7 @@ func (d *direct) outers(host handoff.Host, network kernel.NetworkState) []handof
 		at := slices.IndexFunc(links[family], func(link kernel.Link) bool {
 			return slices.ContainsFunc(link.Prefixes, func(prefix netip.Prefix) bool { return prefix.Addr() == seen.Local.Addr() })
 		})
-		if at >= 0 && !d.excludes(links[family][at].Name) && !d.twiceHeld(network.IPv4, seen.Local.Addr()) && seen.At.After(told[family]) {
+		if at >= 0 && host.Reachable(seen.Address) && !d.excludes(links[family][at].Name) && !d.twiceHeld(network.IPv4, seen.Local.Addr()) && seen.At.After(told[family]) {
 			last[family], told[family] = handoff.Outer{Address: seen.Address, Link: links[family][at].Name, Local: seen.Local}, seen.At
 		}
 	}
