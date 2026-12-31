@@ -58,6 +58,9 @@ import (
 // and 5435 out, so the host's own unmarked lookups from the uplink's addresses
 // and networks meet 5440, 5445 and 5450 rather than main, but for a route of
 // main longer than /0, which 5410 still takes.
+//
+// A node that is an exit itself (exit.anExit) writes ownFlowRules in place of
+// every rule from 5405 to 5450 this comment gives for a mode but 5410 and 5420.
 func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix, exit exitView) []Rule {
 	var out []Rule
 	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
@@ -82,6 +85,12 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 			Rule{Family: family, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)},
 			Rule{Family: family, Priority: priorityMesh, Table: id, suppress: SuppressUpTo(floor - 1)},
 		)
+		if exit.on && exit.anExit {
+			if exit.ports != (Ports{}) && !slices.Contains(exit.unaddressed, family) {
+				out = append(out, ownFlowRules(id, family, overlay, own, exit.ports)...)
+			}
+			continue
+		}
 		for _, prefix := range outermost(familyPrefixes(family, own)) {
 			out = append(out, Rule{Family: family, Priority: priorityOwn, From: schema.PrefixFrom(prefix), Table: id})
 		}
@@ -111,6 +120,65 @@ func derivedRules(id schema.TableID, overlay []schema.Prefix, own []netip.Prefix
 	return out
 }
 
+// ownFlowRules is one family's rules from 5429 to 5440 on an exit whose own new flows take a path. They lead into the mesh's table
+// only TCP and UDP the host sends itself, from no source yet or from one of its own prefixes inside the overlay, and from ports, the
+// range the host gives a flow that asks for no port. Every other lookup goes on to main, as on an exit with no path: what the exit
+// forwards, what a service answers from a port outside that range, and BGP.
+//
+// A connect that names no source is looked up again from the source the first lookup gave it, over IPv4 while it has no port yet
+// (ip_route_connect), and one that asked for its port at the connect alone is over IPv6 too (tcp_v6_connect). No range of a rule holds
+// port 0, so 5429 takes TCP from each port outside ports to main ahead of every lookup of the mesh's table, whatever its source, and
+// 5430 and 5440 name no port for TCP. Port 65535, which no range can end at, counts with ports.
+//
+// An IPv4 lookup with no source compares as from 0.0.0.0 and an IPv6 one matches no rule that names a source, so IPv4's 5440 names
+// that address, and IPv6's stands behind two gotos that take every source there is.
+func ownFlowRules(id schema.TableID, family Family, overlay []schema.Prefix, own []netip.Prefix, ports Ports) []Rule {
+	mesh := func(priority uint32, from schema.Prefix, flow Flow) Rule {
+		return Rule{Family: family, Priority: priority, From: from, IIF: linuxLoopback, flow: flow, Table: id}
+	}
+	past := func(priority uint32, from schema.Prefix, flow Flow) Rule {
+		return Rule{Family: family, Priority: priority, From: from, IIF: linuxLoopback, flow: flow, action: actionGoto, target: priorityMeshEnd}
+	}
+	tcp, udp := Flow{Proto: protocolTCP}, Flow{Proto: protocolUDP, Sport: ports}
+	out := []Rule{past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Dport: Ports{portBGP, portBGP}})}
+	if ports.First > 1 {
+		out = append(out, past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{1, ports.First - 1}}))
+	}
+	if ports.Last < lastRulePort {
+		out = append(out, past(priorityHostPastMesh, schema.Prefix{}, Flow{Proto: protocolTCP, Sport: Ports{ports.Last + 1, lastRulePort}}))
+	}
+	// the prefixes outside go ahead of outermost, since one may hold an address of the overlay
+	inside := slices.DeleteFunc(familyPrefixes(family, own), func(prefix netip.Prefix) bool { return !schema.InsideOverlay(prefix, overlay) })
+	for _, prefix := range outermost(inside) {
+		from := schema.PrefixFrom(prefix)
+		out = append(out, mesh(priorityOwn, from, tcp), mesh(priorityOwn, from, udp))
+	}
+	unsourced := schema.PrefixFrom(noSource4)
+	if family == FamilyIPv6 {
+		unsourced = schema.Prefix{}
+		for _, half := range []netip.Prefix{netip.MustParsePrefix("::/1"), netip.MustParsePrefix("8000::/1")} {
+			out = append(out, past(priorityLinkSource, schema.PrefixFrom(half), Flow{}))
+		}
+	}
+	return append(out, mesh(priorityCatchAll, unsourced, tcp), mesh(priorityCatchAll, unsourced, udp))
+}
+
+// noSource4 is the source an IPv4 lookup compares as while it has none
+var noSource4 = netip.PrefixFrom(netip.IPv4Unspecified(), 32)
+
+// restsOn is each rule of derived that rule, one of ownFlowRules's lookups of the mesh's table, needs ahead of it: the gotos that
+// keep other traffic on main and the nop they land on, without which Linux passes them over. It is none for every other rule.
+func restsOn(rule Rule, derived []Rule) []Rule {
+	if rule.flow == (Flow{}) || rule.action != actionLookup {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(derived), func(ahead Rule) bool {
+		lands := ahead.Priority == priorityMeshEnd
+		jumps := ahead.action == actionGoto && ahead.target == priorityMeshEnd && ahead.Priority < rule.Priority
+		return ahead.Family != rule.Family || !lands && !jumps
+	})
+}
+
 // isSwitchRule reports whether rule is one derivedRules writes under fallback =
 // "none" alone, 5445 to one prefix or 5450 for one link, with nothing beside
 func isSwitchRule(rule Rule) bool {
@@ -123,9 +191,10 @@ func isSwitchRule(rule Rule) bool {
 	return false
 }
 
-// isSourceRule reports whether rule, one of the reconciler's own, looks main up for a source on the uplink, 5405 or 5435
+// isSourceRule reports whether rule, one of the reconciler's own, looks main up for a source on the uplink, 5405 or 5435, whose
+// gotos on an exit it is not
 func isSourceRule(rule Rule) bool {
-	return rule.Priority == priorityUplinkSource || rule.Priority == priorityLinkSource
+	return rule.action == actionLookup && (rule.Priority == priorityUplinkSource || rule.Priority == priorityLinkSource)
 }
 
 // downRules is the pair of down rules of each prefix of overlay, the down set where overlay is as heldOverlay leaves it: for each
@@ -282,6 +351,8 @@ func warnOfDownSet(dumped []DumpedRule, overlay []schema.Prefix) {
 // fallback unless the mode specifies "uplink". Only when fallback is set
 // does a pass read own (the prefixes the mesh's table throws) and unheld
 // (the switch's chains do not hold). lan lists the additional LAN prefixes.
+// anExit is a node that is an exit itself, and ports the range of the host's
+// new flows there, the zero value where it could not be read.
 type exitView struct {
 	on          bool
 	network     NetworkState
@@ -293,6 +364,8 @@ type exitView struct {
 	own         []netip.Prefix
 	lan         []netip.Prefix
 	unheld      bool
+	anExit      bool
+	ports       Ports
 }
 
 // thrown is the destination of each throw of the mirror's desired routes that
@@ -316,9 +389,10 @@ func thrown(desired []Route) []netip.Prefix {
 // than a host prefix and each point-to-point far end outside those networks of
 // a link forward leaves out, masked, each sorted and once, none refused. Mode
 // off, a family the tun holds no overlay address of and fallback = "none"
-// while the switch's chains do not hold have none.
+// while the switch's chains do not hold have none, and neither has a node that
+// is an exit.
 func (v exitView) sources(family Family, overlay, own []netip.Prefix) (addresses, networks []netip.Prefix) {
-	if !v.on || slices.Contains(v.unaddressed, family) || v.fallback && v.unheld {
+	if !v.on || v.anExit || slices.Contains(v.unaddressed, family) || v.fallback && v.unheld {
 		return nil, nil
 	}
 	links := v.network.IPv4.Links

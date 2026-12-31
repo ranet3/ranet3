@@ -143,6 +143,12 @@ func TestRuleRoundTripsThroughItsOwnEncoding(t *testing.T) {
 		"a device rule":      {Family: FamilyIPv4, IIF: "eth1", Table: 254, Priority: 60},
 		"a zero-mark rule":   {Family: FamilyIPv6, FWMask: ^uint32(0), IIF: "tun0", action: actionGoto, target: 5410, Priority: 5399},
 		"an unreachable":     {Family: FamilyIPv6, IIF: "lo", action: actionUnreachable, Priority: 5450},
+		"a protocol and its source ports": {Family: FamilyIPv6, From: schema.MustPrefix("3fff:b::/48"), IIF: "lo",
+			flow: Flow{Proto: protocolUDP, Sport: Ports{32768, 60999}}, Table: 200, Priority: priorityOwn},
+		"a destination port": {Family: FamilyIPv4, IIF: "lo", flow: Flow{Proto: protocolTCP, Dport: Ports{179, 179}},
+			action: actionGoto, target: priorityMeshEnd, Priority: priorityHostPastMesh},
+		"a protocol from no source": {Family: FamilyIPv4, From: schema.MustPrefix("0.0.0.0/32"), IIF: "lo",
+			flow: Flow{Proto: protocolTCP}, Table: 200, Priority: priorityCatchAll},
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn.replies = []netlink.Message{{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)}}
@@ -166,6 +172,82 @@ func TestRuleRoundTripsThroughItsOwnEncoding(t *testing.T) {
 				t.Errorf("read back %s, want %s", got[0], rule)
 			}
 		})
+	}
+}
+
+// The protocol goes out as one byte and each range as its two ends in the host's order, struct fib_rule_port_range, and a rule that
+// selects by neither carries none of the three
+func TestRuleMessageCarriesTheFlow(t *testing.T) {
+	plat, _ := writePlatform(t)
+	kinds := []uint16{unix.FRA_IP_PROTO, unix.FRA_SPORT_RANGE, unix.FRA_DPORT_RANGE}
+	rule := Rule{Family: FamilyIPv4, IIF: "lo", Table: 200, Priority: priorityOwn}
+	_, attrs := ruleAttrs(t, plat.ruleMessage(rule))
+	for _, kind := range kinds {
+		if value, ok := attrs[kind]; ok {
+			t.Errorf("a rule that names no protocol and no port carries attribute %d, %v", kind, value)
+		}
+	}
+	rule.flow = Flow{Proto: protocolTCP, Sport: Ports{1024, 2048}, Dport: Ports{179, 179}}
+	_, attrs = ruleAttrs(t, plat.ruleMessage(rule))
+	for i, want := range [][]byte{
+		{unix.IPPROTO_TCP},
+		binary.NativeEndian.AppendUint16(binary.NativeEndian.AppendUint16(nil, 1024), 2048),
+		binary.NativeEndian.AppendUint16(binary.NativeEndian.AppendUint16(nil, 179), 179),
+	} {
+		if got := attrs[kinds[i]]; !slices.Equal(got, want) {
+			t.Errorf("attribute %d is %v, want %v", kinds[i], got, want)
+		}
+	}
+	if text := rule.String(); !strings.Contains(text, "iif lo ipproto tcp sport 1024-2048 dport 179 family ipv4") {
+		t.Errorf("the rule is logged as %q", text)
+	}
+}
+
+// A rule that selects by a protocol or a port is the reconciler's only at a priority it writes such rules at, and only with values it
+// can write back. At any other priority, and beside a selector it cannot write, the rule is another writer's under this protocol too.
+func TestRuleThatSelectsByAFlowIsOwnedOnlyWhereOneIsWritten(t *testing.T) {
+	plat, _ := writePlatform(t)
+	flow := Flow{Proto: protocolTCP, Sport: Ports{32768, 60999}}
+	for _, priority := range []uint32{
+		priorityUnderlayPastMesh, priorityUplinkSource, priorityMain, priorityMesh, priorityHostPastMesh, priorityOwn,
+		priorityLinkSource, priorityCatchAll, priorityOwnPastMesh, priorityRefused, priorityMeshEnd,
+	} {
+		rule := Rule{Family: FamilyIPv4, IIF: "lo", flow: flow, Table: 200, Priority: priority}
+		want := slices.Contains([]uint32{priorityHostPastMesh, priorityOwn, priorityCatchAll}, priority)
+		if got, ok := plat.decodeRule(netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)}); ok != want || ok && got != rule {
+			t.Errorf("%s reads back as %s, owned %v, want owned %v", rule, got, ok, want)
+		}
+	}
+	plain := plat.ruleMessage(Rule{Family: FamilyIPv4, IIF: "lo", Table: 200, Priority: priorityOwn})
+	for name, body := range map[string][]byte{
+		"a user's range beside the ports": netlink.PutAttr(plat.ruleMessage(Rule{Family: FamilyIPv4, IIF: "lo", flow: flow, Table: 200, Priority: priorityOwn}), unix.FRA_UID_RANGE, make([]byte, 8)),
+		"a range of another length":       netlink.PutAttr(slices.Clone(plain), unix.FRA_SPORT_RANGE, []byte{1}),
+		"a protocol of another length":    netlink.PutAttr(slices.Clone(plain), unix.FRA_IP_PROTO, []byte{6, 0}),
+	} {
+		if got, ok := plat.decodeRule(netlink.Message{Kind: unix.RTM_NEWRULE, Data: body}); ok {
+			t.Errorf("%s reads back as this reconciler's %s", name, got)
+		}
+	}
+}
+
+// A delete that names a protocol or a range takes only a rule with the same one, and one that names none takes a rule with any, as
+// rule_find compares each only where the delete names it
+func TestDeleteMatchesAFlowOnlyWhereItNamesOne(t *testing.T) {
+	rule := func(flow Flow) DumpedRule {
+		return Rule{Family: FamilyIPv4, IIF: "lo", flow: flow, Table: 200, Priority: priorityOwn}.dumped(DefaultProtocol)
+	}
+	tcp, udp := Flow{Proto: protocolTCP, Sport: Ports{1024, 2048}}, Flow{Proto: protocolUDP, Sport: Ports{1024, 2048}}
+	other, routing := Flow{Proto: protocolTCP, Sport: Ports{1024, 4096}}, Flow{Proto: protocolTCP, Dport: Ports{179, 179}}
+	for _, c := range []struct {
+		held, del Flow
+		want      bool
+	}{
+		{tcp, tcp, true}, {udp, tcp, false}, {other, tcp, false}, {routing, tcp, false}, {tcp, routing, false}, {routing, routing, true},
+		{Flow{}, tcp, false}, {tcp, Flow{}, true}, {tcp, Flow{Proto: protocolTCP}, true},
+	} {
+		if got := deleteMatches(rule(c.held), rule(c.del)); got != c.want {
+			t.Errorf("a delete of %q takes the rule with %q: %v, want %v", c.del, c.held, got, c.want)
+		}
 	}
 }
 

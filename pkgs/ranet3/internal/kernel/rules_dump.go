@@ -38,21 +38,24 @@ type DumpedRule struct {
 	Suppress Suppress
 	// Protocol is FRA_PROTOCOL, zero where the kernel holds none
 	Protocol uint8
-	// Unread is each selector the rule carries beyond the ones above
+	// Flow is the protocol and the ports the rule selects by
+	Flow Flow
+	// Unread is each selector the rule carries beyond the ones above Flow, those of
+	// Flow among them, since no lookup TakeRule judges names a protocol or a port
 	Unread Selectors
 }
 
 // CatchesDefault reports the shape of an exit's rule that sends what the host or
 // a link it forwards for has no route for into the mesh. It does not judge the
 // protocol, so the caller has to. Every other lookup of the mesh names a source, a
-// destination or main, or suppresses a default.
+// destination or main, or suppresses a default. 0.0.0.0/32 is no source yet.
 func (d DumpedRule) CatchesDefault() bool {
 	return d.Action == actionLookup.String() && d.IIF != "" && d.Table != uint32(schema.TableMain) &&
-		!d.From.IsValid() && !d.To.IsValid() && d.Suppress == Suppress{}
+		(!d.From.IsValid() || d.From == noSource4) && !d.To.IsValid() && d.Suppress == Suppress{}
 }
 
-// Selectors is a set of what a rule may carry that DumpedRule holds no value
-// of. Each but suppress_ifgroup is a selector fib_rule_match matches a packet
+// Selectors is a set of what a rule may carry that TakeRule does not
+// read. Each but suppress_ifgroup is a selector fib_rule_match matches a packet
 // on. Where every selector TakeRule reads holds, TakeRule assumes the rule
 // carrying an unread one does not take the packet, inverted or not.
 // suppress_ifgroup is a condition on a lookup's answer, the device

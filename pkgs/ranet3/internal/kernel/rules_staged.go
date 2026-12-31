@@ -69,13 +69,20 @@ func (v *ruleView) take() error {
 	return errors.Join(errs...)
 }
 
-// add adds rule where the view lacks it, reporting whether the view holds it after
+// add adds rule where the view lacks it, reporting whether the view holds it after. A lookup an exit writes for its own flows waits
+// for the rules ahead of it that keep every other flow on main (restsOn).
 func (v *ruleView) add(rule Rule) bool {
 	if v.broken {
 		return false
 	}
 	if v.has(rule) {
 		return true
+	}
+	if derived := v.r.derived.Load(); derived != nil {
+		if missing := slices.DeleteFunc(restsOn(rule, *derived), v.has); len(missing) > 0 {
+			v.errs = append(v.errs, fmt.Errorf("add rule %s: it waits for %s", rule, ruleNames(missing)))
+			return false
+		}
 	}
 	if err := v.r.rules.AddRule(rule); err != nil {
 		v.fault(fmt.Errorf("add rule %s: %w", rule, err))
@@ -252,6 +259,20 @@ func (r *Reconciler) rePair(v *ruleView) {
 			v.del(refusal)
 		}
 	}
+}
+
+// narrow deletes each rule at 5430 and 5440 that ruleSet does not hold or that stands without a rule it rests on (restsOn), reporting
+// whether none is left. A pass of an exit under a path asks it ahead of its route writes and of its other rules: the 5430 of an exit
+// with no path selects what the exit forwards too, which would take the path's defaults once they are in, and a lookup beside the
+// gotos of another range of ports would take a service's answers.
+func (v *ruleView) narrow(ruleSet []Rule) bool {
+	return v.prune(func(rule Rule) bool {
+		if rule.Priority != priorityOwn && rule.Priority != priorityCatchAll {
+			return true
+		}
+		return slices.Contains(ruleSet, rule) &&
+			!slices.ContainsFunc(restsOn(rule, ruleSet), func(ahead Rule) bool { return !v.has(ahead) })
+	})
 }
 
 // runs reports whether the view shows a node that runs: this reconciler's release committed since its last stop, no down rule
@@ -486,6 +507,7 @@ var startOrder = []struct {
 	{priorityUnderlayPastMesh, stepFirst, true},
 	{priorityUplinkSource, stepFirst, false},
 	{priorityMain, stepFirst, false},
+	{priorityHostPastMesh, stepFirst, false},
 	{priorityLinkSource, stepFirst, false},
 	{priorityOwnPastMesh, stepFirst, false},
 	{priorityMesh, stepLate, false},
@@ -796,7 +818,7 @@ func (r *Reconciler) mendRules(v *ruleView, own []netip.Prefix, exit exitView) e
 	// a table before that asks for no switch lets the host's traffic out by 5405 and 5435, and no pass that ends early puts them back for it
 	closes := exit.unheld && (r.reloadPrevious == nil || r.reloadPrevious.table.writesFallback())
 	mends := func(rule Rule) bool {
-		return isSwitchRule(rule) || closes && (rule.Priority == priorityUplinkSource || rule.Priority == priorityLinkSource)
+		return isSwitchRule(rule) || closes && isSourceRule(rule)
 	}
 	var set []Rule
 	if last := r.derived.Load(); last != nil {

@@ -34,6 +34,7 @@ type ExitReport struct {
 	Blocked       uint64
 	AdoptionError string
 	Leads         ExitLeads
+	Ports         Ports // The range of the host's new flows, read under an exit on a node that is one itself.
 	// StillDeleted says that this turn did not come to delete the switch, and
 	// that an earlier one did, with no pass asking for it since.
 	StillDeleted bool
@@ -77,6 +78,11 @@ func (r *Reconciler) exitLeads() ExitLeads {
 	if fib, ok := r.plat.(interface{ unscoped(Route) bool }); ok {
 		reached, _ = r.defaultsMet(slices.Values(slices.DeleteFunc(slices.Collect(maps.Keys(r.installed)), func(route Route) bool { return !fib.unscoped(route) })))
 	}
+	// on an exit 5440 leads TCP and UDP of its own alone, by a rule each
+	anExit := r.exit()
+	leads := func(rule Rule) bool {
+		return rule.Priority == priorityCatchAll && rule.IIF == linuxLoopback && rule.action == actionLookup && rule.Table == r.table.ID && (rule.flow != Flow{}) == anExit
+	}
 	of := func(family Family) ExitLead {
 		switch {
 		case !met[family]:
@@ -85,7 +91,7 @@ func (r *Reconciler) exitLeads() ExitLeads {
 			return ExitLeadTUN
 		case r.rules != nil && r.standing == nil:
 			return ExitLeadUnread
-		case r.rules != nil && slices.Contains(r.standing, Rule{Family: family, Priority: priorityCatchAll, IIF: linuxLoopback, Table: r.table.ID}):
+		case r.rules != nil && slices.ContainsFunc(r.standing, func(rule Rule) bool { return rule.Family == family && leads(rule) }):
 			return ExitLeadTUN
 		case r.exitStatus != nil && slices.Contains(r.exitStatus.Unaddressed, family):
 			return ExitLeadNoAddress
