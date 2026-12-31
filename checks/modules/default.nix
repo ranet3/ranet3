@@ -233,24 +233,51 @@ let
         a: !a.assertion && lib.hasPrefix "networking.ranet3" a.message
       ) config.assertions;
     };
+  # the module's own warnings on a NixOS host whose firewall checks the reverse path so, with caps beside this node's
+  strictWarned =
+    check: caps: node:
+    lib.concatStringsSep "\n" (
+      lib.filter (lib.hasPrefix "networking.ranet3")
+        (host false {
+          imports = [ (exitNode caps node) ];
+          networking.firewall.checkReversePath = check;
+        }).warnings
+    );
+  ownFlows = (lib.last exitBlocks).cap;
   # the daemon's refusal of a file that writes the kill switch and no exit
   noneNeedsDefault = builtins.head (
     builtins.head (
       goLines "internal/config/exit_file.go" "return errors\\.New\\(`(config: cap\\.exit fallback .*)`\\)"
     )
   );
-  # the daemon's refusal of cap.exit on a node that is an exit for this reason
+  # text with each %s of it filled by the next of values
+  filled =
+    text: values:
+    lib.concatStrings (lib.zipListsWith (a: b: a + b) (lib.splitString "%s" text) (values ++ [ "" ]));
+  # the daemon's refusal of cap.exit on a node that is an exit for this reason, whose block holds what an exit is refused
   exitRefused =
-    reason:
-    lib.replaceStrings [ "%s" ] [ reason ] (
-      builtins.head (
+    reason: what:
+    filled
+      (builtins.head (
         builtins.head (
-          goLines "internal/config/config.go" "return fmt\\.Errorf\\(\"(config: cap\\.exit permits .*)\", because\\)"
+          goLines "internal/config/exit_file.go" "return fmt\\.Errorf\\(`(config: this node is an exit .*)`, because, what\\)"
         )
+      ))
+      [
+        reason
+        what
+      ];
+  # its refusal on macOS of a block an exit takes on Linux
+  macRefused =
+    reason:
+    filled (builtins.head (
+      builtins.head (
+        goLines "internal/client/config.go" "return fmt\\.Errorf\\(\"(config: this node is an exit .*)\", because\\)"
       )
-    );
-  # the nodes TestExitNodesLoadAsListed has the daemon load, each with cap.exit and without
+    )) [ reason ];
+  # the nodes and the blocks TestExitNodesLoadAsListed has the daemon load, each node with every block and without
   exitNodes = lib.importJSON ../../pkgs/ranet3/internal/config/testdata/exit-nodes.json;
+  exitBlocks = lib.importJSON ../../pkgs/ranet3/internal/config/testdata/exit-blocks.json;
   exitNode = caps: node: {
     networking.ranet3.settings = {
       inherit (node) overlay;
@@ -258,20 +285,47 @@ let
     };
   };
   withExit = exitNode { exit = { }; };
-  # each of them that a module answers otherwise than the list, which marks the exits the daemon alone refuses as left
+  # each node with the first block, and a leaf and an exit with each other one
+  exitCases =
+    map (node: {
+      inherit node;
+      block = lib.head exitBlocks;
+    }) exitNodes
+    ++ lib.concatMap (
+      block:
+      map (node: { inherit node block; }) [
+        (lib.head exitNodes)
+        anExit
+      ]
+    ) (lib.tail exitBlocks);
+  # each of them that a module answers otherwise than the lists, which mark the exits the daemon alone refuses as left
   exitNodesWrong =
-    hostOf:
+    mac: hostOf:
     lib.concatMapStrings (
+      { node, block }:
+      let
+        got = ownFailed (hostOf (exitNode block.cap node));
+        refusal =
+          if block.refused != "" then
+            exitRefused node.exit block.refused
+          else if mac then
+            macRefused node.exit
+          else
+            "";
+        want = lib.optionalString (
+          node.exit != "" && !(node.left or false) && refusal != ""
+        ) "networking.ranet3.settings gives a file the daemon refuses: ${refusal}";
+      in
+      lib.optionalString (
+        got != want
+      ) "${node.name} with ${block.name} fails with '${got}', want '${want}'\n"
+    ) exitCases
+    + lib.concatMapStrings (
       node:
       let
-        got = ownFailed (hostOf (withExit node));
-        want = lib.optionalString (node.exit != "" && !(node.left or false)) (
-          "networking.ranet3.settings gives a file the daemon refuses: " + exitRefused node.exit
-        );
         without = ownFailed (hostOf (exitNode { } node));
       in
-      lib.optionalString (got != want) "${node.name} fails with '${got}', want '${want}'\n"
-      + lib.optionalString (without != "") "${node.name} fails without cap.exit with '${without}'\n"
+      lib.optionalString (without != "") "${node.name} fails without cap.exit with '${without}'\n"
     ) exitNodes;
   anExit = lib.findFirst (node: node.exit != "" && !(node.left or false)) null exitNodes;
   exits = exit: { networking.ranet3.settings.cap = { inherit exit; }; };
@@ -412,9 +466,16 @@ runCommand "ranet3-modules"
     inherit noneNeedsDefault;
     darwinNoneFailed = ownFailed (darwin noneAlone);
     darwinExitsFailed = lib.concatMapStrings (extra: ownFailed (darwin extra)) exitsTaken;
-    darwinExitNodesWrong = exitNodesWrong darwin;
-    anExitRefused = exitRefused anExit.exit;
+    darwinExitNodesWrong = exitNodesWrong true darwin;
+    anExitRefused = exitRefused anExit.exit (lib.head exitBlocks).refused;
+    nixosExitTaken = ownFailed (host false (exitNode (lib.last exitBlocks).cap anExit));
     nixosExitFailed = ownFailed (host false (withExit anExit));
+    nixosStrict = strictWarned "strict" ownFlows anExit;
+    nixosStrictTrue = strictWarned true ownFlows anExit;
+    nixosStrictSilent =
+      strictWarned "loose" ownFlows anExit
+      + strictWarned "strict" { } anExit
+      + strictWarned "strict" ownFlows (lib.head exitNodes);
     nixosNoneFailed = ownFailed (host false noneAlone);
     nixosExitsFailed = lib.concatMapStrings (extra: ownFailed (host false extra)) exitsTaken;
     darwinOffFailed = failed (darwin {
@@ -484,6 +545,10 @@ runCommand "ranet3-modules"
     same "the darwin assertions that fail with a file the daemon takes or the module cannot read" "$darwinExitsFailed" ""
     same "the nodes the darwin assertions answer otherwise than the daemon's list" "$darwinExitNodesWrong" ""
     holds "the NixOS assertions that fail with cap.exit on an exit" "$nixosExitFailed" "$anExitRefused"
+    same "the NixOS assertions that fail with the block an exit takes" "$nixosExitTaken" ""
+    holds "the NixOS warnings of an exit under a strict check" "$nixosStrict" "checkReversePath is strict"
+    holds "the NixOS warnings of an exit under a check that is true" "$nixosStrictTrue" "checkReversePath is strict"
+    same "the NixOS warnings of an exit under a loose check, of one without cap.exit and of a leaf" "$nixosStrictSilent" ""
     holds "the NixOS assertions that fail with the kill switch and no exit" "$nixosNoneFailed" "$noneNeedsDefault"
     same "the NixOS assertions that fail with a file the daemon takes or the module cannot read" "$nixosExitsFailed" ""
     holds "the darwin assertions that fail with the socket off" "$darwinOffFailed" "turns the control socket off"

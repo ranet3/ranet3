@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
-# Why the daemon counts the node of these settings as an exit, which it refuses
-# cap.exit, in its own words, and empty for a node that is none. This is
+# Why the daemon counts the node of these settings as an exit, which it takes few
+# blocks of cap.exit from, in its own words, and empty for a node that is none. This is
 # schema.ExitOf, and it never names an exit the daemon does not. Two things it
 # leaves to the daemon: a prefix below the floor beside overlay entries of its
 # family that hold as many addresses, whether in that prefix or not, and any
