@@ -1268,7 +1268,7 @@ can configure are in
 | Sends while the peer's other traffic continues                    | 20, about 9 minutes in all                                                                                                                                | The exchange fails, and its IKE SA is deemed failed though the peer's ESP still arrives                                       |
 | A check, question or `INVALID_SPI` hearing the peer after 5 sends | 6, the sixth at the fifth's deadline, waiting 2 seconds after it                                                                                          | It fails after 64 seconds, 2 to 34 after the proof that earned the sixth send, and its IKE SA is deemed failed                |
 | Silence before a liveness check                                   | No exchange, and the check not [held back](../development/debug.md#commands): 10 seconds after authenticated IKE, 10 to 20 after ESP                      | The session sends a check, declaring a silent peer dead after 72 to 82 seconds of silence                                     |
-| Check of a stored endpoint in doubt                               | At once, but no sooner than 10 seconds after the answer that ended the last doubt, and none started from 62 seconds after the first request of the doubt  | The session ends, and the node that dialed it dials again                                                                     |
+| Check of a stored endpoint in doubt                               | At once, or 10 seconds after the answer that ended the last doubt if no probe asks, and none started from 62 seconds after the first request of the doubt | The session ends, and the node that dialed it dials again                                                                     |
 | Live session                                                      | 20 seconds since the peer's last authenticated IKE, 20 to 30 seconds since its last ESP                                                                   | The session no longer counts as live                                                                                          |
 | Reconnect delay                                                   | 10 seconds                                                                                                                                                | A dialer whose session ended waits this long before it dials again                                                            |
 | Dial failures logged before a wait                                | 1 every 10 minutes, or 1 a minute while the reason changes                                                                                                | A further one is logged at debug as `peer dial failed again`. After a session that holds the path, the next failure is logged |
@@ -1581,9 +1581,11 @@ can send ESP alone and never ask. While that ESP proves the peer alive, no check
 of this node's falls due either, and what this node sends to the peer is lost
 until a rekey. At [the defaults](../configuration-reference.md#capcryptorekey)
 this node's Child SA rekey falls due 54 to 55 minutes after the Child SA was
-made. It goes unanswered and fails after about 9 minutes, which ends the session
-about 64 minutes after the Child SA was made. A rekey of the peer's that comes
-first opens the doubt. This node runs no clock that asks sooner, and
+made, and goes unanswered. The peer's ESP keeps that request going only until
+the Child SA's lifetime of 1 hour ends, since its keys go then. The session ends
+at the request's next deadline 10 seconds or more after that, so 60 to 61
+minutes after the Child SA was made. A rekey of the peer's that comes first
+opens the doubt. This node runs no clock that asks sooner, and
 [`redial`](../control-socket.md#acting-on-a-running-node) ends the session at
 once.
 
