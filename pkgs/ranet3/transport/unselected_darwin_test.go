@@ -6,6 +6,7 @@
 package transport
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
@@ -115,7 +116,66 @@ func TestDarwinPinNoInterfaceHoldsFallsBackWithoutARelease(t *testing.T) {
 	}
 }
 
-// a pin no interface holds is looked up once on a hub with no selection, however many sends ask for it before a fallback works
+// a pin a read finds on no interface carries no send on the IPv4 listener of a hub with no selection, though the kernel would still take one from it
+func TestDarwinPinFoundGoneCarriesNoSend(t *testing.T) {
+	l, index := scopedListener(t)
+	events := &eventLog{}
+	l.bind.events = events.record
+	l.bind.readHeld = func() (map[netip.Addr][]int, error) { return nil, nil }
+	source := netip.MustParseAddr("127.0.0.1")
+	pinned := pinnedEndpoint(l.to, source, 0)
+	l.send(t, pinned, "an answer from a pin found gone", source)
+	l.keeps(t, index, "the answer")
+	want := []string{"transport.endpoint.unpinned endpoint=" + pinned.String() + " errno=EADDRNOTAVAIL"}
+	if got := events.recorded(); !slices.Equal(got, want) {
+		t.Errorf("the hub recorded %q, want %q", got, want)
+	}
+}
+
+// an address found gone that is back before the next send carries that send, whether its pin may fall back or is kept and was refused meanwhile
+// RFC 7296 section 2.11: "It MUST specify the address and port at which the request was received as the source address and port in the response."
+func TestDarwinPinBackSinceItsLookCarriesItsSend(t *testing.T) {
+	source := netip.MustParseAddr("127.0.0.1")
+	for _, test := range []struct {
+		name string
+		kept bool
+	}{
+		{"a pin that may fall back", false},
+		{"a kept pin", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l, index := scopedListener(t)
+			events := &eventLog{}
+			l.bind.events = events.record
+			reads, held := 0, map[netip.Addr][]int{}
+			l.bind.readHeld = func() (map[netip.Addr][]int, error) {
+				reads++
+				return held, nil
+			}
+			pinned := pinnedEndpoint(l.to, source, 0)
+			pinned.kept = test.kept
+			if key := l.bind.pinned(pinned).key(); key != unheldPin || reads != 1 {
+				t.Fatalf("the look keys the pin %d after %d reads, want %d after 1, so this proves nothing", key, reads, unheldPin)
+			}
+			if test.kept {
+				if err := l.bind.Send([][]byte{[]byte("a send while the address is gone")}, pinned); !errors.Is(err, ErrSourceRefused) {
+					t.Fatalf("a send from a kept pin no interface holds ended with %v, want %v", err, ErrSourceRefused)
+				}
+			}
+			held[source] = []int{index}
+			l.send(t, pinned, "an answer once the address is back", source)
+			l.keeps(t, index, "the answer")
+			if got := events.recorded(); len(got) != 0 || pinned.unpinned.Load() {
+				t.Errorf("the answer left the pin %s, which the host holds again, and the hub recorded %q", source, got)
+			}
+			if pin := l.bind.pinned(pinned); pin.index != index {
+				t.Errorf("behind the answer interface %d holds the pin, want %d", pin.index, index)
+			}
+		})
+	}
+}
+
+// a pin no interface holds is looked up once on a hub with no selection, however many asks that send nothing follow
 func TestDarwinPinNoInterfaceHoldsIsLookedUpOnce(t *testing.T) {
 	reads := 0
 	bind := &darwinBind{readHeld: func() (map[netip.Addr][]int, error) {
@@ -125,7 +185,7 @@ func TestDarwinPinNoInterfaceHoldsIsLookedUpOnce(t *testing.T) {
 	ep := pinnedEndpoint(netip.MustParseAddrPort("198.51.100.1:4500"), netip.MustParseAddr("192.0.2.7"), 0)
 	for range 2 {
 		if key := bind.pinned(ep).key(); key != unheldPin {
-			t.Errorf("a send from a pin no interface holds is keyed %d, want %d", key, unheldPin)
+			t.Errorf("a pin no interface holds is keyed %d, want %d", key, unheldPin)
 		}
 	}
 	if reads != 1 {
@@ -152,5 +212,8 @@ func TestDarwinPinWhoseAddressesAreUnreadIsKept(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Errorf("2 sends whose reads failed read the host's addresses %d times, want once each", reads)
+	}
+	if pin := l.bind.pinned(pinned); !bytes.Equal(pin.control, pinned.control) {
+		t.Errorf("behind a failed read a send from the pin carries %x, want %x", pin.control, pinned.control)
 	}
 }
