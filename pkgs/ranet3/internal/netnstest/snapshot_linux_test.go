@@ -130,6 +130,32 @@ func TestSnapshotLeavesOutTheTimersOfABridgeAlone(t *testing.T) {
 	}
 }
 
+// the state of a bridge's multicast querier numbers its attributes on its own, by address, port and timer for each family
+func TestSnapshotLeavesOutTheTimersOfABridgesQuerierAlone(t *testing.T) {
+	const last = 8
+	timers := []uint16{3, 7}
+	entry := func(kind string, data []byte) string {
+		info := slices.Concat(Attr(unix.IFLA_INFO_KIND, CString(kind)), Attr(unix.IFLA_INFO_DATA, data))
+		return snapshotEntry(unix.RTM_GETLINK, IfInfo(3, unix.IFF_UP), Attr(unix.IFLA_LINKINFO, info))
+	}
+	querier := func(attribute uint16, value uint64) []byte {
+		state := Attr(attribute, binary.NativeEndian.AppendUint64(nil, value))
+		return Attr(unix.IFLA_BR_MCAST_QUERIER_STATE|unix.NLA_F_NESTED, state)
+	}
+	for attribute := uint16(1); attribute <= last; attribute++ {
+		one, other := entry("bridge", querier(attribute, 1)), entry("bridge", querier(attribute, 2))
+		if seen := one != other; seen == slices.Contains(timers, attribute) {
+			t.Errorf("a change of attribute %d of the querier seen %v, want %v, from %s to %s", attribute, seen, !seen, one, other)
+		}
+		if one == entry("bridge", nil) {
+			t.Errorf("a bridge that reports attribute %d of the querier and one that does not read alike as %s", attribute, one)
+		}
+		if entry("vxlan", querier(attribute, 1)) == entry("vxlan", querier(attribute, 2)) {
+			t.Errorf("a change of attribute %d nested alike in a vxlan escaped the snapshot", attribute)
+		}
+	}
+}
+
 func TestSnapshotDetectsUnlistedLinkAndAddress(t *testing.T) {
 	RunIsolated(t, func(t *testing.T) {
 		before, err := networkSnapshot()

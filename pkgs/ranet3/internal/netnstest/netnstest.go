@@ -43,6 +43,9 @@ import (
 const (
 	// VethPeer is VETH_INFO_PEER of linux/veth.h, which describes the other end of a new pair
 	VethPeer = 1
+	// querierIPv4Timer and querierIPv6Timer are BRIDGE_QUERIER_IP_OTHER_TIMER and BRIDGE_QUERIER_IPV6_OTHER_TIMER of
+	// include/uapi/linux/if_bridge.h
+	querierIPv4Timer, querierIPv6Timer = 3, 7
 	// portRangePath holds the namespace's automatic range, its first and last port
 	portRangePath = "/proc/sys/net/ipv4/ip_local_port_range"
 	// threadNamespace is the network namespace of the calling thread, which an unlocked goroutine shares with the
@@ -491,9 +494,9 @@ func snapshotEntry(request int, header, attributes []byte) string {
 	return fmt.Sprintf("%x:%s", header, strings.Join(attrs, ","))
 }
 
-// zeroBridgeTimers zeroes the spanning tree and garbage collection timers of a bridge and of its port in info, an
-// IFLA_LINKINFO, where each kind comes before its data (rtnl_link_slave_info_fill and rtnl_link_info_fill of
-// net/core/rtnetlink.c)
+// zeroBridgeTimers zeroes the spanning tree and garbage collection timers of a bridge and of its port and the timers of
+// the other multicast queriers a bridge heard in info, an IFLA_LINKINFO, where each kind comes before its data
+// (rtnl_link_slave_info_fill and rtnl_link_info_fill of net/core/rtnetlink.c)
 func zeroBridgeTimers(info []byte) {
 	var kind string
 	for attribute, value := range netlink.Attributes(info) {
@@ -503,6 +506,11 @@ func zeroBridgeTimers(info []byte) {
 		case kind != "bridge":
 		case attribute == unix.IFLA_INFO_DATA:
 			zeroAttributes(value, unix.IFLA_BR_HELLO_TIMER, unix.IFLA_BR_TCN_TIMER, unix.IFLA_BR_TOPOLOGY_CHANGE_TIMER, unix.IFLA_BR_GC_TIMER)
+			for attribute, state := range netlink.Attributes(value) {
+				if attribute == unix.IFLA_BR_MCAST_QUERIER_STATE {
+					zeroAttributes(state, querierIPv4Timer, querierIPv6Timer)
+				}
+			}
 		case attribute == unix.IFLA_INFO_SLAVE_DATA:
 			zeroAttributes(value, unix.IFLA_BRPORT_MESSAGE_AGE_TIMER, unix.IFLA_BRPORT_FORWARD_DELAY_TIMER, unix.IFLA_BRPORT_HOLD_TIMER)
 		}
