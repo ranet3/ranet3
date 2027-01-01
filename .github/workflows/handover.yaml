@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  NEWER: e26bf8fa330424b601c04ae5599b26f5818d3774
+  NEWER: f77ea1377771dc367938f1073ce4477797c7f816
   OLDER: bf24b6d042c7f13d8238b96e6188078f9ead8b0e
 
 jobs:
