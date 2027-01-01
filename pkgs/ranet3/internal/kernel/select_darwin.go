@@ -88,7 +88,7 @@ func (s *Selection) Interface(addr netip.Addr) (int, uint64) {
 	return r.index, snapshot.generation
 }
 
-// Generation names the snapshot the answers come from, and moves on at every read of the table after a wake of the watcher or a new overlay
+// Generation names the snapshot the answers come from, and moves on at every read of the table after a wake of the watcher, a new overlay or a Refresh
 func (s *Selection) Generation() uint64 { return s.current.Load().generation }
 
 // Changed signals a different route set or a transition into or out of unknown, coalesced
@@ -107,6 +107,11 @@ func (s *Selection) holdOverlay(overlay []schema.Prefix) {
 	s.mu.Lock()
 	s.overlay = overlayKeys(overlay)
 	s.mu.Unlock()
+	s.Refresh()
+}
+
+// Refresh reads the table again at once and returns with that generation published, and asks follow for a retry where the read failed
+func (s *Selection) Refresh() {
 	if err := s.read(); err != nil {
 		slog.Warn("kernel keeps the underlay's last selection, since it could not read the routing table", "err", err)
 		select {

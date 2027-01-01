@@ -254,6 +254,22 @@ func TestDarwinSelectionRetriesAfterFinalFailedRead(t *testing.T) {
 	}
 }
 
+// Refresh answers from the table as it is now, with no event of the watcher and before any settle
+func TestDarwinSelectionRefreshReadsAtOnce(t *testing.T) {
+	host := newSelectionHost(t, selectionEntry(selectionUplink, 0, "203.0.113.0/24"))
+	selection := openTestSelection(t, host, selectionMeshName)
+	host.mu.Lock()
+	host.entries = []dumpEntry{selectionEntry(selectionOther, 0, "203.0.113.0/24")}
+	host.mu.Unlock()
+	selection.Refresh()
+	if index, generation := selection.Interface(netip.MustParseAddr("203.0.113.9")); index != selectionOther || generation != 2 {
+		t.Errorf("right after the refresh the selection answers interface %d at generation %d, want %d at 2", index, generation, selectionOther)
+	}
+	if !signaled(selection) {
+		t.Error("the refresh found other routes and signaled no change")
+	}
+}
+
 // A failed overlay read also needs a retry when no watcher event follows.
 func TestDarwinSelectionRetriesFailedOverlayRead(t *testing.T) {
 	target := netip.MustParseAddr("203.0.113.9")

@@ -340,6 +340,43 @@ func sameLink(a, b kernel.Link) bool {
 	return a.Name == b.Name && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Peers, b.Peers)
 }
 
+// refreshedSelection is an underlay selection that keeps the hub's count of network changes at each refresh
+type refreshedSelection struct {
+	kernel.UnderlaySelection
+	hub    *transport.Hub
+	counts []uint64
+}
+
+func (s *refreshedSelection) Refresh() { s.counts = append(s.counts, s.hub.Network()) }
+
+// a change of the host's network has the underlay's selection read the routes again before the hub counts the change
+// so no question that counts for the new network leaves by an interface chosen on the old one
+func TestNetworkChangeRefreshesTheSelectionBeforeItCounts(t *testing.T) {
+	c := writable(t)
+	selection := &refreshedSelection{hub: c.hub}
+	c.selection = selection
+	network := &fakeNetwork{changes: make(chan kernel.NetworkChange, 1)}
+	c.network = network
+	before := c.hub.Network()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.followNetwork(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	network.changes <- kernel.NetworkChange{
+		At:     time.Now(),
+		Before: kernel.NetworkState{IPv4: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "en0"}}},
+		After:  kernel.NetworkState{IPv4: kernel.NetworkFamily{Default: kernel.DefaultRoute{Interface: "en7"}}},
+	}
+	waitFor(t, networkChangeBudget, "the change recorded", func() bool { return len(recorded(c.events, "network.changed")) == 1 })
+	if !slices.Equal(selection.counts, []uint64{before}) {
+		t.Errorf("the selection was refreshed at the counts %v, want once at %d, before the change was counted", selection.counts, before)
+	}
+	if c.hub.Network() == before {
+		t.Error("the hub did not count the change")
+	}
+}
+
 // a change of the host's network closes every socket connected to one peer, which may keep a source the host lost
 // or one the route no longer picks
 func TestNetworkChangeClosesEverySocketConnectedToOnePeer(t *testing.T) {

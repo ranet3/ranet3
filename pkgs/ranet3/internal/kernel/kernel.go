@@ -338,6 +338,8 @@ type Runtime struct {
 type UnderlaySelection interface {
 	// Changed is signaled once a generation whose candidate routes changed is published, several coalesced into one
 	Changed() <-chan struct{}
+	// Refresh reads the host's routes again and returns with that generation published
+	Refresh()
 	// table is the generation published last
 	table() hostTable
 	// holdOverlay hands it the overlay in force, whose holds the platform writes apart from the tun are ranet3's own and no candidate
