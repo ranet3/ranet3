@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-30
+updated: 2027-01-01
 order: 10
 ---
 
@@ -110,10 +110,11 @@ is this program's own. Go commands run from `pkgs/ranet3`.
 | `internal/version`           | the build's version and revision                                                                                                                                                                                                                                      |
 
 Beside the packages, `pkgs/ranet3` holds `go.mod` and `go.sum`, `gomod2nix.toml`
-for the Nix build, `version.txt` with the release version, a `license.txt` and a
-`REUSE.toml` of its own, `default.nix`, `shell.nix`, and an `.envrc` that enters
-the `ranet3` dev shell. `default.nix` lists every top-level directory the build
-takes. A new top-level package has to be added to that list.
+for the Nix build, `version.txt`, a `license.txt` and a `REUSE.toml` of its own,
+`default.nix`, `shell.nix`, and an `.envrc` that enters the `ranet3` dev shell.
+`default.nix` lists every top-level directory the build takes. A new top-level
+package has to be added to that list. Each pull request that changes the program
+raises the version in `version.txt`.
 
 `pkgs/wireguard` is a second Go module, `ranet3.com/pkgs/wireguard`, with a
 `go.mod`, `go.sum` and `gomod2nix.toml` of its own. It keeps upstream's style

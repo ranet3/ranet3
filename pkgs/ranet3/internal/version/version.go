@@ -22,9 +22,8 @@ var (
 	Revision = ""
 )
 
-// String is Value with the revision the build came from, which tells two nodes
-// apart during a migration: version.txt moves once per release and the fleet
-// converts one node at a time in between.
+// String is Value with the revision the build came from, which tells two builds
+// of one version apart.
 func String() string {
 	revision, modified := VCS()
 	if len(revision) > shortRevision {

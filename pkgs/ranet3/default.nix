@@ -6,9 +6,7 @@
   lib,
   buildGoApplication,
   go,
-  # the commit this build came from, which tells two nodes apart between
-  # releases: version.txt moves once per release and a fleet converts one node
-  # at a time in between.
+  # the commit this build came from, which tells two builds of one version apart
   revision ? inputs.self.shortRev or inputs.self.dirtyShortRev or null,
 }:
 
