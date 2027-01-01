@@ -461,10 +461,19 @@ func TestRedialEndsTheDialUnderWay(t *testing.T) {
 	if !bytes.Equal(received(), request) {
 		t.Error("a wake ended the handshake, want its request sent again")
 	}
+	// the wake still waits for the dialer, and would end its reconnect delay in place of the redial
+	select {
+	case <-running.wake:
+	default:
+		t.Fatal("the wake is gone while the handshake is under way")
+	}
 	if _, err := c.Redial(t.Context(), "example/gateway", false); err != nil {
 		t.Fatal(err)
 	}
 	dialed(2)
+	if woken := recorded(c.events, "dial.woken"); len(woken) != 0 {
+		t.Errorf("the second dial came of a wake, %+v, want it at once behind the first", woken)
+	}
 	if failed := recorded(c.events, "dial.failed"); len(failed) != 1 || !strings.Contains(failed[0].Attrs["err"], "a redial asked for another one") {
 		t.Errorf("the dialer recorded the dial a redial ended as %+v", failed)
 	}
