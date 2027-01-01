@@ -249,6 +249,9 @@ func TestCaptureIsLoggedOnlyWhereARouteCarriesTheMachine(t *testing.T) {
 			if got := strings.Count(text, withdrawn); got != test.want {
 				t.Errorf("logged the withdrawal %d times, want %d:\n%s", got, test.want, text)
 			}
+			if strings.Contains(text, "uplink") {
+				t.Errorf("the log says where the traffic leaves behind the withdrawal, which the kill switch decides:\n%s", text)
+			}
 		})
 	}
 }

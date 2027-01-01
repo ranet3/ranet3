@@ -2701,7 +2701,7 @@ func (r *Reconciler) sampleCapture() {
 	if changed && !allowed && r.carriesUnsourced(maps.Keys(r.installed)) {
 		slog.Warn("kernel is withdrawing the routes that would carry this machine's own traffic",
 			"grace", r.table.Grace,
-			"detail", "no session has been live for that long, so this node falls back to its own uplink")
+			"detail", "no session has been live for that long, and the next live one brings them back")
 	}
 }
 
