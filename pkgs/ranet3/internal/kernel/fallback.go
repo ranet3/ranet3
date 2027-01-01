@@ -875,7 +875,7 @@ func (r *Reconciler) leaveUnread(unread error, takes func() bool) (whole bool, e
 	case rules != "":
 		return true, fmt.Errorf("%w: the stop leaves any chains of it, its rules %s and every other rule and route as they stand: %s", left, rules, r.waysOut(manager, fix, unread != nil))
 	}
-	return false, fmt.Errorf("%w: the stop leaves any chains of it as they stand, and no rule of it stands: %s", left, r.waysOut(manager, "", unread != nil))
+	return false, fmt.Errorf("%w: the stop leaves any chains of it as they stand, and no rule of it stands under protocol %d: %s", left, r.table.Proto, r.waysOut(manager, "", unread != nil))
 }
 
 // takesRules is whether a withdrawal by the listing held deletes a rule from ahead of the switch's, of either family. The down rules stand
@@ -956,19 +956,19 @@ func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) s
 	case !stand && rules != "":
 		return opensWith(rules)
 	case older && !unread:
-		return "once no other instance runs, " + pastUnmarked(rules, chains)
+		return "once no other instance runs, " + pastUnmarked(rules, chains, r.table.Proto)
 	}
 	return "start RANet3 again, which takes the switch over, deletes it where its file asks for none or the node is down, or says why it leaves it, or " +
-		openByHand + rulesThenChains(rules, chains)
+		openByHand + rulesThenChains(rules, chains, r.table.Proto)
 }
 
 // pastUnmarked gives an operator the two ways past chains no start takes, an older version's. The one that keeps the host closed deletes the
 // chains alone, since a 5450 for lo beside them goes on refusing the host's traffic of its family until the next start takes it over. Where
-// one is missing it has a gap, which it names ahead of the commands that open it.
-func pastUnmarked(rules, chains string) string {
+// one is missing it has a gap, which it names ahead of the commands that open it. proto is rulesThenChains's.
+func pastUnmarked(rules, chains string, proto uint8) string {
 	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over. Until that start has written the switch, " +
 		"a rule at 5450 refuses only what reaches it in its own family, the host's own traffic where it names lo, and the rest leaves by the host's routes: " + chains +
-		". To open the host instead, " + rulesThenChains(rules, chains)
+		". To open the host instead, " + rulesThenChains(rules, chains, proto)
 }
 
 // mayLeaveSwitchRules is whether a rule of the switch this process manages, or
@@ -995,17 +995,18 @@ func (r *Reconciler) tellUnread(fix string) string {
 	form, cause := r.switchForm(), exitFailure(r.switchUnread)
 	if r.unreadPasses++; r.unreadPasses > 1 && cause != r.unreadTold {
 		r.unreadTold = cause
-		warnFallbackLeft(fallbackForm{where: form.where, fix: openByHand + rulesThenChains(fix, form.fix)}, r.switchUnread)
+		warnFallbackLeft(fallbackForm{where: form.where, fix: openByHand + rulesThenChains(fix, form.fix, r.table.Proto)}, r.switchUnread)
 	}
 	return fmt.Sprintf("find who manages the kill switch, %s: %s", form.where, cause)
 }
 
 // rulesThenChains tells an operator to run the commands rules and then the commands chains, which opens the host, and the second alone where
-// rules is empty, since none stands. A start that asks for no switch takes marked chains without a rule and leaves rules without a chain, so
-// the other order can end in a host that stays refused, and so can chains that go beside a rule no command deletes.
-func rulesThenChains(rules, chains string) string {
+// rules is empty, since none stands under proto, the one protocol the caller looked at. A start that asks for no switch takes marked chains
+// without a rule and leaves rules without a chain, so the other order can end in a host that stays refused, and so can chains that go beside
+// a rule no command deletes.
+func rulesThenChains(rules, chains string, proto uint8) string {
 	if rules == "" {
-		return "delete its chains alone, since no rule of it stands: " + chains
+		return fmt.Sprintf("delete its chains alone, since no rule of it stands under protocol %d: %s", proto, chains)
 	}
 	return "delete its rules and only then its chains, since once the chains are gone a start that asks for no switch leaves the rules, and a 5450 for lo among them goes on refusing the host's traffic: " +
 		rules + thenChains + chains

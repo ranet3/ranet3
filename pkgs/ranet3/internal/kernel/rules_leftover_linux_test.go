@@ -374,6 +374,20 @@ func TestFallbackRulesDeleteWithTheRulesUnreadDeletesNothing(t *testing.T) {
 	}
 }
 
+// A start looks for the rules of a switch it cannot delete under one protocol, and those a run wrote under another go on refusing once the
+// chains are gone. So where it finds none, the way that deletes the chains alone says under which protocol none stands.
+func TestLeftSwitchNamesTheProtocolWithoutARule(t *testing.T) {
+	_, conn := killedKernel(DefaultProtocol+1, killedRules(true))
+	for proto, want := range map[uint8]string{
+		DefaultProtocol:     "delete its chains alone, since no rule of it stands under protocol 155: " + tableForm.fix,
+		DefaultProtocol + 1: "delete its rules and only then its chains, ",
+	} {
+		if fix := leftForm(&netlinkPlatform{table: Table{Proto: proto}, conn: conn}, proto, unix.EBUSY).fix; !strings.HasPrefix(fix, openByHand+want) {
+			t.Errorf("under protocol %d the way is\n%s\nwant it to begin with\n%s", proto, fix, openByHand+want)
+		}
+	}
+}
+
 // Rules of the switch that stand without a chain are named one by one with the commands that delete them. A family where a command
 // would take another writer's rule gets none and is named, and where neither family has one the fix says why, and not that it opens the host.
 func TestSwitchRulesAloneAreNamedWithTheirDeletes(t *testing.T) {

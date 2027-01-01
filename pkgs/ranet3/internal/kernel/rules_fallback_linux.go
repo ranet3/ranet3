@@ -112,7 +112,7 @@ func (p *netlinkPlatform) deleteSwitchRule(rule Rule) error {
 func (p *netlinkPlatform) deleteFallbackRules() {
 	all, err := p.dumpRules()
 	if err != nil {
-		warnFallbackRulesUnlisted(err, "fix", openByHand+unlistedRules(p.table.Proto))
+		warnFallbackRulesUnlisted(err, p.table.Proto)
 		return
 	}
 	var gone, left []Rule
@@ -149,8 +149,10 @@ func (p *netlinkPlatform) deleteFallbackRules() {
 	slog.Warn("kernel could not delete every rule of a kill switch an earlier instance left, and a 5450 that stands can go on refusing the host's traffic", attrs...)
 }
 
-func warnFallbackRulesUnlisted(err error, more ...any) {
-	slog.Warn("kernel could not list the policy rules to find those of a kill switch an earlier instance may have left", append([]any{"err", err}, more...)...)
+// warnFallbackRulesUnlisted says how to find the switch's rules of protocol proto too, since once the chains are gone no later line tells of
+// each of them
+func warnFallbackRulesUnlisted(err error, proto uint8) {
+	slog.Warn("kernel could not list the policy rules to find those of a kill switch an earlier instance may have left", "err", err, "fix", openByHand+unlistedRules(proto))
 }
 
 // deleteCommands gives the commands that delete rules, the switch's rules that

@@ -817,7 +817,7 @@ func deleteLeftFallback(owner *SwitchOwner, proto uint8, _ []schema.Prefix) (fal
 	}
 	if err != nil {
 		// the chains go all the same, since they hold the host's traffic whatever rules stand
-		warnFallbackRulesUnlisted(err)
+		warnFallbackRulesUnlisted(err, proto)
 		plat = nil
 	}
 	gone, err := owner.release(alone)
@@ -861,7 +861,7 @@ func leftForm(p *netlinkPlatform, proto uint8, err error) fallbackForm {
 			rules = fix
 		}
 	}
-	form.fix = openByHand + rulesThenChains(rules, form.fix)
+	form.fix = openByHand + rulesThenChains(rules, form.fix, proto)
 	return form
 }
 

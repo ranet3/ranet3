@@ -43,7 +43,7 @@ const (
 	// refusedDetail and refusedFix are that warning's detail behind such a switch, and its ways out behind any
 	refusedDetail = `detail="the last pass read the switch's chains back as written, so while nothing changes them ` + closedClaim + ` but for what they pass"`
 	refusedFix    = `fix="remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, ` +
-		`or deletes it if that start asks for none. To open the host by hand instead, with RANet3 stopped, delete its chains alone, since no rule of it stands: nft delete chain inet ranet3 routed, ` +
+		`or deletes it if that start asks for none. To open the host by hand instead, with RANet3 stopped, delete its chains alone, since no rule of it stands under protocol 155: nft delete chain inet ranet3 routed, ` +
 		`nft delete chain inet ranet3 fallback and nft delete chain inet ranet3 output"`
 )
 
