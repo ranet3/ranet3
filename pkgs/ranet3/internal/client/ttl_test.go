@@ -25,7 +25,6 @@ func hostTTL(t *testing.T, ttl uint8, err error) {
 func TestStartHandsTheMeshTheHostsDefaultTTL(t *testing.T) {
 	hostTTL(t, 128, nil)
 	cfg, privateKey, reg := runtimeFixture(t)
-	cfg.Link.Port = freeUDPPort(t)
 	requested := mustPrepareStartup(t, cfg)
 	mesh := netstack.NewRoutesOnly()
 	c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), mesh, nil, events.New())
@@ -43,7 +42,6 @@ func TestStartEndsWhereTheHostsDefaultTTLCannotBeRead(t *testing.T) {
 	refused := errors.New("net.ipv4.ip_default_ttl: refused")
 	hostTTL(t, 0, refused)
 	cfg, privateKey, reg := runtimeFixture(t)
-	cfg.Link.Port = freeUDPPort(t)
 	requested := mustPrepareStartup(t, cfg)
 	if c, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, events.New()); !errors.Is(err, refused) {
 		if c != nil {
@@ -120,7 +118,6 @@ func TestHandedExitTakesTheHostsTTLAndHopLimit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			hostTTL(t, 128, nil)
 			hostHopLimit(t, 200, c.read)
-			cfg.Link.Port = freeUDPPort(t)
 			bus := events.New()
 			requested := mustPrepareStartup(t, cfg)
 			node, err := newClient(cfg, requested, testSigner(privateKey), trust(t, reg), netstack.NewRoutesOnly(), nil, bus)

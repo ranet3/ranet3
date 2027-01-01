@@ -5,42 +5,20 @@ package client
 
 import (
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/internal/babel"
-	"ranet3.com/pkgs/ranet3/internal/events"
-	"ranet3.com/pkgs/ranet3/internal/netstack"
-	trustdoc "ranet3.com/pkgs/ranet3/trust"
+	"ranet3.com/pkgs/ranet3/internal/config"
 )
 
 // a node started on a table hands its mesh the addresses cap.table assigns as those its tun holds, so a read to one goes back into the tun
 // and a reload that moves an address hands the mesh the new one, a read to the old one then answered as looped, a prefix cap.route announces still holding it
 func TestNodeHandsTheMeshTheAddressesItsTunHolds(t *testing.T) {
-	cfg, privateKey, reg := runtimeFixture(t)
-	dir := t.TempDir()
-	cfg.Link.Port = freeUDPPort(t)
-	cfg.Auth.Keys = []string{filepath.Join(dir, "key.pem")}
-	cfg.Auth.Trust = filepath.Join(dir, "trust.cose")
-	cfg.Auth.Authority = []string{syntheticAuthority(t)}
-	writeKey(t, cfg.Auth.Keys[0], privateKey)
-	firstSignedRoster(t, cfg.Auth.Trust, reg)
-	cfg.Cap.Table = tableOf("192.0.2.5/32", "3fff:1::5/128")
-	cfg.Cap.Route = &babel.Routes{Announce: announce("192.0.2.0/24", "3fff:1::/48")}
-	loaded, err := LoadTrust(cfg, dir, nil, nil, &TrustChecks{Members: func(index *trustdoc.Index) error {
-		return ValidateTrustReplacement(cfg, privateKey, index)
-	}})
-	if err != nil || !loaded.Applies {
-		t.Fatalf("signed initial trust: %+v, %v", loaded, err)
-	}
-	requested := mustPrepareStartup(t, cfg)
-	c, err := newClient(cfg, requested, testSigner(privateKey), loaded.Index, netstack.NewRoutesOnly(), nil, events.New())
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSignedServing(c, cfg, dir, loaded)
-	t.Cleanup(func() { c.Close() })
+	c, path := reloadFixtureOf(t, func(cfg *config.Config) {
+		cfg.Cap.Table = tableOf("192.0.2.5/32", "3fff:1::5/128")
+		cfg.Cap.Route = &babel.Routes{Announce: announce("192.0.2.0/24", "3fff:1::/48")}
+	})
 	c.SetReconciler(Reconciler{Table: (&reconcilerStandIn{}).setTable})
 	c.Republish()
 	// the decision and its reason for a read from address to itself
@@ -55,7 +33,6 @@ func TestNodeHandsTheMeshTheAddressesItsTunHolds(t *testing.T) {
 		}
 	}
 
-	path := filepath.Join(dir, "config.yaml")
 	next := *c.config()
 	next.Cap.Table = tableOf("192.0.2.6/32", "3fff:1::6/128")
 	writeConfig(t, path, &next)

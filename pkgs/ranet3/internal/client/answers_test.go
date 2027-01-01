@@ -242,7 +242,6 @@ func TestPMTUViewShowsTheRouterIDsAndTheAnswerSID(t *testing.T) {
 // a node started on a table hands the mesh the router-ids it makes before any republish or reload
 func TestStartHandsTheMeshItsRouterIDs(t *testing.T) {
 	cfg, privateKey, reg := runtimeFixture(t)
-	cfg.Link.Port = freeUDPPort(t)
 	cfg.Cap.Table = tableOf("10.66.0.5/32", "3fff:1::5/128")
 	cfg.Cap.Route = &babel.Routes{Announce: announce("10.66.0.0/24", "3fff:1::/48")}
 	requested := mustPrepareStartup(t, cfg)
