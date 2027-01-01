@@ -692,6 +692,13 @@ the tun's MTU plus the steering header in force stays within the larger of the
 old and the new `link.mtu`. A steering stopped with `ranet3 disable steering`
 stays stopped with the new table installed.
 
+An entry [with `capture`](segment-routing.md#capturing-what-the-host-sends) that
+a reload takes out, or leaves without `capture`, goes on steering until its
+rules are out and the tun has sent what was queued for it, and the reload does
+not wait for that. The tun has the MTU of the new table by then. A packet of
+that entry that no longer fits the old path is cut or answered as too big, as
+[path MTU](path-mtu.md#where-answers-come-from) gives.
+
 The families the translator translates are fixed at startup, and a node with an
 egress segment translates both, whatever it advertises. A reload adding the
 first egress segment is refused with
@@ -1114,6 +1121,10 @@ an unknown key is refused whole. The checks across blocks run again:
   `cap.exit.paths` needs an IPv6 prefix in `overlay` and an outer source inside
   it, as [the configuration reference](configuration-reference.md#capexit) lists
   with its other refusals
+- a `cap.segment` steer entry with `capture` must be one the kernel can lead
+  into the tun, as
+  [the configuration reference](configuration-reference.md#capsegmentsteer)
+  lists
 - a `cap.segment.local` SID must not be an address `cap.table` assigns to the
   tun
 - a `cap.route` announcement must not equal a `cap.egress.advertise` prefix,
