@@ -303,6 +303,8 @@ func (c *Client) publishReload(run *reloadRun, delayed bool) error {
 	if tun.tables && tun.to == tun.from && !delayed {
 		c.Mesh.SetSteering(tun.steering)
 	}
+	// The tun has the table in, and nothing refuses the reload any more.
+	c.capture()
 	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
 	// The closes, a dropped dialer and the responder can each wait for a peer that does not answer. The tun does not wait with

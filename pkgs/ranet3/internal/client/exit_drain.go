@@ -14,13 +14,33 @@ import (
 	"ranet3.com/pkgs/ranet3/srv6"
 )
 
-// tunDrain is the wait for what the host sent into the tun for the exit before.
+// tunDrain is the wait for what the host sent into the tun for the exit before
+// or for a captured entry that leaves. The mesh runs one at a time.
 type tunDrain struct {
 	over  <-chan struct{}
 	fault func() error
+	// exit says that the exit waits for it, and entries is the last change by
+	// which an entry left that does, zero for none
+	exit    bool
+	entries uint64
 	// late is when to say next what holds the drain up, and said what was logged of it last
 	late time.Time
 	said string
+}
+
+// overdue reports that the time has come to say what holds the drain up, and
+// logs it under message where that is another reason than the last
+func (d *tunDrain) overdue(message string) bool {
+	now := time.Now()
+	if now.Before(d.late) {
+		return false
+	}
+	d.late = now.Add(drainPatience)
+	if cause := d.cause(); cause != d.said {
+		d.said = cause
+		slog.Warn(message, "waiting", cause)
+	}
+	return true
 }
 
 func (d *tunDrain) cause() string {
@@ -48,50 +68,79 @@ func (c *Client) drains() bool {
 }
 
 // awaitDrain reports that the tun cannot follow the request yet, since a drain
-// is under way that the first call began. The caller holds reloadMu and calls it
-// behind a report that lets the tun follow the request (publishExit), so the
-// kernel sends the tun no more of what it is drained of.
-func (c *Client) awaitDrain(change uint64) bool {
+// is under way that the first call began. One that runs for entries alone does
+// not count, since it can have begun ahead of the report. The caller holds
+// reloadMu and calls it behind a report that lets the tun follow the request
+// (publishExit), so the kernel sends the tun no more of what it is drained of.
+func (c *Client) awaitDrain(read exitRead) bool {
 	if !c.drains() {
 		c.endDrain()
 		return false
 	}
-	begins := c.drain == nil
+	begins := c.drain == nil || !c.drain.exit
 	if begins {
-		ask := c.drainTUN
-		if ask == nil {
-			ask = c.Mesh.Drain
-		}
-		over, fault := ask()
-		c.drain = &tunDrain{over: over, fault: fault, late: time.Now().Add(drainPatience)}
+		c.beginDrain(true, c.leftBy(read))
 	}
-	select {
-	case <-c.drain.over:
+	if c.drained() {
 		c.drain = nil
+		if len(c.leaving) != 0 {
+			// An entry that left during this drain waits for the next.
+			c.reread()
+		}
 		return false
-	default:
 	}
-	now := time.Now()
-	late := !now.Before(c.drain.late)
+	late := c.drain.overdue("the tun does not follow the exit asked for yet")
 	if late || begins && c.exitWaits.Load() != nil {
-		c.exitWaits.Store(&exitWaiting{change: change, cause: c.drain.cause(), drain: true})
+		c.exitWaits.Store(&exitWaiting{change: read.change, cause: c.drain.cause(), drain: true})
 	}
 	if begins {
 		// followExit can be asleep on what it read before.
 		c.reread()
 	}
-	if late {
-		c.drain.late = now.Add(drainPatience)
-		if cause := c.drain.cause(); cause != c.drain.said {
-			c.drain.said = cause
-			slog.Warn("the tun does not follow the exit asked for yet", "waiting", cause)
-		}
-	}
 	return true
 }
 
-// endDrain gives up the drain under way, if any. The caller holds reloadMu.
+// beginDrain has the tun drained of what the host sent it until now, for the
+// exit or for the entries that left by the change of entries, and for those that
+// wait for the drain it takes the place of. The caller holds reloadMu.
+func (c *Client) beginDrain(exit bool, entries uint64) {
+	if c.drain != nil {
+		entries = max(entries, c.drain.entries)
+	}
+	ask := c.drainTUN
+	if ask == nil {
+		ask = c.Mesh.Drain
+	}
+	over, fault := ask()
+	c.drain = &tunDrain{over: over, fault: fault, exit: exit, entries: entries, late: time.Now().Add(drainPatience)}
+}
+
+// drained reports that the drain under way is over, and lets go of the entries
+// that waited for it. The caller holds reloadMu.
+func (c *Client) drained() bool {
+	select {
+	case <-c.drain.over:
+	default:
+		return false
+	}
+	last := c.drain.entries
+	c.forgetLeaving(func(entry leavingEntry) bool { return entry.change != 0 && entry.change <= last })
+	c.drain.entries = 0
+	return true
+}
+
+// endDrain has the exit wait for no drain any more, and gives up the one under
+// way unless an entry waits for it. The caller holds reloadMu.
 func (c *Client) endDrain() {
+	if c.drain == nil {
+		return
+	}
+	if c.drain.exit = false; c.drain.entries == 0 {
+		c.dropDrain()
+	}
+}
+
+func (c *Client) dropDrain() {
 	if c.drain != nil {
 		c.drain = nil
 		c.Mesh.EndDrain()

@@ -97,6 +97,9 @@ func checkTrustBase(cfg *config.Config) error {
 	if err := refuseExitModeHere(cfg); err != nil {
 		return err
 	}
+	if err := refuseCapturedHere(cfg); err != nil {
+		return err
+	}
 	if err := refuseExitUnentered(cfg, kernelexit.EntryRuns, carriesEgress); err != nil {
 		return err
 	}

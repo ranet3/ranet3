@@ -22,6 +22,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -337,11 +338,12 @@ func (q quietTrust) Keys(identity.Identity) ([]trustdoc.DeviceVerifier, ike.Fami
 	return []trustdoc.DeviceVerifier{q.key}, ike.IPv4, nil
 }
 
-// closingClient is a client that holds sessions and runs nothing else
+// closingClient is a client that holds sessions and runs nothing else. The end of a pending reload asks its mesh for the entries the
+// tun steers by.
 func closingClient(t *testing.T) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	c := &Client{ctx: ctx, events: events.New(), sessions: newSessionSet(), dialers: make(map[string]*dialer)}
+	c := &Client{Mesh: netstack.NewRoutesOnly(), ctx: ctx, events: events.New(), sessions: newSessionSet(), dialers: make(map[string]*dialer)}
 	c.sessions.events = c.events
 	return c
 }

@@ -51,12 +51,18 @@ type Reconciler struct {
 	SwitchConflict func() error
 	// SegmentsChanged wakes mode 3 after the local SID table changes
 	SegmentsChanged func()
+	// CaptureChanged wakes it once the list of captured steer entries is another
+	CaptureChanged func()
 	// Network wakes it for a change of the host's network
 	Network func(kernel.NetworkChange)
 	// Endpoints wakes it for a change of the addresses the underlay sends to
 	Endpoints func()
 	// Rules reads the rules it derived, for the rules and route views
 	Rules func() []kernel.DumpedRule
+	// Captured reads each captured steer entry as its last pass left it
+	Captured func() []kernel.CapturedState
+	// MainRoutes reads the part of each prefix that the host's own routes answer for ahead of a captured entry, which a status read alone asks
+	MainRoutes func([]netip.Prefix) ([]kernel.MainRoutes, error)
 	// Lookups reads the lookups its last pass whose batch answered asked
 	Lookups func() []kernel.Lookup
 	// Resolvers asks systemd-resolved for the DNS servers beyond the switch's LAN, which a status read asks and a metrics scrape and debug rules do not
@@ -83,9 +89,12 @@ func ReconcilerOf(routes *kernel.Reconciler) Reconciler {
 		Leave:           routes.LeaveTable,
 		SwitchConflict:  routes.SwitchConflict,
 		SegmentsChanged: routes.SegmentsChanged,
+		CaptureChanged:  routes.CaptureChanged,
 		Network:         routes.NetworkChanged,
 		Endpoints:       routes.EndpointsChanged,
 		Rules:           routes.DerivedRules,
+		Captured:        func() []kernel.CapturedState { return routes.Stats().Captured },
+		MainRoutes:      routes.MainRoutes,
 		Lookups:         func() []kernel.Lookup { return routes.Stats().Lookups },
 		Resolvers:       routes.FallbackResolvers,
 		Covers:          routes.CoverInstalled,

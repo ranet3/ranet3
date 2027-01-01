@@ -93,6 +93,11 @@ func RenderStatus(w io.Writer, s Status) {
 	for _, note := range exitNotes(s.Exit) {
 		fmt.Fprintln(w, "Exit: "+note)
 	}
+	if s.Capture != nil {
+		for _, exception := range s.Capture.Exceptions {
+			fmt.Fprintln(w, "Steering: "+exception)
+		}
+	}
 	if waiting := s.MTUWaiting; waiting != nil {
 		note := fmt.Sprintf("TUN: MTU %d waits until the reconciler has applied the requested exit", waiting.MTU)
 		if waiting.Error != "" {
@@ -691,6 +696,9 @@ func steeringLine(s Status) string {
 	}
 	if s.SegmentCounters.Unrouted > 0 {
 		line += fmt.Sprintf(", %d with no route to their first segment", s.SegmentCounters.Unrouted)
+	}
+	if s.Capture != nil {
+		line += fmt.Sprintf(", %d captured", s.Capture.Captured)
 	}
 	return line + ")"
 }

@@ -19,12 +19,9 @@ func (c *Client) DebugSegments() control.SegmentsInfo {
 		info.Segments = append(info.Segments, localSegment(segment, egress))
 	}
 	table := c.Mesh.Steering()
-	policies, path := table.Policies(), table.Default()
+	policies, path := c.steerPolicies(table, c.config().Overlay), table.Default()
 	if len(policies) != 0 || path != nil {
-		steering := &control.Steering{Enabled: c.Mesh.SteeringEnabled(), Overhead: table.Overhead()}
-		for _, policy := range policies {
-			steering.Policies = append(steering.Policies, steerPolicyOf(policy))
-		}
+		steering := &control.Steering{Enabled: c.Mesh.SteeringEnabled(), Overhead: table.Overhead(), Policies: policies}
 		if path != nil {
 			policy := steerPolicyOf(*path)
 			policy.Path = slices.Clone(path.Path)

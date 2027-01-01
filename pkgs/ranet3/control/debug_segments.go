@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -50,9 +51,11 @@ type SegmentEgress struct {
 }
 
 // Steering describes the mesh's current steering table. The cap.segment steer
-// entries appear in Policies in configuration order. Enabled applies only to
-// those entries. A stop leaves ExitPath, the table's optional default, in
-// effect. Overhead is the number of bytes the longest list adds to a packet.
+// entries appear in Policies in configuration order, and behind them each one
+// with capture that is taken out and still leaving. Enabled applies only to the
+// table's entries. A stop leaves ExitPath, the table's optional default, in
+// effect. Overhead is the number of bytes the table's longest list adds to a
+// packet.
 type Steering struct {
 	Enabled  bool          `json:"enabled"`
 	Overhead int           `json:"overhead"`
@@ -62,12 +65,14 @@ type Steering struct {
 
 // SteerPolicy gives the outer source, the SIDs in packet order and the bytes
 // added to a packet. An entry can omit From or To. The exit path omits both.
+// Capture is set in Steering's Policies alone, and absent without capture.
 type SteerPolicy struct {
 	From     netip.Prefix `json:"from,omitzero"`
 	To       netip.Prefix `json:"to,omitzero"`
 	Source   netip.Addr   `json:"source"`
 	Path     []netip.Addr `json:"path"`
 	Overhead int          `json:"overhead"`
+	Capture  *Capture     `json:"capture,omitempty"`
 }
 
 // Segments reads cap.segment with its policies and counters
@@ -107,11 +112,20 @@ func RenderSegments(w io.Writer, info SegmentsInfo) {
 		return
 	}
 	pairs(w, rows)
+	header := []string{"Selects", "Source", "Path", "Overhead"}
+	captures := slices.ContainsFunc(s.Policies, func(policy SteerPolicy) bool { return policy.Capture != nil })
+	if captures {
+		header = append(header, "Capture")
+	}
 	policies := make([][]string, 0, len(s.Policies))
 	for _, policy := range s.Policies {
-		policies = append(policies, []string{selectorText(policy), policy.Source.String(), pathText(policy), fmt.Sprintf("%d B", policy.Overhead)})
+		row := []string{selectorText(policy), policy.Source.String(), pathText(policy), fmt.Sprintf("%d B", policy.Overhead)}
+		if captures {
+			row = append(row, captureText(policy.Capture))
+		}
+		policies = append(policies, row)
 	}
-	indented(w, func(w io.Writer) { table(w, []string{"Selects", "Source", "Path", "Overhead"}, policies) })
+	indented(w, func(w io.Writer) { table(w, header, policies) })
 	pairs(w, counters)
 }
 
