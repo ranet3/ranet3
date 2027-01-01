@@ -528,6 +528,87 @@ func TestNetworkWatchFollowsLinksInNetworkNamespace(t *testing.T) {
 	}
 }
 
+// linkMoveTries bounds how often a test makes the link anew until the watch signals both links in one change
+const linkMoveTries = 10
+
+// a link deleted and made again under its name and its address inside one settle window is another link, which its index alone tells
+// on a machine that stalls the watch can signal the link gone first, a try that says nothing of the index and is made again
+func TestNetworkWatchSignalsLinkMadeAnewInNetworkNamespace(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real netlink path needs root on linux")
+	}
+	netnstest.EnterEmptyLoopbackDown(t)
+	conn, err := dialNetlink()
+	if err != nil {
+		t.Fatalf("dial rtnetlink: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	const meshName, linkName = "ranetwatch0", "ranetlink0"
+	createTUN(t, meshName)
+	w, err := WatchNetwork(nil, meshName, nil)
+	if err != nil {
+		t.Fatalf("open the watch: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	// the address comes ahead of the flag, so the watch never reads the link up without it
+	build := func() int {
+		t.Helper()
+		if err := createLink(conn, linkName, "dummy"); err != nil {
+			t.Fatalf("create the dummy %s: %v", linkName, err)
+		}
+		link, err := conn.link(0, linkName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.execute(unix.RTM_NEWADDR, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK, hostAddrMessage(link.index, prefix("198.51.100.10/24"))); err != nil {
+			t.Fatal(err)
+		}
+		setLinkFlags(t, conn, link.index, unix.IFF_UP)
+		return int(link.index)
+	}
+	indexIn := func(state NetworkState) int {
+		for _, link := range state.IPv4.Links {
+			if link.Name == linkName {
+				return link.Index
+			}
+		}
+		return 0
+	}
+	signaled := func(index int) NetworkChange {
+		t.Helper()
+		for {
+			select {
+			case change := <-w.Changes():
+				if indexIn(change.After) == index {
+					return change
+				}
+			case <-time.After(quietWindow):
+				t.Fatalf("the watch signaled no %s under index %d", linkName, index)
+			}
+		}
+	}
+
+	before := build()
+	signaled(before)
+	for range linkMoveTries {
+		body := make([]byte, unix.SizeofIfInfomsg)
+		binary.NativeEndian.PutUint32(body[4:], uint32(before))
+		if _, err := conn.execute(unix.RTM_DELLINK, unix.NLM_F_ACK, body); err != nil {
+			t.Fatalf("delete %s: %v", linkName, err)
+		}
+		after := build()
+		if after == before {
+			t.Fatalf("the link made anew kept index %d", before)
+		}
+		if indexIn(signaled(after).Before) == before {
+			return
+		}
+		before = after
+	}
+	t.Fatalf("the watch signaled the link gone first in each of %d tries", linkMoveTries)
+}
+
 // linkMessage is the RTM_NEWLINK of one named link with its flags
 func linkMessage(index uint32, name string, flags uint32) netlink.Message {
 	body := make([]byte, unix.SizeofIfInfomsg)
