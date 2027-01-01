@@ -12,9 +12,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 )
 
 // monitorWakeBudget is how long a test waits for a monitor's wake, generous for a loaded machine
@@ -120,76 +123,95 @@ func (r *notificationReader) handedOn(t *testing.T, want []byte, deadline <-chan
 // an error other than ENOBUFS wakes and the next read follows at once, so the notification queued behind it is handed on
 // well before the backoff of a second error in a row
 func TestReadNotificationsReadsAgainAtOnceAfterAnError(t *testing.T) {
-	source := newScriptedSource(nil)
-	source.queue <- scriptedRead{err: unix.EMSGSIZE}
-	source.queue <- scriptedRead{datagram: []byte("after the error")}
-	deadline := time.After(closeBudget)
-	reader := readingNotifications(t, source)
-	reader.handedOn(t, []byte("after the error"), deadline, "the notification after an error")
-	select {
-	case <-reader.woke:
-	default:
-		t.Error("the error did not wake")
-	}
-	select {
-	case <-reader.done:
-		t.Error("the reading stopped")
-	default:
-	}
+	bubble.Run(func(t *testing.T) {
+		source := newScriptedSource(nil)
+		source.queue <- scriptedRead{err: unix.EMSGSIZE}
+		source.queue <- scriptedRead{datagram: []byte("after the error")}
+		deadline := time.After(closeBudget)
+		reader := readingNotifications(t, source)
+		reader.handedOn(t, []byte("after the error"), deadline, "the notification after an error")
+		select {
+		case <-reader.woke:
+		default:
+			t.Error("the error did not wake")
+		}
+		synctest.Wait()
+		select {
+		case <-reader.done:
+			t.Error("the reading stopped")
+		default:
+		}
+	})(t)
 }
-
-// pacedWindow is how long a test counts the reads of a source whose every read fails
-const pacedWindow = 7 * minRetryInterval / 2
 
 // a source whose every read fails is read again at once after the first failure, then on a backoff doubling from minRetryInterval
 func TestReadNotificationsPacesRepeatedErrors(t *testing.T) {
-	source := newScriptedSource(unix.EMSGSIZE)
-	readingNotifications(t, source)
-	time.Sleep(pacedWindow)
-	if reads, limit := int(source.reads.Load()), maxReadsIn(pacedWindow, 2); reads > limit {
-		t.Errorf("a source failing every read was read %d times in %v, want at most %d", reads, pacedWindow, limit)
-	}
+	bubble.Run(func(t *testing.T) {
+		source := newScriptedSource(unix.EMSGSIZE)
+		began := time.Now()
+		readingNotifications(t, source)
+		for _, step := range []struct {
+			after time.Duration
+			reads int32
+		}{{0, 2}, {1, 3}, {2, 3}, {3, 4}, {6, 4}, {7, 5}} {
+			time.Sleep(step.after*minRetryInterval - time.Since(began))
+			synctest.Wait()
+			if reads := source.reads.Load(); reads != step.reads {
+				t.Errorf("a source failing every read was read %d times after %v, want %d", reads, time.Since(began), step.reads)
+			}
+		}
+	})(t)
 }
 
 // ENOBUFS reports an overrun the next read has already ended, so the reading goes on at once however often it comes
 func TestReadNotificationsNeverPausesOnAnOverrun(t *testing.T) {
-	source := newScriptedSource(unix.ENOBUFS)
-	readingNotifications(t, source)
-	time.Sleep(closeBudget)
-	if reads := int(source.reads.Load()); reads <= maxReadsIn(closeBudget, 2) {
-		t.Errorf("a source reporting ENOBUFS on every read was read %d times in %v, so an overrun paused the reading", reads, closeBudget)
-	}
+	bubble.Run(func(t *testing.T) {
+		source := newScriptedSource(nil)
+		for range cap(source.queue) {
+			source.queue <- scriptedRead{err: unix.ENOBUFS}
+		}
+		readingNotifications(t, source)
+		// the bubble's clock stands still until the reading waits for its next read
+		synctest.Wait()
+		if reads := int(source.reads.Load()); reads != cap(source.queue) {
+			t.Errorf("the reading paused after %d of %d overruns", reads, cap(source.queue))
+		}
+	})(t)
 }
 
 // stop ends a backoff at once, and the reading with it
 func TestReadNotificationsEndsABackoffWhenStopCloses(t *testing.T) {
-	source := newScriptedSource(unix.EMSGSIZE)
-	reader := readingNotifications(t, source)
-	// from the second error in a row on, each leaves the reading waiting out a backoff of at least minRetryInterval, which stop must
-	// end at once
-	waitFor(t, func() bool { return source.reads.Load() >= 3 })
-	reader.end()
-	select {
-	case <-reader.done:
-	case <-time.After(closeBudget):
-		t.Fatalf("the reading waited out the backoff after stop closed, more than %v", closeBudget)
-	}
+	bubble.Run(func(t *testing.T) {
+		source := newScriptedSource(unix.EMSGSIZE)
+		reader := readingNotifications(t, source)
+		// the second error in a row leaves the reading waiting out a backoff of minRetryInterval, which stop must end at once
+		synctest.Wait()
+		reader.end()
+		synctest.Wait()
+		select {
+		case <-reader.done:
+		default:
+			t.Fatal("the reading waited out the backoff after stop closed")
+		}
+	})(t)
 }
 
 // a read that succeeds ends a streak of errors and its backoff, so a later streak waits minRetryInterval at its second error and
 // not the longer backoff the first streak doubled to
 func TestReadNotificationsStartsItsBackoffOverAfterARead(t *testing.T) {
-	source := newScriptedSource(nil)
-	for range 3 {
+	bubble.Run(func(t *testing.T) {
+		source := newScriptedSource(nil)
+		for range 3 {
+			source.queue <- scriptedRead{err: unix.EMSGSIZE}
+		}
+		source.queue <- scriptedRead{datagram: []byte("after the first streak")}
+		reader := readingNotifications(t, source)
+		// the first streak waits out a backoff from its second error on, starting at minRetryInterval and doubling
+		reader.handedOn(t, []byte("after the first streak"), time.After(3*minRetryInterval+monitorWakeBudget), "the notification after the first streak")
+		deadline := time.After(2 * minRetryInterval)
 		source.queue <- scriptedRead{err: unix.EMSGSIZE}
-	}
-	source.queue <- scriptedRead{datagram: []byte("after the first streak")}
-	reader := readingNotifications(t, source)
-	// the first streak waits out a backoff from its second error on, starting at minRetryInterval and doubling
-	reader.handedOn(t, []byte("after the first streak"), time.After(3*minRetryInterval+monitorWakeBudget), "the notification after the first streak")
-	deadline := time.After(2 * minRetryInterval)
-	source.queue <- scriptedRead{err: unix.EMSGSIZE}
-	source.queue <- scriptedRead{err: unix.EMSGSIZE}
-	source.queue <- scriptedRead{datagram: []byte("after the second streak")}
-	reader.handedOn(t, []byte("after the second streak"), deadline, "the notification after a later streak of two errors")
+		source.queue <- scriptedRead{err: unix.EMSGSIZE}
+		source.queue <- scriptedRead{datagram: []byte("after the second streak")}
+		reader.handedOn(t, []byte("after the second streak"), deadline, "the notification after a later streak of two errors")
+	})(t)
 }

@@ -15,10 +15,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/bubble"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
@@ -162,30 +164,30 @@ func TestSourcedMonitorWakesOnIntersectingMainAndForeignPolicy(t *testing.T) {
 
 // a datagram the monitor cannot parse and an overflow each wake it, where a datagram holding only a route of its own socket's does not
 func TestRouteMonitorWakesOnWhatItCannotReadPastItsOwnRoute(t *testing.T) {
-	plat, _ := writePlatform(t)
-	source := newScriptedSource(nil)
-	monitor := startMonitor("scripted", source, reconcilerWakes(uint32(plat.table.ID), plat.table.Proto, plat.index, ownPort, nil))
-	t.Cleanup(func() { _ = monitor.Close() })
-	own := fromPort(notification(unix.RTM_NEWROUTE, plat.routeMessage(Route{Destination: prefix("2001:db8:1::/48"), Metric: 1024}, false)), ownPort)
-	source.queue <- scriptedRead{datagram: own}
-	// read, then given monitorQuiet to wake
-	waitFor(t, func() bool { return source.reads.Load() == 1 })
-	time.Sleep(monitorQuiet)
-	select {
-	case <-monitor.signal:
-		t.Fatal("a route written through the reconciler's own socket woke the monitor")
-	default:
-	}
-	runsPast := fromPort(notification(unix.RTM_NEWROUTE, nil), ownPort)
-	binary.NativeEndian.PutUint32(runsPast, uint32(2*len(runsPast)))
-	source.queue <- scriptedRead{datagram: runsPast}
-	awaitWake(t, monitor.signal, "a datagram whose length runs past its end")
-	source.queue <- scriptedRead{err: unix.ENOBUFS}
-	awaitWake(t, monitor.signal, "an overflow")
+	bubble.Run(func(t *testing.T) {
+		plat, _ := writePlatform(t)
+		source := newScriptedSource(nil)
+		monitor := startMonitor("scripted", source, reconcilerWakes(uint32(plat.table.ID), plat.table.Proto, plat.index, ownPort, nil))
+		t.Cleanup(func() { _ = monitor.Close() })
+		own := fromPort(notification(unix.RTM_NEWROUTE, plat.routeMessage(Route{Destination: prefix("2001:db8:1::/48"), Metric: 1024}, false)), ownPort)
+		source.queue <- scriptedRead{datagram: own}
+		synctest.Wait()
+		if reads := source.reads.Load(); reads != 1 {
+			t.Fatalf("the monitor read %d times, want its own route read once", reads)
+		}
+		select {
+		case <-monitor.signal:
+			t.Fatal("a route written through the reconciler's own socket woke the monitor")
+		default:
+		}
+		runsPast := fromPort(notification(unix.RTM_NEWROUTE, nil), ownPort)
+		binary.NativeEndian.PutUint32(runsPast, uint32(2*len(runsPast)))
+		source.queue <- scriptedRead{datagram: runsPast}
+		awaitWake(t, monitor.signal, "a datagram whose length runs past its end")
+		source.queue <- scriptedRead{err: unix.ENOBUFS}
+		awaitWake(t, monitor.signal, "an overflow")
+	})(t)
 }
-
-// monitorQuiet is how long a test waits to see that a datagram handed on woke nothing
-const monitorQuiet = 50 * time.Millisecond
 
 // fromPort is datagram with the port of its first message's header set to port
 func fromPort(datagram []byte, port uint32) []byte {
