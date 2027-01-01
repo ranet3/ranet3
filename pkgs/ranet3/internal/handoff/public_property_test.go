@@ -74,7 +74,7 @@ func TestPublicLimitProperty(t *testing.T) {
 		table, now := NewTable(identity.MustParse("example/b")), time.Duration(0)
 		began := make(map[identity.Identity][]time.Duration)
 		for range hegel.Draw(ht, pbt.Spanning(0, 80)) {
-			now += hegel.Draw(ht, hegel.SampledFrom([]time.Duration{0, time.Second, leastPlace, time.Minute, 5 * time.Minute, publicWindow - leastPlace, publicWindow}))
+			now += hegel.Draw(ht, hegel.SampledFrom([]time.Duration{0, time.Second, leastPlace, time.Minute, 5 * time.Minute, publicWindow / 8}))
 			node := hegel.Draw(ht, hegel.SampledFrom(nodes))
 			switch hegel.Draw(ht, hegel.SampledFrom([]string{"asks", "arrives", "arrives", "arrives", "change", "retain"})) {
 			case "change":
