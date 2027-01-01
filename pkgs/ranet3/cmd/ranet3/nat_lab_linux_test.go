@@ -103,11 +103,25 @@ func (e *natEnd) heard() int {
 	return len(e.received)
 }
 
-// lacks is how many of the datagrams other sent after the one numbered from did not come
-func (e *natEnd) lacks(other *natEnd, from uint64) (missing int) {
+// source is the address the end's host sends to to from, and an error where it has no route there
+// connecting asks for the route and sends nothing
+func (e *natEnd) source(to netip.AddrPort) (from netip.Addr, err error) {
+	err = e.host.Do(func() error {
+		conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(to))
+		if err != nil {
+			return err
+		}
+		from = conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
+		return conn.Close()
+	})
+	return from, err
+}
+
+// lacks is how many of the datagrams other sent did not come
+func (e *natEnd) lacks(other *natEnd) (missing int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for number := from + 1; number <= other.sent.Load(); number++ {
+	for number := uint64(1); number <= other.sent.Load(); number++ {
 		if !e.received[number] {
 			missing++
 		}
@@ -430,16 +444,7 @@ func TestNATNodesGetASessionOfTheirOwnBesideAnExit(t *testing.T) {
 				outer[place] = row.Session.Outer
 			}
 			for place, end := range ends {
-				// connecting asks for the route and sends nothing
-				var from netip.Addr
-				err := end.host.Do(func() error {
-					conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(outer[1-place]))
-					if err != nil {
-						return err
-					}
-					from = conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
-					return conn.Close()
-				})
+				from, err := end.source(outer[1-place])
 				if refused := errors.Is(err, syscall.ENETUNREACH); refused == test.offered || test.offered && from != natLabNodes[place].overlay {
 					t.Errorf("a socket of the host of %s toward %s leaves from %s, %v, want the exit to take it: %t", natLabNodes[place].name, outer[1-place], from, err, test.offered)
 				}
@@ -451,12 +456,20 @@ func TestNATNodesGetASessionOfTheirOwnBesideAnExit(t *testing.T) {
 // where no dial can pass, the traffic of two nodes stays on the transit node and loses nothing to the attempts
 func TestNATNodesStayOnTransitWhereNoDialPasses(t *testing.T) {
 	ends := startNATNodes(t, "ip4", [2][]netnstest.NAT{{{Mapping: netnstest.PortKept}}, {{Mapping: netnstest.PortEach}}}, natExit{}).ends
+	for place := range ends {
+		natWaits(t, natLabNodes[place].name+" to have a route over the transit node", func() bool { return natVia(t, ends, place) == natLabNodes[natTransit].name })
+	}
+	// the kernel has a route a moment after the mesh, and a host without one refuses what it sends and drops what comes
+	for place, end := range ends {
+		natWaits(t, "the host of "+natLabNodes[place].name+" to have that route", func() bool {
+			from, err := end.source(netip.AddrPortFrom(natLabNodes[1-place].overlay, natDataPort))
+			return err == nil && from == natLabNodes[place].overlay
+		})
+	}
+	// an attempt begins with the first datagram that an end sends
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	natSends(ctx, ends)
-	natEachHears(t, ends, "over the transit node")
-	// what was sent ahead of the first route is lost
-	from := [2]uint64{ends[0].sent.Load(), ends[1].sent.Load()}
 	for over := time.Now().Add(natWholeAttempt); time.Now().Before(over); time.Sleep(natEvery) {
 		for place := range ends {
 			if via := natVia(t, ends, place); via != natLabNodes[natTransit].name {
@@ -470,7 +483,5 @@ func TestNATNodesStayOnTransitWhereNoDialPasses(t *testing.T) {
 		}
 	}
 	stop()
-	natWaits(t, "every datagram since each end heard the other", func() bool {
-		return ends[0].lacks(ends[1], from[1]) == 0 && ends[1].lacks(ends[0], from[0]) == 0
-	})
+	natWaits(t, "every datagram of each end", func() bool { return ends[0].lacks(ends[1]) == 0 && ends[1].lacks(ends[0]) == 0 })
 }
