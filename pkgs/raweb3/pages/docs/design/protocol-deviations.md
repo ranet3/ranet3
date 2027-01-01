@@ -5,7 +5,7 @@
 title: "Deliberate protocol deviations"
 description: "Where RANet3 departs from the IKEv2, ESP, Babel, IPv6, ICMP and NAT specifications on purpose."
 created: 2026-08-23
-updated: 2026-12-31
+updated: 2027-01-01
 order: 20
 ---
 
@@ -596,10 +596,12 @@ longer holds its checks back, and one whose last send falls due while it does
 fails after 62 seconds and not after 64. The Delete of a replaced IKE SA puts
 the check off by up to 6 seconds, and an answer that has just ended another
 doubt by up to 10. If the peer rekeys the IKE SA, the check on the replaced IKE
-SA ends and another goes out on the new one. From 62 seconds after the first
-request of the doubt started, no further request starts and the session ends, so
-a peer that keeps rekeying holds the session for at most 126 seconds from that
-request, or longer if the last request is cut again for a smaller size.
+SA goes on until it is answered, its last send goes unanswered or the peer
+deletes that IKE SA, as [the IKE limits](limits.md#ike) give, and only then can
+another go out on the new one. From 62 seconds after the first request of the
+doubt started, no further request starts and the session ends, so a peer that
+keeps rekeying holds the session for at most 126 seconds from that request, or
+longer if the last request is cut again for a smaller size.
 
 The dial finds the peer if the [endpoint](../trust.md#endpoint) in the trust
 document gives its new address, as a hostname can, and the new session replaces
