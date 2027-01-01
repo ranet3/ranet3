@@ -215,11 +215,6 @@ func (h *handover) Accept() (net.Conn, error) { return h.take(nil) }
 // select alone picks at random between ended and a connection that waits.
 func (h *handover) take(ended <-chan struct{}) (net.Conn, error) {
 	select {
-	case <-ended:
-		return nil, net.ErrClosed
-	default:
-	}
-	select {
 	case a := <-h.accepted:
 		return a.conn, a.err
 	case <-ended:
