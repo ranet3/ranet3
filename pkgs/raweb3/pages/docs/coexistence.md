@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-29
+updated: 2027-01-01
 order: 110
 ---
 
@@ -1030,20 +1030,22 @@ left in it, which the filter's read gives as `absent` or `unknown`, and nothing
 while it is dormant. The translator's stop names the flag in its reason and its
 error both, down or at a shutdown where the tun outlives the mesh or where
 whether it does cannot be read. Where the table outlived the socket that set its
-`persist` flag, the refusal is `operation not supported` and the reason names
-`nft delete table inet ranet3`, which alone clears the flag and deletes every
-writer's chains with the table. Where another program's open socket owns the
+`persist` flag, the refusal is `operation not supported`, and only deleting the
+table clears the flag. That deletes every writer's chains, and
+[can open the host](routing.md#the-switchs-rules-after-a-killed-run) where the
+kill switch's are among them. The reason says so ahead of the command, which is
+`nft delete table inet ranet3`. Where another program's open socket owns the
 table, the refusal is `operation not permitted`, and the reason says what the
 kernel does once that program closes the socket or stops, as the table flags of
 [nft(8)](https://www.netfilter.org/projects/nftables/manpage.html) give: without
 `persist` it deletes the table with the socket, and with `persist` it keeps the
-table as in the case before, until `nft delete table inet ranet3`. No writer
-deletes the table or makes it again over the flag. The translator's nat chain
-needs Linux 5.2 or later, as [Linux](platforms.md#linux) gives. An `inet` nat
-chain hooks NAT in both families, so on an exit that translates one family a
-flow of the other that no chain translates gets the kernel's null binding, which
-changes no address, and its port only where 2 flows would share a tuple, as on
-any host with a NAT chain in that family.
+table as in the case before, until someone deletes it. No writer deletes the
+table or makes it again over the flag. The translator's nat chain needs Linux
+5.2 or later, as [Linux](platforms.md#linux) gives. An `inet` nat chain hooks
+NAT in both families, so on an exit that translates one family a flow of the
+other that no chain translates gets the kernel's null binding, which changes no
+address, and its port only where 2 flows would share a tuple, as on any host
+with a NAT chain in that family.
 
 #### What goes of another writer's
 
