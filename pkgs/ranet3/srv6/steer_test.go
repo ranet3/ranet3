@@ -194,6 +194,74 @@ func TestSteeringRefusesTwoEntriesWithOneSelector(t *testing.T) {
 	}
 }
 
+// Of two tables that both claim a packet, the narrower policy is the one that
+// one table with both entries would have returned. Of two with one selector,
+// which no table holds, it is the one with capture.
+func TestNarrowerPolicyIsTheOneOneTableReturns(t *testing.T) {
+	const block = "3fff::2"
+	from, to := addr("192.0.2.7"), addr("198.51.100.8")
+	entries := []Steer{
+		steering("192.0.2.0/24", "", block, "3fff:b:0:206::1"),
+		steering("192.0.2.7/32", "", block, "3fff:b:0:206::2"),
+		steering("", "198.51.0.0/16", block, "3fff:b:0:206::3"),
+		steering("192.0.2.7/32", "198.51.0.0/16", block, "3fff:b:0:206::4"),
+		steering("", "198.51.100.0/24", block, "3fff:b:0:206::5"),
+		steering("192.0.2.0/24", "198.51.100.0/24", block, "3fff:b:0:206::6"),
+	}
+	claims := func(entries ...Steer) *Policy {
+		t.Helper()
+		table, err := NewSteerTable(entries, schema.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := table.Lookup(from, to)
+		if policy == nil {
+			t.Fatalf("%v claim nothing, so this proves nothing", table.Entries())
+		}
+		return policy
+	}
+	for i, one := range entries {
+		for j, other := range entries {
+			left, right := claims(one), claims(other)
+			want := i != j && claims(one, other).String() == left.String()
+			if got := left.Narrower(right); got != want {
+				t.Errorf("%s goes ahead of %s: %t, want %t", left, right, got, want)
+			}
+		}
+	}
+	plain, captured := *claims(entries[2]), *claims(entries[2])
+	captured.Capture = true
+	if !captured.Narrower(&plain) || plain.Narrower(&captured) || captured.Narrower(&captured) {
+		t.Error("of one selector the policy with capture does not go ahead alone")
+	}
+	if policy := claims(entries[0]); !policy.Narrower(nil) || (*Policy)(nil).Narrower(policy) || (*Policy)(nil).Narrower(nil) {
+		t.Error("a policy does not go ahead of none, or none goes ahead")
+	}
+}
+
+func TestTableOfPoliciesClaimsAsTheOneTheyCameFrom(t *testing.T) {
+	from, err := NewSteerTable([]Steer{
+		steering("", "198.51.100.0/24", "3fff::2", "3fff:b:0:206::1"),
+		steering("192.0.2.0/24", "198.51.100.0/24", "3fff::2", "3fff:b:0:206::1", "3fff:b:0:406::1"),
+		steering("3fff:a::/64", "", "3fff::2", "3fff:b:0:306::3"),
+	}, schema.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := TableOf(from.WithRefusal().Policies()[1:])
+	if !slices.Equal(kept.Entries(), from.Entries()[1:]) || kept.Overhead() != Overhead(2) || kept.Default() != nil || kept.RefusesDefault() {
+		t.Errorf("the table of the last two lists %v at %d bytes, default %v, refusal %t", kept.Entries(), kept.Overhead(), kept.Default(), kept.RefusesDefault())
+	}
+	checkSteeringPolicy(t, kept.Lookup(addr("192.0.2.7"), addr("198.51.100.8")), from.Lookup(addr("192.0.2.7"), addr("198.51.100.8")))
+	checkSteeringPolicy(t, kept.Lookup(addr("3fff:a::7"), addr("2001:db8::8")), from.Lookup(addr("3fff:a::7"), addr("2001:db8::8")))
+	if got := kept.Lookup(addr("203.0.113.7"), addr("198.51.100.8")); got != nil {
+		t.Errorf("the entry left out still claims by %s", got)
+	}
+	if TableOf(nil) != nil {
+		t.Error("no policies made a table")
+	}
+}
+
 // a default policy leaves the table it was added to as it was, the trie's answers and entries alike, and the trie never returns it
 // its overhead counts in the table's where it is the longest list, a nil table takes one, and a path CheckPath refuses is refused
 func TestDefaultPolicyStandsBesideTheTrie(t *testing.T) {

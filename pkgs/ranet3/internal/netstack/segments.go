@@ -31,14 +31,53 @@ import (
 // than silently dropped so that a change which made it possible is visible.
 var errNotIP = errors.New("netstack: a forwarded segment is not an IP packet")
 
+// steering decides which reads off the tun are steered. A read loads it once,
+// so an entry on its way out of table is still there or in leaving already.
+type steering struct {
+	table *srv6.SteerTable
+	// leaving is the entries that no longer act by table while the tun can hold
+	// what the kernel sent it for them.
+	leaving *srv6.SteerTable
+	// stopped holds the entries of table back without unloading them.
+	stopped bool
+}
+
+func (s steering) none() bool { return s.table == nil && s.leaving == nil }
+
+// policy returns the policy that claims a read off the tun, or nil if none
+// does. The second result marks the exit path, which applies only when
+// alongPath is true and no entry claims the read.
+func (s steering) policy(source, destination netip.Addr, alongPath bool) (*srv6.Policy, bool) {
+	var policy *srv6.Policy
+	if !s.stopped {
+		policy = s.table.Lookup(source, destination)
+	}
+	if left := s.leaving.Lookup(source, destination); left.Narrower(policy) {
+		policy = left
+	}
+	if policy == nil && alongPath {
+		return s.table.Default(), true
+	}
+	return policy, false
+}
+
+// steers is the steering in force.
+func (m *Mesh) steers() steering {
+	if s := m.steeringNow.Load(); s != nil {
+		return *s
+	}
+	return steering{}
+}
+
 // SetSteering installs the table deciding which of this node's own packets go
-// through a segment list, or nil for none. Like SetSegments it is called
-// before the device carries anything and read on the hot path, so the pointer
-// is swapped rather than the table mutated. An exit path other than the last
-// one starts the path's counts over, and a refusal or a table without a path
-// keeps them. One goroutine at a time calls it.
+// through a segment list, or nil for none. What SetLeaving installed stays. An
+// exit path other than the last one starts the path's counts over, and a
+// refusal or a table without a path keeps them. One goroutine at a time calls
+// it, SetLeaving or SetSteeringEnabled.
 func (m *Mesh) SetSteering(table *srv6.SteerTable) {
-	m.steerTable.Store(table)
+	next := m.steers()
+	next.table = table
+	m.steeringNow.Store(&next)
 	path := table.Default()
 	if path == nil {
 		return
@@ -51,61 +90,61 @@ func (m *Mesh) SetSteering(table *srv6.SteerTable) {
 }
 
 // Steering is the table currently installed.
-func (m *Mesh) Steering() *srv6.SteerTable { return m.steerTable.Load() }
+func (m *Mesh) Steering() *srv6.SteerTable { return m.steers().table }
+
+// SetLeaving installs the entries that go on steering once SetSteering or
+// SetSteeringEnabled takes them out, or nil for none. It is called ahead of
+// that change, and again without them once the tun holds nothing for them. An
+// entry of the table goes ahead of one here with the same selector, unless it
+// alone of the two has no capture.
+func (m *Mesh) SetLeaving(leaving *srv6.SteerTable) {
+	next := m.steers()
+	next.leaving = leaving
+	m.steeringNow.Store(&next)
+}
+
+// Leaving returns the entries SetLeaving installed last.
+func (m *Mesh) Leaving() *srv6.SteerTable { return m.steers().leaving }
 
 // SetSteeringEnabled stops or starts only cap.segment steer entries.
 // Diagnostics still see the whole table. A stop leaves the exit path or
 // refusal in force so the mesh cannot fall back to its preferred exit.
-// Like a table change, the flag affects only packets checked after the store.
-func (m *Mesh) SetSteeringEnabled(on bool) { m.steerStopped.Store(!on) }
+// Like a table change, the flag affects only reads that begin after the store.
+func (m *Mesh) SetSteeringEnabled(on bool) {
+	next := m.steers()
+	next.stopped = !on
+	m.steeringNow.Store(&next)
+}
 
 // SteeringEnabled reports whether cap.segment steer's entries are being acted
 // on.
-func (m *Mesh) SteeringEnabled() bool { return !m.steerStopped.Load() }
+func (m *Mesh) SteeringEnabled() bool { return !m.steers().stopped }
 
-// steerPolicy returns the policy that claims a read off the tun, or nil if
-// none does. The second result marks the exit path, which applies only when
-// alongPath is true and no enabled cap.segment steer entry claims the read.
-func (m *Mesh) steerPolicy(table *srv6.SteerTable, source, destination netip.Addr, alongPath bool) (*srv6.Policy, bool) {
-	if table == nil {
-		return nil, false
-	}
-	if !m.steerStopped.Load() {
-		if policy := table.Lookup(source, destination); policy != nil {
-			return policy, false
-		}
-	}
-	if alongPath {
-		return table.Default(), true
-	}
-	return nil, false
-}
-
-func (m *Mesh) selectReadPolicy(table *srv6.SteerTable, source, destination netip.Addr, verdict Verdict, match Match, alongPath bool) (policy *srv6.Policy, path, declined bool) {
-	if table == nil {
+func (m *Mesh) selectReadPolicy(by steering, source, destination netip.Addr, verdict Verdict, match Match, alongPath bool) (policy *srv6.Policy, path, declined bool) {
+	if by.none() {
 		return nil, false, false
 	}
-	policy, path = m.steerPolicy(table, source, destination, alongPath)
-	declined = policy == nil && table.RefusesDefault() && m.usesExitDefault(verdict, match, destination)
+	policy, path = by.policy(source, destination, alongPath)
+	declined = policy == nil && by.table.RefusesDefault() && m.usesExitDefault(verdict, match, destination)
 	return policy, path, declined
 }
 
-func (m *Mesh) sessionToward(table *srv6.SteerTable, source, destination netip.Addr) *Peer {
-	peer, _ := m.readSession(table, source, destination)
+func (m *Mesh) sessionToward(by steering, source, destination netip.Addr) *Peer {
+	peer, _ := m.readSession(by, source, destination)
 	return peer
 }
 
 // A lane needs the route even for a packet the edge would drop.
-func (m *Mesh) readSession(table *srv6.SteerTable, source, destination netip.Addr) (*Peer, *srv6.Policy) {
+func (m *Mesh) readSession(by steering, source, destination netip.Addr) (*Peer, *srv6.Policy) {
 	peer, verdict, match := m.Routes.Resolve(source, destination)
 	if verdict == RouteLocal && martian(source, destination) && m.holdsAddress(destination) {
 		return nil, nil
 	}
-	if table == nil {
+	if by.none() {
 		return peer, nil
 	}
-	alongPath, _ := m.takesPath(table, verdict, match, destination)
-	policy, path, declined := m.selectReadPolicy(table, source, destination, verdict, match, alongPath)
+	alongPath, _ := m.takesPath(by.table, verdict, match, destination)
+	policy, path, declined := m.selectReadPolicy(by, source, destination, verdict, match, alongPath)
 	if declined {
 		return nil, nil
 	}
@@ -113,7 +152,7 @@ func (m *Mesh) readSession(table *srv6.SteerTable, source, destination netip.Add
 		return peer, nil
 	}
 	peer, verdict, match = m.Routes.Resolve(policy.Source, policy.Path[0])
-	if firstUnrouted(path, verdict, match) {
+	if firstUnrouted(path || policy.Capture, verdict, match) {
 		return nil, nil
 	}
 	return peer, policy
@@ -132,12 +171,12 @@ func (m *Mesh) takesPath(table *srv6.SteerTable, verdict Verdict, match Match, d
 
 // firstUnrouted reports whether to treat a steered read as having no route
 // to its first segment. A local first segment counts as a steering failure.
-// When path is true, the exit path requires the first segment's own /128.
-// A shorter match could send the packet to a node the exit path does not
+// The exit path and a captured entry are exact and require the first segment's
+// own /128. A shorter match could send the packet to a node the path does not
 // name. A default exit could forward it outside the overlay or answer it
 // inside, and a node behind a subnet could hand it to its own host.
-func firstUnrouted(path bool, verdict Verdict, match Match) bool {
-	return verdict != RoutePeer || path && match.Bits != 128
+func firstUnrouted(exact bool, verdict Verdict, match Match) bool {
+	return verdict != RoutePeer || exact && match.Bits != 128
 }
 
 // PathCounters holds the exit path's share of the Steered and Unrouted
@@ -1063,11 +1102,9 @@ type segmentCounters struct {
 	segmentsForwarded atomic.Uint64
 	segmentsDelivered atomic.Uint64
 	segmentsDropped   atomic.Uint64
-	steerTable        atomic.Pointer[srv6.SteerTable]
-	// steerStopped holds the policies back without unloading them. Stored as
-	// the negative so the zero Mesh steers, as every caller that never asks
-	// expects it to.
-	steerStopped      atomic.Bool
+	// steeringNow is nil until something is set, which steers by nothing and
+	// has nothing stopped.
+	steeringNow       atomic.Pointer[steering]
 	segmentsSteered   atomic.Uint64
 	segmentsUnsteered atomic.Uint64
 	segmentsUnrouted  atomic.Uint64

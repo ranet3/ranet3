@@ -265,7 +265,7 @@ func ipHeaderLen(version byte) int {
 // routes it to no peer
 func (l *Lane) MTU(source, destination netip.Addr) int {
 	m := l.m
-	peer, policy := m.readSession(m.steerTable.Load(), source, destination)
+	peer, policy := m.readSession(m.steers(), source, destination)
 	if peer == nil {
 		return 0
 	}
@@ -276,9 +276,9 @@ func (l *Lane) MTU(source, destination netip.Addr) int {
 // from source to b through one peer's session, each by the session classify
 // sends it by, a steered one by its first segment's
 func (l *Lane) SameSession(source, a, b netip.Addr) bool {
-	steering := l.m.steerTable.Load()
-	first := l.m.sessionToward(steering, source, a)
-	return first != nil && first == l.m.sessionToward(steering, source, b)
+	by := l.m.steers()
+	first := l.m.sessionToward(by, source, a)
+	return first != nil && first == l.m.sessionToward(by, source, b)
 }
 
 // Done is closed once the mesh closes

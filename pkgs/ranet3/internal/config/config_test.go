@@ -1390,7 +1390,7 @@ func fullConfig() Config {
 			Table: &kernel.Table{
 				ID:        200,
 				Proto:     155,
-				Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/32")},
+				Addresses: []schema.Prefix{schema.MustPrefix("10.66.0.5/32"), schema.MustPrefix("3fff:a::203:0:113:10/128")},
 				Localize:  true,
 				Reconcile: schema.Duration(30 * time.Second),
 				Grace:     schema.Duration(10 * time.Second),
@@ -1420,6 +1420,11 @@ func fullConfig() Config {
 					// whose unset destination and source json has to leave out rather than refuse to spell
 					From: schema.MustPrefix("3fff:a::203:0:113:11/128"),
 					Via:  []schema.Addr{schema.MustAddr("3fff:b:0:206::1")},
+				}, {
+					// outside overlay, in the family of the address cap.table assigns inside it
+					To:      schema.MustPrefix("2001:db8:c::/48"),
+					Via:     []schema.Addr{schema.MustAddr("3fff:b:0:206::1")},
+					Capture: true,
 				}},
 			},
 			Crypto: &ike.Crypto{
