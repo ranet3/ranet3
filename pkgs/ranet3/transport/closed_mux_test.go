@@ -5,6 +5,7 @@ package transport
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"runtime"
 	"testing"
@@ -210,5 +211,47 @@ func TestReleaseOfOpenMuxLeavesItsCloseReserving(t *testing.T) {
 	m.ReleaseESP()
 	if err := next.RegisterESP(openReleaseSPI); err != nil {
 		t.Fatalf("ESP SPI %08x stayed reserved after a release of its closed mux: %v", openReleaseSPI, err)
+	}
+}
+
+// a close marks its mux done before it draws the queue, so a worker that reads in between gets the close's error and no batch, and each batch gives its charge back
+func TestDoneMuxHandsOutNoQueuedBatch(t *testing.T) {
+	const queued = 64
+	hub, err := NewMemoryNetwork().NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	m, err := hub.NewMux(net.IPv4(198, 51, 100, 1), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pool blockPool
+	for range queued {
+		if !dispatched(m, testBatch(&pool, []byte("queued"))) {
+			t.Fatal("the queue refused a batch")
+		}
+	}
+	handed := 0
+	// a close calls these once its mux is done and before it draws the queue
+	m.OnClose(func() {
+		for range queued {
+			batch, err := m.RecvESPBatchConcurrent()
+			if err == nil {
+				handed++
+				batch.Release()
+			} else if !errors.Is(err, ErrClosed) {
+				t.Errorf("a mux that is done answered %v, want ErrClosed", err)
+			}
+		}
+	})
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if handed != 0 {
+		t.Errorf("a mux that is done handed out %d of its %d queued batches", handed, queued)
+	}
+	if held := m.espHeld.Load(); held != 0 {
+		t.Errorf("%d bytes are still charged after the close", held)
 	}
 }
