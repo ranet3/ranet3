@@ -5,7 +5,7 @@
 title: "Testing"
 description: "The unit and property tests, the fuzz targets, the root-only tests, the Nix checks and CI, the VM tests and the benchmarks."
 created: 2026-08-17
-updated: 2026-12-27
+updated: 2027-01-01
 order: 20
 ---
 
@@ -1054,17 +1054,19 @@ changes `pkgs/ranet3`, `pkgs/wireguard`, `pkgs/rabench3`,
 `flake.lock`, `lib`, `modules/flake` or the workflow, with the pull request's
 head and the commit it branches from its base at. A newer push, or an edit that
 moves the pull request to another base, runs it again and stops the older run.
-Every night it runs the full set on the default branch, a sweep. A run by hand
-runs the `full` or the `small` set, of the head and the base it is given. Its
-head is otherwise that of the branch it is started on, and its base that head's
-sweep. The sweep of a head is the head of the newest scheduled run, other than
-the run itself, that the head descends from and that reached a verdict in any of
-its attempts. Where there is none, it is the newest commit of the head's own
-first-parent history from before 24 hours ago, whatever the default branch held
-then. A head committed more than a day before is thus its own base, and the run
-compares nothing. A history with no commit that old ends the run with an error.
-The job that runs a pull request's code has a token that reads the repository
-alone.
+Where the pull request adds a line to `cmd/ranet3/testdata/oldkeys.txt`, the
+list of JSON keys that are not one lowercase word, or changes one, the run fails
+ahead of the benchmarks and compares nothing. Every night it runs the full set
+on the default branch, a sweep. A run by hand runs the `full` or the `small`
+set, of the head and the base it is given. Its head is otherwise that of the
+branch it is started on, and its base that head's sweep. The sweep of a head is
+the head of the newest scheduled run, other than the run itself, that the head
+descends from and that reached a verdict in any of its attempts. Where there is
+none, it is the newest commit of the head's own first-parent history from before
+24 hours ago, whatever the default branch held then. A head committed more than
+a day before is thus its own base, and the run compares nothing. A history with
+no commit that old ends the run with an error. The job that runs a pull
+request's code has a token that reads the repository alone.
 
 `.github/workflows/comment.yaml` runs on each finished run of a pull request
 with the default branch's driver, one at a time for the runs of one head branch,
