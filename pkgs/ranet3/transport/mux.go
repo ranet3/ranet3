@@ -1587,11 +1587,20 @@ func (m *Mux) RecvIKEFromUntil(deadline time.Time) ([]byte, Endpoint, error) {
 // since the transport channel distributes batches, while the ticket lets their
 // independently decrypted results be emitted in original order. The caller
 // releases the batch once nothing reads its packets any more, and until then
-// it counts against this mux's receive storage.
+// it counts against this mux's receive storage. A mux that is done hands out
+// no batch, since its end draws what the queue still holds and a batch handed
+// out behind one of those would wait for a ticket that never comes.
 func (m *Mux) RecvESPBatchConcurrent() (*Received, error) {
 	select {
 	case batch := <-m.espCh:
-		return batch, nil
+		// a select takes either case where both are ready, and the end of the mux closes done ahead of its first draw
+		select {
+		case <-m.done:
+			batch.Release()
+			return nil, m.doneError()
+		default:
+			return batch, nil
+		}
 	case <-m.done:
 		return nil, m.doneError()
 	}

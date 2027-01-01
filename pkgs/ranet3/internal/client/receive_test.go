@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -34,8 +35,13 @@ func receivedBatches(t *testing.T, count int) []*transport.Received {
 	return batches[:count]
 }
 
-// memoryReader sends each datagram it is handed to a mux of a memory hub that took the ESP SPI spi, and returns the batch the mux reads of it
-func memoryReader(t *testing.T, spi uint32) func(datagram []byte) *transport.Received {
+// memoryPeer is a memory hub and the socket of one peer on its network
+type memoryPeer struct {
+	hub    *transport.Hub
+	socket *transport.MemoryConn
+}
+
+func newMemoryPeer(t *testing.T) memoryPeer {
 	t.Helper()
 	network := transport.NewMemoryNetwork()
 	hub, err := network.NewHub()
@@ -43,25 +49,44 @@ func memoryReader(t *testing.T, spi uint32) func(datagram []byte) *transport.Rec
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = hub.Close() })
-	loopback := net.IPv4(127, 0, 0, 1)
-	sender, err := network.ListenUDP(loopback)
+	socket, err := network.ListenUDP(net.IPv4(127, 0, 0, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sender.Close() })
-	mux, err := hub.NewMux(loopback, sender.LocalAddr().(*net.UDPAddr).Port)
+	t.Cleanup(func() { _ = socket.Close() })
+	return memoryPeer{hub: hub, socket: socket}
+}
+
+// mux is a mux of the hub to the peer that took the ESP SPI spi
+func (p memoryPeer) mux(t *testing.T, spi uint32) *transport.Mux {
+	t.Helper()
+	at := p.socket.LocalAddr().(*net.UDPAddr)
+	mux, err := p.hub.NewMux(at.IP, at.Port)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := mux.RegisterESP(spi); err != nil {
 		t.Fatal(err)
 	}
-	destination := &net.UDPAddr{IP: loopback, Port: hub.LocalAddr().(*net.UDPAddr).Port}
+	return mux
+}
+
+func (p memoryPeer) send(t *testing.T, datagram []byte) {
+	t.Helper()
+	to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p.hub.LocalAddr().(*net.UDPAddr).Port}
+	if _, err := p.socket.WriteToUDP(datagram, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// memoryReader sends each datagram it is handed to a mux of a memory hub that took the ESP SPI spi, and returns the batch the mux reads of it
+func memoryReader(t *testing.T, spi uint32) func(datagram []byte) *transport.Received {
+	t.Helper()
+	peer := newMemoryPeer(t)
+	mux := peer.mux(t, spi)
 	return func(datagram []byte) *transport.Received {
 		t.Helper()
-		if _, err := sender.WriteToUDP(datagram, destination); err != nil {
-			t.Fatal(err)
-		}
+		peer.send(t, datagram)
 		batch, err := mux.RecvESPBatchConcurrent()
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +117,10 @@ func TestEachResultIsFoundInTheBatchItsDatagramCameIn(t *testing.T) {
 const (
 	receiveShutdownWait = time.Second
 	receiveEmitterWait  = 20 * time.Millisecond
+	// receiveCloseWait bounds the wait for a receive to end after its mux closed, for the hub to read a datagram, and for a worker to reach the batch a close waits for
+	receiveCloseWait = 10 * time.Second
+	// receiveWork is how long a worker is busy with a batch where a test closes the mux under it, which makes it likely that the queue still holds batches then
+	receiveWork = 5 * time.Microsecond
 )
 
 type failingReceiveMux struct {
@@ -233,5 +262,55 @@ func TestReceiveErrorClosesWorkersAfterOutOfOrderCompletion(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// the close of a mux draws what the queue still holds while the workers draw from it too, and the receive ends whatever the moment of the close
+// a worker that took a batch behind one the close drew would leave it with the emitter for good, and once the emitter holds every batch no worker reads the mux again
+func TestReceiveEndsWheneverItsMuxCloses(t *testing.T) {
+	const workers, queued, closes = 2, 64, 500
+	peer := newMemoryPeer(t)
+	for n := range closes {
+		spi := receivedSPI + uint32(n)
+		mux := peer.mux(t, spi)
+		for i := range queued {
+			held := peer.hub.ReceiveStorage().Held
+			peer.send(t, append(binary.BigEndian.AppendUint32(nil, spi), byte(i), 0, 0, 0))
+			// the hub read each datagram before the next is sent, so each is a batch of its own
+			for began := time.Now(); peer.hub.ReceiveStorage().Held == held; runtime.Gosched() {
+				if time.Since(began) > receiveCloseWait {
+					t.Fatalf("close %d: the hub did not read datagram %d", n, i)
+				}
+			}
+		}
+		closing := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- receiveESP(mux, workers, func(packets [][]byte, results []inboundDecrypted) []inboundDecrypted {
+				if int(packets[0][4]) == n%(queued/2) {
+					close(closing)
+				}
+				for began := time.Now(); time.Since(began) < receiveWork; {
+				}
+				return append(results[:0], make([]inboundDecrypted, len(packets))...)
+			}, func([]inboundDecrypted, []inboundECN, netstack.Hold) {})
+		}()
+		select {
+		case <-closing:
+		case <-time.After(receiveCloseWait):
+			t.Fatalf("close %d: no worker reached the batch the close waits for", n)
+		}
+		_ = mux.Close()
+		select {
+		case err := <-done:
+			if !errors.Is(err, transport.ErrClosed) {
+				t.Fatalf("close %d: the receive ended with %v, want ErrClosed", n, err)
+			}
+		case <-time.After(receiveCloseWait):
+			t.Fatalf("close %d: the receive did not end", n)
+		}
+	}
+	if held := peer.hub.ReceiveStorage().Held; held != 0 {
+		t.Errorf("the hub still counts %d bytes of receive storage after every receive ended", held)
 	}
 }

@@ -5,6 +5,7 @@ package transport
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"runtime"
 	"testing"
@@ -210,5 +211,62 @@ func TestReleaseOfOpenMuxLeavesItsCloseReserving(t *testing.T) {
 	m.ReleaseESP()
 	if err := next.RegisterESP(openReleaseSPI); err != nil {
 		t.Fatalf("ESP SPI %08x stayed reserved after a release of its closed mux: %v", openReleaseSPI, err)
+	}
+}
+
+// the end of a mux marks it done before it draws the queue, so a worker that reads in between gets the cause of that end and no batch, and each batch gives its charge back
+func TestDoneMuxHandsOutNoQueuedBatch(t *testing.T) {
+	const queued = 64
+	broken := errors.New("receive failed")
+	for _, end := range []struct {
+		name string
+		by   func(*testing.T, *Hub, *Mux)
+		want error
+	}{
+		{"its own close", func(t *testing.T, _ *Hub, m *Mux) {
+			if err := m.Close(); err != nil {
+				t.Error(err)
+			}
+		}, ErrClosed},
+		{"its hub's failed read", func(_ *testing.T, h *Hub, _ *Mux) { h.readFailed(broken) }, broken},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			hub, err := NewMemoryNetwork().NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.Close()
+			m, err := hub.NewMux(net.IPv4(198, 51, 100, 1), 9)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pool blockPool
+			for range queued {
+				if !dispatched(m, testBatch(&pool, []byte("queued"))) {
+					t.Fatal("the queue refused a batch")
+				}
+			}
+			reads, handed := 0, 0
+			// the end calls these once the mux is done and before it draws the queue
+			m.OnClose(func() {
+				for range queued {
+					reads++
+					batch, err := m.RecvESPBatchConcurrent()
+					if batch != nil {
+						handed++
+						batch.Release()
+					} else if !errors.Is(err, end.want) {
+						t.Errorf("a mux that is done answered %v, want %v", err, end.want)
+					}
+				}
+			})
+			end.by(t, hub, m)
+			if reads != queued || handed != 0 {
+				t.Errorf("%d reads of a mux that is done got %d batches, want %d reads and none", reads, handed, queued)
+			}
+			if held, all := m.espHeld.Load(), hub.ReceiveStorage().Held; held != 0 || all != 0 {
+				t.Errorf("%d bytes are still charged to the mux and %d to the hub after the end", held, all)
+			}
+		})
 	}
 }
