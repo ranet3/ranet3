@@ -1141,7 +1141,7 @@ func TestDarwinReceiverRefusesTheEndpointOfAnIKEDatagramWithNoDestination(t *tes
 // an answer pinned to an address the host lost goes from the kernel's choice of source, and every send to the endpoint does from then on
 // the path MTU of such an endpoint is that of the route
 // once the host holds the address again, a fresh request that reaches it moves the session back onto it
-// the hub records the fallback once, with the errno darwin refused the pin with
+// the hub records the fallback once, with the errno the pin was refused with
 // the test adds an address to lo0, has a request reach it and removes it before the answer
 func TestDarwinReplyFromAGoneSourceFallsBack(t *testing.T) {
 	requireHostNet(t, "an lo0 alias")
@@ -1429,8 +1429,8 @@ func TestDarwinSessionReturnsToAPinThatRoutesAgain(t *testing.T) {
 }
 
 // a send whose pinned try and unpinned resend are both refused keeps the pin and records nothing, so a later send tries the pin again
-// the resend names another interface than the pinned try, so the socket releases the route the try cached and the resend takes the host's own route,
-// by the far gateway: a reject ARP entry for each gateway, which stands for one whose ARP failed, has darwin refuse both with EHOSTUNREACH
+// the IPv4 socket of a hub with no selection keeps the route the pinned try cached, so the resend goes by the near gateway, or by the far one where darwin looked the route up again:
+// a reject ARP entry for each gateway, which stands for one whose ARP failed, has darwin refuse both with EHOSTUNREACH
 // once the gateways answer again, sends leave from the pin
 func TestDarwinSendRefusedWithAndWithoutThePinKeepsIt(t *testing.T) {
 	requireHostNet(t, "a feth pair")
