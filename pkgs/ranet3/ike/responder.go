@@ -77,8 +77,8 @@ type Trust interface {
 type ResponderConfig struct {
 	Hub *transport.Hub
 
-	// Local is every endpoint we answer as, with its family
-	Local map[identity.Identity]Family
+	// Local gives every endpoint we answer as, with its family, asked by NewResponder and once for each IKE_AUTH request, which lets a reload reach the next one
+	Local func() map[identity.Identity]Family
 	// LocalPrivateKeys is every key this node signs under, of which each AUTH it answers with uses the one Suites.signer picks for the peer
 	LocalPrivateKeys []trust.DeviceSigner
 
@@ -180,8 +180,6 @@ type Accepted struct {
 // halfOpenLimit and halfOpenPerSource.
 type Responder struct {
 	cfg ResponderConfig
-	// local is the IDr body of each endpoint we answer as
-	local map[identity.Identity][]byte
 
 	// started is the monotonic base for the failure record below.
 	started time.Time
@@ -229,7 +227,7 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 	if err := validSigners(cfg.LocalPrivateKeys); err != nil {
 		return nil, err
 	}
-	if len(cfg.Local) == 0 {
+	if cfg.Local == nil || len(cfg.Local()) == 0 {
 		return nil, fmt.Errorf("ike: responder needs at least one local identity")
 	}
 	if cfg.Trust == nil {
@@ -238,20 +236,18 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 	if err := cfg.RekeyTiming.validate(); err != nil {
 		return nil, err
 	}
-	r := &Responder{cfg: cfg, local: make(map[identity.Identity][]byte, len(cfg.Local)), started: time.Now(),
+	r := &Responder{cfg: cfg, started: time.Now(),
 		failureReported: make(map[netip.Addr]time.Duration, handshakeFailureSources),
 		// One floor in the past, so the first failure of this node's life is
 		// said rather than spaced against a zero that means "never said".
 		failureSaid: -handshakeFloor}
-	for id, family := range cfg.Local {
+	for id, family := range cfg.Local() {
 		if family != IPv4 && family != IPv6 {
 			return nil, fmt.Errorf("ike: responder endpoint %s needs a family", id)
 		}
-		body, err := encodeID(id)
-		if err != nil {
+		if _, err := encodeID(id); err != nil {
 			return nil, err
 		}
-		r.local[id] = body
 	}
 	if _, err := rand.Read(r.cookieSecret[:]); err != nil {
 		return nil, err
@@ -650,8 +646,10 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
 	peerID := peer.endpoint
+	// one read of our endpoints judges IDi and picks IDr
+	ours := r.cfg.Local()
 	// with a key its organization shares, another node of it could otherwise claim our name
-	for local := range r.cfg.Local {
+	for local := range ours {
 		if local.Node() == peerID.Node() {
 			return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, fmt.Errorf("ike: IDi names our own node %s", peerID.Node()))
 		}
@@ -683,7 +681,7 @@ func (s *Session) completeResponderAuth(handshakeCtx context.Context, r *Respond
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
-	localID, idrBody, err := r.localIdentity(aliases, request.find(PayloadIDr), presented, arrived)
+	localID, idrBody, err := localIdentity(ours, aliases, request.find(PayloadIDr), presented, arrived)
 	if err != nil {
 		return Accepted{}, false, s.rejectAuth(got, N_AUTHENTICATION_FAILED, nil, err)
 	}
@@ -1294,21 +1292,21 @@ func (r *Responder) aliases() Aliases {
 	return r.cfg.Aliases()
 }
 
-// localIdentity is the endpoint we answer as and the IDr body we answer with
+// localIdentity is the one of ours we answer as and the IDr body we answer with
 // presented is the body auth.aliases.local gives toward the caller, or nil for the DN
 // RFC 7296 section 1.2 lets a responder "use some other IDr to finish the exchange", which this one never does
 // our AUTH signs the IDr we send, and the initiator verifies it over the IDr it receives
 // an IDr asked for is answered with its type and data in our own encoding, since RFC 7296 section 3.5 has RESERVED "MUST be sent as zero"
-func (r *Responder) localIdentity(aliases Aliases, idr *RawPayload, presented []byte, arrived Family) (identity.Identity, []byte, error) {
+func localIdentity(ours map[identity.Identity]Family, aliases Aliases, idr *RawPayload, presented []byte, arrived Family) (identity.Identity, []byte, error) {
 	if idr == nil {
-		local, err := r.answering(arrived)
+		local, err := answering(ours, arrived)
 		if err != nil {
 			return identity.Identity{}, nil, err
 		}
 		if presented == nil {
-			presented = r.local[local]
+			presented, err = encodeID(local)
 		}
-		return local, presented, nil
+		return local, presented, err
 	}
 	idType, data, err := DecodeID(idr.Body)
 	if err != nil {
@@ -1317,15 +1315,16 @@ func (r *Responder) localIdentity(aliases Aliases, idr *RawPayload, presented []
 	asked, err := aliases.resolve(idr.Body)
 	switch {
 	case err == nil:
-		family, ours := r.cfg.Local[asked.endpoint]
+		family, known := ours[asked.endpoint]
 		switch {
-		case !ours:
+		case !known:
 			return identity.Identity{}, nil, fmt.Errorf("ike: IKE_AUTH request names %s, which we do not answer as", asked.endpoint)
 		case family != arrived:
 			// the request did not reach it, as an endpoint is dialed in its own family alone
 			return identity.Identity{}, nil, fmt.Errorf("ike: IKE_AUTH request names our %s, an endpoint of the %s family, and arrived in %s", asked.endpoint, family, arrived)
 		case idType == ID_DER_ASN1_DN:
-			return asked.endpoint, r.local[asked.endpoint], nil
+			body, err := encodeID(asked.endpoint)
+			return asked.endpoint, body, err
 		}
 		return asked.endpoint, EncodeID(idType, data), nil
 	case idType == ID_DER_ASN1_DN:
@@ -1333,23 +1332,23 @@ func (r *Responder) localIdentity(aliases Aliases, idr *RawPayload, presented []
 	case !aliases.presents(idr.Body):
 		return identity.Identity{}, nil, fmt.Errorf("ike: IKE_AUTH request names %s ID %q, which we do not answer to", idType, idText(idType, data))
 	}
-	local, err := r.answering(arrived)
+	local, err := answering(ours, arrived)
 	return local, EncodeID(idType, data), err
 }
 
-// answering is the endpoint of the family the request arrived in, which answers a request whose IDr names none of ours
+// answering is the one of ours of the family the request arrived in, which answers a request whose IDr names none of ours
 // RFC 7296 section 1.2 has IDr name "to which of the responder's identities it wants to talk"
 // an alias names the node, and an endpoint is dialed in its own family alone
 // none or two in that family leave the endpoint it reached unknown, which is refused rather than guessed, our only endpoint included
-func (r *Responder) answering(arrived Family) (identity.Identity, error) {
+func answering(ours map[identity.Identity]Family, arrived Family) (identity.Identity, error) {
 	var in []identity.Identity
-	for local, family := range r.cfg.Local {
+	for local, family := range ours {
 		if family == arrived {
 			in = append(in, local)
 		}
 	}
 	if len(in) != 1 {
-		return identity.Identity{}, fmt.Errorf("ike: IKE_AUTH request names none of our endpoints, and %d of our %d are of the %s family it arrived in", len(in), len(r.cfg.Local), arrived)
+		return identity.Identity{}, fmt.Errorf("ike: IKE_AUTH request names none of our endpoints, and %d of our %d are of the %s family it arrived in", len(in), len(ours), arrived)
 	}
 	return in[0], nil
 }

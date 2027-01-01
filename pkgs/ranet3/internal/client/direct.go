@@ -84,7 +84,7 @@ const (
 	byCrossing
 	// byLeaving has this node leave the mesh
 	byLeaving
-	// byNoRoute has no ordinary route to the other end
+	// byNoRoute has no ordinary route to the other end from an address this node announces
 	byNoRoute
 	// byRefusal has the other end hold a configured session with this node, or as many attempts as it takes
 	byRefusal
@@ -746,7 +746,7 @@ func ownerOf(x *trustdoc.Index, address netip.Addr) (identity.Identity, bool) {
 	return owner, ok && slices.Contains(addressesOf(x, owner), address)
 }
 
-// endpointOf is the identity node takes on the link and in the exchange before it, the first endpoint of its record, whatever its family
+// endpointOf is the identity the end that asks gives node on the link and in the exchange before it, the first endpoint of its record, whatever its family
 func endpointOf(x *trustdoc.Index, node identity.Identity) (identity.Identity, bool) {
 	targets := x.Targets(node.Node())
 	if len(targets) == 0 {

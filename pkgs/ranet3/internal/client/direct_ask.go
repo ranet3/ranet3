@@ -15,6 +15,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/identity"
 	"ranet3.com/pkgs/ranet3/ike"
+	"ranet3.com/pkgs/ranet3/internal/babel"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/transport"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
@@ -97,7 +98,8 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	x := d.client.index()
 	local, here := endpointOf(x, d.self())
 	remote, there := endpointOf(x, a.Node)
-	routed := d.routed(x, a.Node)
+	mine := d.announced(x)
+	routed := d.routed(x, a.Node, mine)
 	set := d.client.sessions
 	set.mu.Lock()
 	switch {
@@ -107,7 +109,7 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 		d.stop(a, byNoRoute)
 	default:
 		a.other = d.table.Pick(a.Attempt, routed)
-		a.own, _ = d.near(x, a.other)
+		a.own, _ = near(mine, a.other)
 		d.starts(a)
 	}
 	own, other := a.own, a.other
@@ -147,11 +149,19 @@ func (d *direct) ask(ctx, attempt context.Context, a *directAttempt) {
 	d.serve(ctx, a, sess, local, remote, true, settle)
 }
 
-// routed is the addresses of node an exchange can go to, over an ordinary route and from an address of this node
-func (d *direct) routed(x *trustdoc.Index, node identity.Identity) []netip.Addr {
+// announced is the addresses of this node that it announces as host routes without a source, the only ones the other end answers to, in the order of its record
+func (d *direct) announced(x *trustdoc.Index) []netip.Addr {
+	routes := d.speaker.Originated()
+	return slices.DeleteFunc(addressesOf(x, d.self()), func(own netip.Addr) bool {
+		return !slices.Contains(routes, babel.OriginatedRoute{Destination: netip.PrefixFrom(own, own.BitLen())})
+	})
+}
+
+// routed is the addresses of node an exchange can go to, over an ordinary route and from one of mine
+func (d *direct) routed(x *trustdoc.Index, node identity.Identity, mine []netip.Addr) []netip.Addr {
 	return slices.DeleteFunc(addressesOf(x, node), func(to netip.Addr) bool {
 		_, err := d.carrier(to)
-		_, ok := d.near(x, to)
+		_, ok := near(mine, to)
 		return err != nil || !ok
 	})
 }
@@ -167,9 +177,8 @@ func (d *direct) unrouted(a *directAttempt, err error) {
 	}
 }
 
-// near is the address of this node an exchange with the one at to comes from
-func (d *direct) near(x *trustdoc.Index, to netip.Addr) (netip.Addr, bool) {
-	mine := addressesOf(x, d.self())
+// near is the one of mine an exchange with the one at to comes from
+func near(mine []netip.Addr, to netip.Addr) (netip.Addr, bool) {
 	at := slices.IndexFunc(mine, func(own netip.Addr) bool { return own.Is4() == to.Is4() })
 	if at < 0 {
 		return netip.Addr{}, false

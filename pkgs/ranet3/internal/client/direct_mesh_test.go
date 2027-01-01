@@ -49,11 +49,14 @@ type fakeSpeaker struct {
 	routeless bool
 	// lost holds the addresses without such a route
 	lost []netip.Addr
+	// silent holds the addresses of the node it does not announce
+	silent []netip.Addr
 	// direct holds the neighbor each direct path has now, and handles every one it had
 	direct  map[string]*fakeHandle
 	handles []*fakeHandle
-	// owners is the last index the speaker was given
+	// owners is the last index the speaker was given, and local its node
 	owners *trustdoc.Index
+	local  identity.Identity
 	// met runs for each new neighbor, without the lock, and nil has nothing come from one
 	met func(h *fakeHandle)
 }
@@ -70,6 +73,17 @@ type fakeHandle struct {
 	// down is whether the routes are out of use, and losses each reason the handle was given, one after Close included
 	down   bool
 	losses []babel.LinkLoss
+}
+
+func (s *fakeSpeaker) Originated() (routes []babel.OriginatedRoute) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, addr := range addressesOf(s.owners, s.local) {
+		if !slices.Contains(s.silent, addr) {
+			routes = append(routes, babel.OriginatedRoute{Destination: netip.PrefixFrom(addr, addr.BitLen())})
+		}
+	}
+	return routes
 }
 
 func (s *fakeSpeaker) HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool) {
@@ -129,10 +143,10 @@ func (h *fakeHandle) Unselect(loss babel.LinkLoss) {
 	h.losses = append(h.losses, loss)
 }
 
-func (s *fakeSpeaker) SetDirectOwners(_ identity.Identity, x *trustdoc.Index) {
+func (s *fakeSpeaker) SetDirectOwners(local identity.Identity, x *trustdoc.Index) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.owners = x
+	s.local, s.owners = local, x
 }
 
 // registered is every direct neighbor there was, as it is now
@@ -648,6 +662,11 @@ func signersOf(seeds ...byte) (keys []trustdoc.DeviceSigner) {
 	return keys
 }
 
+// answersAs is the Local of a responder that answers as id alone
+func answersAs(id identity.Identity, family ike.Family) func() map[identity.Identity]ike.Family {
+	return func() map[identity.Identity]ike.Family { return map[identity.Identity]ike.Family{id: family} }
+}
+
 // dialOverlay opens an ordinary IKE SA from the first node to the second between their overlay addresses
 func (m *directMesh) dialOverlay(t *testing.T, from, to netip.Addr) (*ike.Session, error) {
 	t.Helper()
@@ -656,7 +675,7 @@ func (m *directMesh) dialOverlay(t *testing.T, from, to netip.Addr) (*ike.Sessio
 	if to.Is4() {
 		family, serial, nearHub, farHub = ike.IPv4, "0", near.direct.ipv4, far.direct.ipv4
 	}
-	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: farHub.Hub, Local: map[identity.Identity]ike.Family{far.id.At(serial): family}, LocalPrivateKeys: far.privateKeys, Trust: liveTrust{far.Client}})
+	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: farHub.Hub, Local: answersAs(far.id.At(serial), family), LocalPrivateKeys: far.privateKeys, Trust: liveTrust{far.Client}})
 	if err != nil {
 		t.Fatal(err)
 	}

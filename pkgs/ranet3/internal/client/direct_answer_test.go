@@ -37,13 +37,17 @@ func (n *directNode) linked() (out []netip.AddrPort) {
 }
 
 // asks opens an exchange from one address to another as the asking end does, and runs it until the test ends
+// far is an endpoint, or a node that it names by its endpoint 0
 func (n *directNode) asks(ctx context.Context, from, to netip.Addr, far identity.Identity) (*ike.Session, error) {
+	if far == far.Node() {
+		far = far.At("0")
+	}
 	hub := n.direct.ipv6
 	if to.Is4() {
 		hub = n.direct.ipv4
 	}
 	sess, err := ike.InitiateContext(ctx, ike.PeerConfig{Hub: hub.Hub, Pair: transport.Pair{Local: from, Remote: netip.AddrPortFrom(to, transport.OverlayPort)},
-		Local: n.id.At("0"), Remote: far.At("0"), Authority: n.keysToward(far, from, to), LinkExchange: true, InitialContact: n.direct.contact})
+		Local: n.id.At("0"), Remote: far, Authority: n.keysToward(far, from, to), LinkExchange: true, InitialContact: n.direct.contact})
 	if err == nil {
 		go func() { _ = sess.Run(context.WithoutCancel(ctx)) }()
 	}

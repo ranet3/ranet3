@@ -25,7 +25,7 @@ func (c *Client) acceptPeers(ctx context.Context) (int, error) {
 	crypto := cfg.Crypto()
 	responder, err := ike.NewResponder(ike.ResponderConfig{
 		Hub:              c.hub,
-		Local:            cfg.LocalFamilies(),
+		Local:            cfg.LocalFamilies,
 		LocalPrivateKeys: c.privateKeys,
 		Trust:            liveTrust{c},
 		Aliases:          func() ike.Aliases { return c.config().Auth.Aliases },

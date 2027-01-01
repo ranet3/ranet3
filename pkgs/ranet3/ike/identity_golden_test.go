@@ -366,7 +366,7 @@ func answerExchange(t testing.TB, x payloadExchange, events Recorder, cleanup fu
 	}
 	r, err := NewResponder(ResponderConfig{
 		Hub:              hub,
-		Local:            local,
+		Local:            answersAs(local),
 		LocalPrivateKeys: testSigners(goldenResponderKey),
 		Trust:            trustIn(&initiatorKey, map[identity.Identity]Family{x.initiator: initiatorFamily}),
 		Aliases:          func() Aliases { return x.responderAliases },

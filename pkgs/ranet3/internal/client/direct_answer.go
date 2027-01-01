@@ -18,18 +18,20 @@ import (
 )
 
 // answering configures a responder of this node at hub, whose requests come in family
+// it answers as each endpoint of the record in force, since the end that asks knows that record and not link.endpoints
 // both ends go by one endpoint whatever family their hub is of, so each counts as one of the hub's
 func (d *direct) answering(hub *transport.Hub, family ike.Family) ike.ResponderConfig {
-	cfg := d.client.config()
-	local := cfg.LocalFamilies()
-	for id := range local {
-		local[id] = family
-	}
 	return ike.ResponderConfig{
-		Hub:            hub,
-		Local:          local,
+		Hub: hub,
+		Local: func() map[identity.Identity]ike.Family {
+			local := make(map[identity.Identity]ike.Family)
+			for _, target := range d.client.index().Targets(d.self()) {
+				local[target.ID] = family
+			}
+			return local
+		},
 		Trust:          directTrust{d, family},
-		RekeyTiming:    cfg.Crypto().Timing(),
+		RekeyTiming:    d.client.config().Crypto().Timing(),
 		Suites:         d.client.suites,
 		Events:         d.event,
 		Budget:         d.budget,

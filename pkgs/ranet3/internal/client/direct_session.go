@@ -38,6 +38,8 @@ type directSession struct {
 
 // directSpeaker has the calls direct sessions make on the speaker
 type directSpeaker interface {
+	// Originated returns every route this node announces
+	Originated() []babel.OriginatedRoute
 	// HostRouteExcludingHandoff returns the host route to addr that needs no direct session, which is there while one is preferred as well
 	HostRouteExcludingHandoff(addr netip.Addr) (babel.RouteStat, bool)
 	// SetDirectOwners has the speaker take the addresses each node owns from x, and drops what routes that takes away before it returns

@@ -303,7 +303,7 @@ func quietSession(t testing.TB) *ike.Session {
 	}
 	signers := []trustdoc.DeviceSigner{testSigner(private)}
 	local, remote := identity.MustParse("example/local:0"), identity.MustParse("example/quiet:0")
-	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: peerHub, Local: map[identity.Identity]ike.Family{remote: ike.IPv4}, LocalPrivateKeys: signers, Trust: quietTrust{testVerifier(public)}})
+	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: peerHub, Local: answersAs(remote, ike.IPv4), LocalPrivateKeys: signers, Trust: quietTrust{testVerifier(public)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func cancelInAuth(t *testing.T, c *Client) {
 	signers := []trustdoc.DeviceSigner{testSigner(private)}
 	local, remote := identity.MustParse("example/local:0"), identity.MustParse("example/undecided:0")
 	trust := undecidedTrust{quietTrust{testVerifier(public)}, make(chan struct{}, 1), make(chan struct{})}
-	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: peerHub, Local: map[identity.Identity]ike.Family{remote: ike.IPv4}, LocalPrivateKeys: signers, Trust: trust})
+	responder, err := ike.NewResponder(ike.ResponderConfig{Hub: peerHub, Local: answersAs(remote, ike.IPv4), LocalPrivateKeys: signers, Trust: trust})
 	if err != nil {
 		t.Fatal(err)
 	}

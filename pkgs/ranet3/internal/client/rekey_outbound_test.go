@@ -61,7 +61,7 @@ func dialRestoredSpent(t *testing.T, byteLimit uint64) *restoredSpentPair {
 	timing.ChildByteLimit = byteLimit
 	bc := bravo.client
 	responder, err := ike.NewResponder(ike.ResponderConfig{
-		Hub: bc.hub, Local: bc.config().LocalFamilies(), LocalPrivateKeys: bc.privateKeys, Trust: liveTrust{bc},
+		Hub: bc.hub, Local: bc.config().LocalFamilies, LocalPrivateKeys: bc.privateKeys, Trust: liveTrust{bc},
 		Aliases: func() ike.Aliases { return bc.config().Auth.Aliases }, RekeyTiming: timing, Suites: bc.suites, CookieAnswers: &bc.cookieAnswers, Events: events,
 	})
 	if err != nil {

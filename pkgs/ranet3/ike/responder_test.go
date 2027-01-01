@@ -88,6 +88,11 @@ func trustIn(key *atomic.Pointer[ed25519.PublicKey], families map[identity.Ident
 	}
 }
 
+// answersAs is the Local of a responder that answers as the endpoints in local and no others
+func answersAs(local map[identity.Identity]Family) func() map[identity.Identity]Family {
+	return func() map[identity.Identity]Family { return local }
+}
+
 // newResponderHarness answers as testorg/server:1
 func newResponderHarness(t *testing.T, trust Trust, events ...Recorder) *responderHarness {
 	t.Helper()
@@ -142,7 +147,7 @@ func newConfiguredResponderHarness(t *testing.T, local map[identity.Identity]Fam
 	lists.Store(&classical)
 	cfg := ResponderConfig{
 		Hub:              responderHub,
-		Local:            local,
+		Local:            answersAs(local),
 		LocalPrivateKeys: testSigners(private),
 		Trust:            trust,
 		HandshakeTimeout: 10 * time.Second,
@@ -4424,7 +4429,7 @@ func TestFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 func testFirstHandshakeFailureOfANodesLifeIsSaid(t *testing.T) {
 	responder, err := NewResponder(ResponderConfig{
 		Hub: listenHub(t), LocalPrivateKeys: testSigners(make(ed25519.PrivateKey, ed25519.PrivateKeySize)),
-		Local: map[identity.Identity]Family{identity.MustParse("example/node:0"): IPv4}, Trust: trustsNobody,
+		Local: answersAs(map[identity.Identity]Family{identity.MustParse("example/node:0"): IPv4}), Trust: trustsNobody,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -472,6 +472,49 @@ func TestResponderAnswersTheIDrAskedFor(t *testing.T) {
 	}))
 }
 
+// a responder answers as the endpoints its node has as the request comes, and refuses one that went since it was built
+func TestResponderAnswersAsTheEndpointsInForce(t *testing.T) {
+	first, second := identity.MustParse("testorg/server:1"), identity.MustParse("testorg/server:4")
+	for name, test := range map[string]struct {
+		over   net.IP
+		family Family
+		client identity.Identity
+	}{
+		"IPv4": {net.IPv4(127, 0, 0, 1), IPv4, identity.MustParse("testorg/client:2")},
+		"IPv6": {net.IPv6loopback, IPv6, identity.MustParse("testorg/client:3")},
+	} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			var ours atomic.Pointer[identity.Identity]
+			ours.Store(&first)
+			h := newConfiguredResponderHarness(t, nil, nil, func(cfg *ResponderConfig) {
+				cfg.Local = func() map[identity.Identity]Family { return map[identity.Identity]Family{*ours.Load(): test.family} }
+			})
+			for _, now := range []identity.Identity{first, second} {
+				ours.Store(&now)
+				for _, asked := range []identity.Identity{first, second} {
+					cfg := h.peerConfig()
+					cfg.Local, cfg.Remote, cfg.RemoteAddr = test.client, asked, test.over
+					ctx, cancel := context.WithTimeout(context.Background(), answerBudget)
+					initiator, err := InitiateContext(ctx, cfg)
+					cancel()
+					if (err == nil) != (asked == now) {
+						t.Fatalf("the responder is %s, and the request for %s ended with %v", now, asked, err)
+					}
+					if err != nil {
+						continue
+					}
+					responder := <-h.sessions
+					if accepted := <-h.identities; accepted.Local != asked {
+						t.Errorf("the responder answered as %s, want %s", accepted.Local, asked)
+					}
+					_ = initiator.Mux().Close()
+					_ = responder.Mux().Close()
+				}
+			}
+		}))
+	}
+}
+
 // RFC 7296 section 3.5 has RESERVED "MUST be sent as zero" and "MUST be ignored on receipt."
 // an IDr asked for with RESERVED set is answered with the type and data asked for and RESERVED zero, beside the Child SA and beside NO_PROPOSAL_CHOSEN
 func TestResponderSendsReservedZeroInTheIDrItWasAskedFor(t *testing.T) {
@@ -876,7 +919,7 @@ func TestResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 func testResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 	_, err := NewResponder(ResponderConfig{
 		Hub: listenHub(t), LocalPrivateKeys: testSigners(make(ed25519.PrivateKey, ed25519.PrivateKeySize)), Trust: trustsNobody,
-		Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4, identity.MustParse("testorg/server:2"): 0},
+		Local: answersAs(map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4, identity.MustParse("testorg/server:2"): 0}),
 	})
 	if want := "ike: responder endpoint testorg/server:2 needs a family"; err == nil || err.Error() != want {
 		t.Errorf("the responder started with %v, want %q", err, want)
@@ -886,9 +929,9 @@ func testResponderNeedsAFamilyForEachEndpoint(t *testing.T) {
 // a request a dual-stack socket reports by its IPv4-mapped address arrived in IPv4
 func TestAnsweringReadsAMappedAddressAsIPv4(t *testing.T) {
 	v4, v6 := identity.MustParse("testorg/server:1"), identity.MustParse("testorg/server:2")
-	r := &Responder{cfg: ResponderConfig{Local: map[identity.Identity]Family{v4: IPv4, v6: IPv6}}}
+	ours := map[identity.Identity]Family{v4: IPv4, v6: IPv6}
 	for arrived, want := range map[string]identity.Identity{"127.0.0.1": v4, "::ffff:127.0.0.1": v4, "::1": v6} {
-		if got, err := r.answering(familyOf(netip.MustParseAddr(arrived))); err != nil || got != want {
+		if got, err := answering(ours, familyOf(netip.MustParseAddr(arrived))); err != nil || got != want {
 			t.Errorf("a request from %s is answered as %s with %v, want %s", arrived, got, err, want)
 		}
 	}

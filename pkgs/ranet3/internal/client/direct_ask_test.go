@@ -180,6 +180,9 @@ func TestNothingIsAskedWithoutReason(t *testing.T) {
 				m.nodes[0].speaker.lost = append(m.nodes[0].speaker.lost, netip.MustParseAddr(address))
 			}
 		}},
+		"no address of its own announced": {wants: peer, change: func(t *testing.T, m *directMesh) {
+			m.nodes[0].speaker.silent = addressesOf(m.nodes[0].index(), m.nodes[0].id)
+		}},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			m := newDirectMesh(t, nodeSpecs(2)...)
@@ -960,6 +963,9 @@ func TestFailedExchangeGoesToAnotherAddress(t *testing.T) {
 		"no IPv4 here": {func(m *directMesh) {
 			m.nodes[0].overlay = m.nodes[0].overlay[:1]
 			m.sign(m.records()...)
+		}, []netip.Addr{first}, []netip.Addr{first, third, first}},
+		"no IPv4 announced here": {func(m *directMesh) {
+			m.nodes[0].speaker.silent = []netip.Addr{netip.MustParseAddr(m.nodes[0].overlay[1])}
 		}, []netip.Addr{first}, []netip.Addr{first, third, first}},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
