@@ -339,22 +339,27 @@ func TestSessionsShowAnOpenDoubt(t *testing.T) {
 		m.mu.Lock()
 		m.hosts[old] = m.bravo
 		m.mu.Unlock()
-		time.Sleep(checkedAgain)
+		waitFor(t, checkedAgain, "alpha's doubt to end once bravo answers at its old address", func() bool {
+			sessions := m.alpha.client.Sessions()
+			return len(sessions) == 1 && sessions[0].Doubt == nil
+		})
 		if got := shown(m.alpha); got != nil {
 			t.Errorf("alpha shows the doubt %+v after bravo answered at its old address", got)
 		}
 	})(t)
 }
 
-// dialsApart checks that each dial of node's came its reconnect delay after the one before, or at a wake
+// dialsApart checks that each dial of node's came its reconnect delay after the one before and after the end of a session it dialed, or at a wake
 func (n *roamingNode) dialsApart(t *testing.T) {
 	t.Helper()
 	dials, wakes := recorded(n.events, "dial.attempt"), recorded(n.events, "dial.woken")
-	for i := 1; i < len(dials); i++ {
-		at := dials[i].At
-		woken := slices.ContainsFunc(wakes, func(wake control.Event) bool { return wake.At.Equal(at) })
-		if apart := at.Sub(dials[i-1].At); apart < defaultReconnectDelay && !woken {
-			t.Errorf("%s dialed %s after the dial before, want %s", n.name, apart, defaultReconnectDelay)
+	ends := slices.DeleteFunc(recorded(n.events, "ike.session.ended"), func(ended control.Event) bool { return ended.Attrs["role"] != "initiator" })
+	for i, dial := range dials {
+		woken := slices.ContainsFunc(wakes, func(wake control.Event) bool { return wake.At.Equal(dial.At) })
+		for _, before := range slices.Concat(ends, dials[:i]) {
+			if apart := dial.At.Sub(before.At); apart >= 0 && apart < defaultReconnectDelay && !woken {
+				t.Errorf("%s dialed %s after its %s, want %s", n.name, apart, before.Kind, defaultReconnectDelay)
+			}
 		}
 	}
 }

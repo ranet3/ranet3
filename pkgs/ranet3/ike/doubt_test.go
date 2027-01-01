@@ -524,6 +524,8 @@ func TestDeleteHoldingTheWindowPutsTheCheckOff(t *testing.T) {
 		case <-deleting:
 		case err := <-rekeyed:
 			t.Fatalf("the rekey ended with %v before its Delete went out", err)
+		case <-time.After(stuckAfter):
+			t.Fatalf("neither the Delete of the replaced IKE SA nor the end of the rekey came within %s of its start", stuckAfter)
 		}
 		p.responder.Probe()
 		if took, _ := p.lost(t); took != deadDelete+heardCheck {

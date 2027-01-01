@@ -573,6 +573,9 @@ func TestUnlikeKexListsOutliveEachLostDatagram(t *testing.T) {
 			if lost == datagrams && sent != datagrams {
 				t.Errorf("an attempt that loses nothing has %d datagrams, want %d", sent, datagrams)
 			}
+			if lost < datagrams && sent <= lost {
+				t.Errorf("the attempt has %d datagrams, so datagram %d was never lost", sent, lost)
+			}
 			if near.failed(t, far) || far.failed(t, near) {
 				t.Error("an end counts a failure")
 			}
