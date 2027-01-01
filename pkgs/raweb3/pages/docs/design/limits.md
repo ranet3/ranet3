@@ -401,8 +401,7 @@ delay, by which time the pass has cut the address. An attempt sends its first
 datagram to a public address again for up to 3 seconds instead. The Mac's own
 traffic to such an address leaves by the host's route too, where on Linux it
 would take the mesh's. The cut leaves the kill switch's rejects whole, so while
-`cap.exit` asks for the switch, this traffic leaves only inside a route of the
-host's longer than a reject's key, as
+`cap.exit` asks for the switch, of this traffic leaves only what
 [the one list](../routing.md#the-kill-switch-on-macos) gives.
 
 On macOS a datagram sent on the shared socket while another send on it is in

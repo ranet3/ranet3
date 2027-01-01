@@ -193,9 +193,9 @@ exit or for the device that refused it. JSON has it under `mtu_waiting`.
   A match means `none`, a mismatch means `behind` and an unavailable comparison
   leaves `unknown`. A network change resets NAT to `unknown`. The Seen as column
   shows the source address and port from the last observation the session
-  accepted through `debug nat`, or `-` before the first. Without a local
-  address, an accepted observation still updates Seen as and replaces any
-  previous NAT result with `unknown`.
+  accepted, or `-` before the first. Without a local address, an accepted
+  observation still updates Seen as and replaces any previous NAT result with
+  `unknown`.
 - `whois` takes 1 address. It prints the longest prefix that covers the address,
   then the shorter ones it falls back to.
 - `ip` prints the `mesh_addresses` of
