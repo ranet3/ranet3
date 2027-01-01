@@ -672,7 +672,7 @@ func holdTunIndex(leaf *netnstest.Thread) (int, error) {
 
 // the lab's crash helper, which runs the leaf's node and its reconciler with the leaf live in the namespace exitHelperNamespace
 // names, writes the file holdHelperReady names once its first pass took the down set the lab's stop left, and runs until it is
-// killed. Run without them, as the netlink check's run of its lab's pattern runs it, it passes at once.
+// killed. Run without them, as the netlink-client check's run of its lab's pattern runs it, it passes at once.
 func TestNodeGoingDownHoldsTheOverlayCrashHelper(t *testing.T) {
 	path, ready := os.Getenv(exitHelperNamespace), os.Getenv(holdHelperReady)
 	if path == "" || ready == "" {
