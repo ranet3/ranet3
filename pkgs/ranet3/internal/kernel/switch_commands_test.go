@@ -84,8 +84,10 @@ func stopsBehindEach(t *testing.T, left handedSwitch, words ...string) {
 		if !says || !strings.Contains(way, left.keeps) || left.keeps == "" && (len(byHand(k, way, words...)) != 0 || strings.Contains(way, "start RANet3 again")) {
 			t.Fatalf("the text does not say which commands open the host, with the way %q alone ahead of them:\n%s", left.keeps, text)
 		}
-		if command := strings.Index(way, "nft delete"); command >= 0 && !strings.Contains(way[:command], "the rest leaves by the host's routes") {
-			t.Fatalf("the way that keeps the host closed does not say ahead of its first command what leaves behind it:\n%s", text)
+		for _, gap := range []string{"the rest leaves by the host's routes", "on a node that is down deletes them and leaves the host open"} {
+			if command := strings.Index(way, "nft delete"); command >= 0 && !strings.Contains(way[:command], gap) {
+				t.Fatalf("the way that keeps the host closed does not say %q ahead of its first command:\n%s", gap, text)
+			}
 		}
 		if opens {
 			way = open
