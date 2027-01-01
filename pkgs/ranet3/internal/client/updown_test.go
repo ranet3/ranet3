@@ -849,31 +849,41 @@ func TestUpReloadAndRedialRefuseOnceTheStopHasBegun(t *testing.T) {
 	}
 }
 
-// a verb that holds reloadMu as the stop begins ends before BeginStop returns, and each verb queued on the lock is refused
-// once it takes it, whichever of them and BeginStop queued first
+// waitsForLock reports whether a goroutine waits for a mutex inside method of a Client
+func waitsForLock(method string) bool {
+	return slices.ContainsFunc(goroutines(), func(goroutine string) bool {
+		return strings.Contains(goroutine, "sync.(*Mutex).Lock") && strings.Contains(goroutine, "(*Client)."+method+"(")
+	})
+}
+
+// a verb that holds reloadMu as the stop begins ends before BeginStop returns, and each verb that queued on the lock ahead of
+// BeginStop is refused once it takes it
 func TestBeginStopWaitsOutTheVerbRunningAndRefusesTheQueued(t *testing.T) {
 	a, b, c, verbs := stoppingMesh(t)
 	session := held(a, b)
 	// the verb running
 	a.client.reloadMu.Lock()
+	ends := sync.OnceFunc(a.client.reloadMu.Unlock)
+	defer ends()
 	answers := make(map[string]chan error, len(verbs))
 	for verb, ask := range verbs {
 		answered := make(chan error, 1)
 		answers[verb] = answered
 		go func() { answered <- ask() }()
 	}
-	time.Sleep(queuedWait)
+	for _, method := range []string{"Up", "ReloadFrom", "Redial"} {
+		waitFor(t, convergeBudget, method+" to queue on reloadMu", func() bool { return waitsForLock(method) })
+	}
 	begun := make(chan struct{})
 	go func() {
 		a.client.BeginStop()
 		close(begun)
 	}()
-	select {
-	case <-begun:
+	waitFor(t, convergeBudget, "the stop to queue on reloadMu", func() bool { return isClosed(begun) || waitsForLock("BeginStop") })
+	if isClosed(begun) {
 		t.Error("BeginStop returned while a verb held reloadMu")
-	case <-time.After(queuedWait):
 	}
-	a.client.reloadMu.Unlock()
+	ends()
 	select {
 	case <-begun:
 	case <-time.After(convergeBudget):

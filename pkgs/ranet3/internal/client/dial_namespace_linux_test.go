@@ -35,19 +35,32 @@ func TestDialerTheHostHasNoRouteForDialsAtOnceWhenWoken(t *testing.T) {
 	}
 
 	// the dial above, then the dialer's own
-	attempts := func() int { return len(recorded(bus, "dial.attempt")) - 1 }
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() { c.runPeer(ctx, d, &dialer{wake: wake}); close(done) }()
-	waitFor(t, convergeBudget, "the dialer's sixth dial to fail", func() bool { return len(recorded(bus, "dial.failed")) == 7 })
+	waitFor(t, convergeBudget, "the dialer's sixth dial to fail", func() bool { return len(recorded(bus, "dial.failed")) >= 7 })
 	dialed := recorded(bus, "dial.attempt")[1:]
 	if gap := dialed[4].At.Sub(dialed[3].At); gap < unroutedFourthWait {
 		t.Errorf("the dialer dialed a fifth time %s after the fourth, want at least %s", gap, unroutedFourthWait)
 	}
 	woken := time.Now()
 	wake <- struct{}{}
-	waitFor(t, convergeBudget, "the woken dialer to dial again", func() bool { return attempts() == 7 })
-	if took := time.Since(woken); took > unroutedWoken {
+	// by the record of the dial, so a test that looks late measures the dialer and not itself
+	var took time.Duration
+	waitFor(t, convergeBudget, "the woken dialer to dial again", func() bool {
+		wakes := recorded(bus, "dial.woken")
+		if len(wakes) == 0 {
+			return false
+		}
+		for _, attempt := range recorded(bus, "dial.attempt") {
+			if attempt.Seq > wakes[0].Seq {
+				took = attempt.At.Sub(woken)
+				return true
+			}
+		}
+		return false
+	})
+	if took > unroutedWoken {
 		t.Errorf("the woken dialer dialed %s after the wake, want at once", took)
 	}
 	c.cancel()

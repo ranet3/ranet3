@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -113,41 +114,37 @@ func TestSessionNamingNoPeerIsRefusedUnderATrustAdmittingEveryNode(t *testing.T)
 // A reload reply cannot race the last delivery of an ESP batch from a revoked
 // session, even after its mux has closed.
 func TestReloadRevocationWaitsForReceiveCompletion(t *testing.T) {
-	set, _ := revokingSet()
-	set.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) {
-		return nil, errors.New("revoked")
-	})
-	receiveDone := make(chan struct{})
-	defer func() {
-		select {
-		case <-receiveDone:
-		default:
-			close(receiveDone)
+	synctest.Test(t, func(t *testing.T) {
+		set, _ := revokingSet()
+		set.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) {
+			return nil, errors.New("revoked")
+		})
+		receiveDone := make(chan struct{})
+		defer func() {
+			if !isClosed(receiveDone) {
+				close(receiveDone)
+			}
+		}()
+		sess := &ike.Session{}
+		set.live["revoked"] = &liveSession{session: sess, peer: adoptedPeer, key: testVerifier(adoptedKey), receiveDone: receiveDone}
+		closed := make(chan struct{})
+		set.close = func(*ike.Session) { close(closed) }
+		answered := make(chan struct{})
+		go func() {
+			set.publishAndRevoke(nil, nil)
+			close(answered)
+		}()
+		synctest.Wait()
+		if !isClosed(closed) {
+			t.Fatal("revocation never closed the session")
 		}
-	}()
-	sess := &ike.Session{}
-	set.live["revoked"] = &liveSession{session: sess, peer: adoptedPeer, key: testVerifier(adoptedKey), receiveDone: receiveDone}
-	closed := make(chan struct{})
-	set.close = func(*ike.Session) { close(closed) }
-	answered := make(chan struct{})
-	go func() {
-		set.publishAndRevoke(nil, nil)
-		close(answered)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("revocation never closed the session")
-	}
-	select {
-	case <-answered:
-		t.Fatal("revocation answered before the receive completed")
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(receiveDone)
-	select {
-	case <-answered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("revocation did not answer after the receive completed")
-	}
+		if isClosed(answered) {
+			t.Fatal("revocation answered before the receive completed")
+		}
+		close(receiveDone)
+		synctest.Wait()
+		if !isClosed(answered) {
+			t.Fatal("revocation did not answer after the receive completed")
+		}
+	})
 }
