@@ -127,30 +127,40 @@ func TestListPublic(t *testing.T) {
 	apart := temporary()
 	apart.IPv6 = family("eth0", "eth0 2001:db8::7/64", "eth2 fd00::2/64", "eth3 2001:db8::99/64")
 	apart.Outer[1].Link = "eth3"
+	moved := untranslated(home("198.51.100.7:40112", many[0]))
+	moved.Outer[1].Address = netip.MustParseAddrPort("[2001:db8::7]:40112")
 	for _, tc := range []struct {
 		name          string
 		host          Host
 		links, public string
+		// failed is the address of this end whose last two attempts failed
+		failed string
 	}{
-		{"behind a NAT", home("198.51.100.7:40112", many[0]), "192.168.1.2", "198.51.100.7:40112"},
-		{"many links", home("198.51.100.7:40112", many...), "192.168.1.2 192.168.2.2 192.168.3.2", "198.51.100.7:40112"},
-		{"no peer told", home("", many...), "192.168.1.2 192.168.2.2 192.168.3.2 192.168.4.2", ""},
-		{"a carrier's address", home("100.64.0.9:40112", many...), "192.168.1.2 192.168.2.2 192.168.3.2 192.168.4.2", ""},
-		{"an address of the overlay", home("203.0.113.9:40112", many[0]), "192.168.1.2", ""},
-		{"a port no host has", home("198.51.100.7:0", many[0]), "192.168.1.2", ""},
-		{"no NAT", home("198.51.100.7:13000", "eth0 198.51.100.7/24"), "198.51.100.7", ""},
-		{"a port that alone moved", home("198.51.100.7:40112", "eth0 198.51.100.7/24"), "198.51.100.7", "198.51.100.7:40112"},
-		{"no NAT in either family", untranslated(home("198.51.100.7:13000", "eth0 198.51.100.7/24", "eth1 10.0.0.10/24")), "2001:db8::7 198.51.100.7 10.0.0.10", ""},
-		{"no NAT in one family", untranslated(home("198.51.100.7:40112", many[0], many[1])), "2001:db8::7 192.168.1.2 192.168.2.2", "198.51.100.7:40112"},
-		{"no NAT and many links", home("198.51.100.7:13000", "eth0 198.51.100.7/24", many[1], many[2], many[3]), "198.51.100.7 192.168.2.2 192.168.3.2 192.168.4.2", ""},
-		{"an address of the fourth link, whose place another one takes", fourth, "2001:db8::7 192.168.1.2", "[2001:db8::7]:40112 198.51.100.7:13000"},
-		{"a second address of a listed network", temporary(), "2001:db8::7 192.168.1.2 10.0.0.10", "198.51.100.7:40112"},
-		{"such an address of another interface", apart, "2001:db8::7 192.168.1.2", "198.51.100.7:40112 [2001:db8::99]:13000"},
-		{"an address of a link past the fourth", fifth, "192.168.1.2 192.168.2.2 192.168.3.2", "198.51.100.7:13000"},
+		{"behind a NAT", home("198.51.100.7:40112", many[0]), "192.168.1.2", "198.51.100.7:40112", ""},
+		{"many links", home("198.51.100.7:40112", many...), "192.168.1.2 192.168.2.2 192.168.3.2", "198.51.100.7:40112", ""},
+		{"no peer told", home("", many...), "192.168.1.2 192.168.2.2 192.168.3.2 192.168.4.2", "", ""},
+		{"a carrier's address", home("100.64.0.9:40112", many...), "192.168.1.2 192.168.2.2 192.168.3.2 192.168.4.2", "", ""},
+		{"an address of the overlay", home("203.0.113.9:40112", many[0]), "192.168.1.2", "", ""},
+		{"a port no host has", home("198.51.100.7:0", many[0]), "192.168.1.2", "", ""},
+		{"no NAT", home("198.51.100.7:13000", "eth0 198.51.100.7/24"), "198.51.100.7", "", ""},
+		{"a port that alone moved", home("198.51.100.7:40112", "eth0 198.51.100.7/24"), "198.51.100.7", "198.51.100.7:40112", ""},
+		{"no NAT in either family", untranslated(home("198.51.100.7:13000", "eth0 198.51.100.7/24", "eth1 10.0.0.10/24")), "2001:db8::7 198.51.100.7 10.0.0.10", "", ""},
+		{"no NAT in one family", untranslated(home("198.51.100.7:40112", many[0], many[1])), "2001:db8::7 192.168.1.2 192.168.2.2", "198.51.100.7:40112", ""},
+		{"no NAT and many links", home("198.51.100.7:13000", "eth0 198.51.100.7/24", many[1], many[2], many[3]), "198.51.100.7 192.168.2.2 192.168.3.2 192.168.4.2", "", ""},
+		{"an address of the fourth link, whose place another one takes", fourth, "2001:db8::7 192.168.1.2", "[2001:db8::7]:40112 198.51.100.7:13000", ""},
+		{"a second address of a listed network", temporary(), "2001:db8::7 192.168.1.2 10.0.0.10", "198.51.100.7:40112", ""},
+		{"such an address of another interface", apart, "2001:db8::7 192.168.1.2", "198.51.100.7:40112 [2001:db8::99]:13000", ""},
+		{"an address of a link past the fourth", fifth, "192.168.1.2 192.168.2.2 192.168.3.2", "198.51.100.7:13000", ""},
+		{"ports moved in both families", moved, "2001:db8::7 192.168.1.2", "198.51.100.7:40112 [2001:db8::7]:40112", ""},
+		{"ports moved in both families, and the first address failed", moved, "2001:db8::7 192.168.1.2", "[2001:db8::7]:40112 198.51.100.7:40112", "198.51.100.7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			table := NewTable(lower)
 			a := begin(t, table, higher, 0)
+			for _, address := range addresses(tc.failed) {
+				a.entry.failures.add(address)
+				a.entry.failures.add(address)
+			}
 			if got := table.List(a, tc.host, 0); !slices.Equal(got, addresses(tc.links)) {
 				t.Errorf("listed the links %v, want %s", got, tc.links)
 			}
