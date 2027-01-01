@@ -212,7 +212,7 @@ func TestFollowNetworkRecordsAFailingRead(t *testing.T) {
 }
 
 // a change holding links alone, a container's bridge coming up, wakes the route reconciler and probes no session, wakes no dialer and closes no socket
-// a point-to-point far end moving alone is named among the links that changed
+// a point-to-point far end moving alone is named among the links that changed, and so is another interface under a link's name
 // a change of the path that follows it wakes the reconciler again and probes every session
 func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	c := writable(t)
@@ -228,8 +228,8 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	c.sessions.adoptPreferred(t, "example/gateway:1@0", &ike.Session{}, true, nil)
 	dialer := &dialer{cancel: func() {}, wake: make(chan struct{}, 1)}
 	c.dialers["example/gateway:1@0"] = dialer
-	wakes := make(chan struct{}, 2)
-	c.SetReconciler(Reconciler{Network: func(kernel.NetworkChange) { wakes <- struct{}{} }})
+	wakes := make(chan kernel.NetworkChange, 2)
+	c.SetReconciler(Reconciler{Network: func(change kernel.NetworkChange) { wakes <- change }})
 
 	network := &fakeNetwork{changes: make(chan kernel.NetworkChange, 1)}
 	c.network = network
@@ -255,36 +255,40 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 		}
 		return recorded(c.events, "network.changed")
 	}
-	woke := func(step string) {
+	woke := func(step string) (change kernel.NetworkChange) {
 		t.Helper()
 		select {
-		case <-wakes:
+		case change = <-wakes:
 		case <-time.After(networkChangeBudget):
 			t.Fatalf("%s did not wake the reconciler", step)
+		}
+		return change
+	}
+	untouched := func(step string, event control.Event) {
+		t.Helper()
+		probedMu.Lock()
+		defer probedMu.Unlock()
+		if probed != 0 || event.Attrs["probed"] != "0" || event.Attrs["woken"] != "0" {
+			t.Errorf("%s probed %d sessions and was recorded as %v", step, probed, event.Attrs)
+		}
+		select {
+		case <-dialer.wake:
+			t.Errorf("%s woke a dialer", step)
+		default:
+		}
+		if open := c.hub.PairSockets(); open != 1 {
+			t.Errorf("%s left %d sockets connected to one peer, want the one it had", step, open)
 		}
 	}
 
 	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: uplink}, After: kernel.NetworkState{IPv4: bridged}}
 	woke("a link alone")
 	event := recordedChanges(1)[0]
-	probedMu.Lock()
-	alone := probed
-	probedMu.Unlock()
-	if alone != 0 || event.Attrs["probed"] != "0" || event.Attrs["woken"] != "0" {
-		t.Errorf("a link alone probed %d sessions and was recorded as %v", alone, event.Attrs)
-	}
+	untouched("a link alone", event)
 	for key, want := range map[string]string{"ipv4_links_added": "docker0", "ipv4_links_removed": "veth9", "ipv4_links_changed": "eth0"} {
 		if event.Attrs[key] != want {
 			t.Errorf("a change of links alone carries %s=%q, want %q (all %v)", key, event.Attrs[key], want, event.Attrs)
 		}
-	}
-	select {
-	case <-dialer.wake:
-		t.Error("a link alone woke a dialer")
-	default:
-	}
-	if open := c.hub.PairSockets(); open != 1 {
-		t.Errorf("a link alone left %d sockets connected to one peer, want the one it had", open)
 	}
 
 	// a point-to-point link's far end moves, its local address kept
@@ -303,9 +307,18 @@ func TestLinkAloneWakesTheReconcilerAndProbesNoSession(t *testing.T) {
 	replaced.Links = slices.Clone(bridged.Links)
 	replaced.Links[1].Index++
 	network.changes <- kernel.NetworkChange{At: time.Now(), Before: kernel.NetworkState{IPv4: bridged}, After: kernel.NetworkState{IPv4: replaced}}
-	woke("another interface under a link's name")
-	if event := recordedChanges(3)[2]; event.Attrs["probed"] != "0" || event.Attrs["ipv4_links_changed"] != "eth0" {
-		t.Errorf("another interface under a link's name was recorded as %v, want no session probed and ipv4_links_changed=eth0", event.Attrs)
+	carried := woke("another interface under a link's name")
+	if !slices.EqualFunc(carried.Before.IPv4.Links, bridged.Links, sameLink) || !slices.EqualFunc(carried.After.IPv4.Links, replaced.Links, sameLink) {
+		t.Errorf("another interface under a link's name woke the reconciler with %+v, want the links %v before and %v after", carried, bridged.Links, replaced.Links)
+	}
+	event = recordedChanges(3)[2]
+	untouched("another interface under a link's name", event)
+	if event.Attrs["ipv4_links_changed"] != "eth0" {
+		t.Errorf("another interface under a link's name was recorded as %v, want ipv4_links_changed=eth0", event.Attrs)
+	}
+	// the change is recorded after the reconciler was handed it, so a second wake for it would wait here
+	if more := len(wakes); more != 0 {
+		t.Errorf("another interface under a link's name woke the reconciler %d times more, want once", more)
 	}
 
 	moved := bridged
@@ -335,9 +348,9 @@ func TestKernelRuntimeReadsTheNetworkAtEachCall(t *testing.T) {
 	}
 }
 
-// sameLink is whether two links hold one name, its prefixes and its far ends
+// sameLink is whether two links hold one name, its index, its prefixes and its far ends
 func sameLink(a, b kernel.Link) bool {
-	return a.Name == b.Name && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Peers, b.Peers)
+	return a.Name == b.Name && a.Index == b.Index && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Peers, b.Peers)
 }
 
 // a change of the host's network closes every socket connected to one peer, which may keep a source the host lost
