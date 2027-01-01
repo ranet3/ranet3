@@ -387,13 +387,17 @@ func (b *darwinBind) selectedNow(ep *darwinEndpoint, index int) {
 }
 
 // boundSource resolves one route the way a socket bound to index would, and answers the source it picks
+// an index of 0 leaves the socket's interface as it was opened, as socketControl does
 // a link-local target's zone names the interface its route takes, and a link-local source comes back zoned by it
 func boundSource(index int, target netip.AddrPort) (netip.Addr, error) {
 	network := "udp4"
 	if target.Addr().Is6() {
 		network = "udp6"
 	}
-	dialer := net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error { return underlay.Scope(raw, target.Addr().Is6(), index) }}
+	var dialer net.Dialer
+	if index != 0 {
+		dialer.Control = func(_, _ string, raw syscall.RawConn) error { return underlay.Scope(raw, target.Addr().Is6(), index) }
+	}
 	conn, err := dialer.Dial(network, target.String())
 	if err != nil {
 		return netip.Addr{}, err
