@@ -308,12 +308,29 @@ func TestPublicPairOnTheLoopbackNamesNoInterface(t *testing.T) {
 	})(t)
 }
 
+// spends has node ask for an attempt with n, whose host is host, that gets a public address and then ends
+func (n *directNode) spends(t *testing.T, host handoff.Host, node identity.Identity) {
+	t.Helper()
+	d := n.direct
+	d.client.sessions.mu.Lock()
+	defer d.client.sessions.mu.Unlock()
+	a, _ := d.table.Admit(node, false, d.now())
+	if a == nil || a.Answer != handoff.Addresses {
+		t.Fatalf("%s got no place", node)
+	}
+	if _, ok := d.table.Meet(a, host, nil, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.177:20000")}, d.now()); !ok {
+		t.Errorf("%s got no attempt at a public address", node)
+	}
+	d.table.Cancel(a.Node)
+	d.table.Release(a)
+}
+
 // a node that has attempts of the last hour with 1,024 others makes none with a further one, and records that as it does the twelfth
 func TestFullTableOfPublicAttemptsIsRecorded(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		m := newNATMesh(t)
 		m.runs(t)
-		d, other := m.near.direct, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.177:20000")}
+		d := m.near.direct
 		<-d.observes(t.Context())
 		host := d.host()
 		for i := range 1024 {
@@ -321,17 +338,7 @@ func TestFullTableOfPublicAttemptsIsRecorded(t *testing.T) {
 			if i%32 == 0 {
 				time.Sleep(10 * time.Second)
 			}
-			d.client.sessions.mu.Lock()
-			a, _ := d.table.Admit(identity.MustParse(fmt.Sprintf("example/other-%d", i)), false, d.now())
-			if a == nil || a.Answer != handoff.Addresses {
-				t.Fatalf("node %d got no place", i)
-			}
-			if _, ok := d.table.Meet(a, host, nil, other, d.now()); !ok {
-				t.Errorf("node %d got no attempt at a public address", i)
-			}
-			d.table.Cancel(a.Node)
-			d.table.Release(a)
-			d.client.sessions.mu.Unlock()
+			m.near.spends(t, host, identity.MustParse(fmt.Sprintf("example/other-%d", i)))
 		}
 		time.Sleep(30 * time.Second)
 		m.near.wants(m.far.in6())
@@ -347,6 +354,38 @@ func TestFullTableOfPublicAttemptsIsRecorded(t *testing.T) {
 		d.render(&out)
 		if limited := recorded(m.near.events, "handoff.public.limited"); len(limited) != 1 || public != 0 || !strings.Contains(out.String(), "\nranet3_handoff_public_limited_total 1\n") {
 			t.Errorf("the attempt with one more node left %+v and %d attempts at a public address", limited, public)
+		}
+	})(t)
+}
+
+// an attempt past the twelfth names no public address, and one that a link leads to a session is no failure, so neither the metric nor an event tells of it
+func TestLimitedAttemptWithASessionOnALinkIsNotCounted(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		m := newNATMesh(t)
+		m.setLink(m.far, "192.168.1.3/24")
+		m.runs(t)
+		<-m.near.direct.observes(t.Context())
+		host := m.near.direct.host()
+		for range 12 {
+			m.near.spends(t, host, m.far.id)
+			// its place is free ten seconds after it was taken
+			time.Sleep(10 * time.Second)
+		}
+		// and the other end holds none of the last one after 22
+		time.Sleep(30 * time.Second)
+		m.near.wants(m.far.in6())
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		if at, _ := paired(t, m.near, m.far); !at.direct.attempt.Limited {
+			t.Error("the attempt was not past the share of its node")
+		}
+		if results, _, _ := m.near.counted(t); !maps.Equal(results, map[string]int{"session": 1}) {
+			t.Errorf("the attempts count as %v, want one session", results)
+		}
+		var out strings.Builder
+		m.near.direct.render(&out)
+		if limited := recorded(m.near.events, "handoff.public.limited"); len(limited) != 0 || !strings.Contains(out.String(), "\nranet3_handoff_public_limited_total 0\n") {
+			t.Errorf("the attempt counts as one that failed for its share, and left %+v", limited)
 		}
 	})(t)
 }
