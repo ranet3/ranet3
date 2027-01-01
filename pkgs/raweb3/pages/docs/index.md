@@ -5,7 +5,7 @@
 title: "RANet3"
 description: "What RANet3 is, and where each part of it is documented."
 created: 2026-08-17
-updated: 2026-12-02
+updated: 2027-01-01
 order: 10
 ---
 
@@ -18,9 +18,7 @@ TCP/IP stack.
 A node dials keyed peers `dial.to` names. With `dial.all` it also dials every
 other keyed node in the held trust snapshot. With `link.listen` it answers peers
 that dial it. The signed trust document names nodes and endpoints. Records
-without an Ed25519 device key remain inert for authentication. Optional
-[LAN discovery](discovery.md) shows nearby nodes but neither dials them nor
-moves a session.
+without an Ed25519 device key remain inert for authentication.
 
 ## Protocols
 
@@ -85,8 +83,6 @@ to the config file and the trust document without a restart.
 - [The trust document](trust.md): who may join the mesh, and the key files.
 - [Trust residual tradeoffs](design/trust-residual-tradeoffs.md): security and
   availability limits of signed membership and the stored snapshot.
-- [LAN discovery](discovery.md): signed IPv4 link messages, visibility and
-  limits.
 - [Running it as a service](service.md): the NixOS and nix-darwin modules.
 - [A site behind each node](sites.md): carrying traffic between the LANs behind
   2 nodes.
