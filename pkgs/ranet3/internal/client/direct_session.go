@@ -32,8 +32,10 @@ type directSession struct {
 	state linkState
 	// carries is whether payload its peer sends reaches the mesh, from its registration until a trust document, the lists in force or link.direct.exclude forbids it
 	carries atomic.Bool
-	// received is whether the session brought such a packet since the last look, and used whether one passed at all, in either direction
-	received, used atomic.Bool
+	// received is whether the session brought such a packet since the last look
+	received atomic.Bool
+	// used is whether one passed at all, in either direction, under the set's mu
+	used bool
 }
 
 // directSpeaker has the calls direct sessions make on the speaker
@@ -157,7 +159,10 @@ func (d *direct) watch(path string, live *liveSession) {
 		if !after(wait) {
 			return
 		}
-		if idle++; d.carried(direct) {
+		set.mu.Lock()
+		carried := d.carried(direct)
+		set.mu.Unlock()
+		if idle++; carried {
 			idle = 0
 		}
 	}
@@ -180,19 +185,18 @@ func (d *direct) receives(peer *netstack.Peer) *directSession {
 }
 
 // carried reports whether payload passed since its last call
+// the set's mu is held, or an end that comes between the marks and used would count the session as unused
 func (d *direct) carried(direct *directSession) bool {
 	sent := d.takePayload(direct.peer)
 	carried := direct.received.Swap(false) || sent
-	if carried {
-		direct.used.Store(true)
-	}
+	direct.used = direct.used || carried
 	return carried
 }
 
 // alone is how live ended where nothing but itself or its peer ended it
 // the set's mu is held
 func (d *direct) alone(live *liveSession) handoff.Ending {
-	if d.carried(live.direct) || live.direct.used.Load() {
+	if d.carried(live.direct) || live.direct.used {
 		return handoff.Used
 	}
 	return handoff.Unused

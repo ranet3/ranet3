@@ -201,6 +201,46 @@ func TestIdleSessionEnds(t *testing.T) {
 	}
 }
 
+// a session that ends as the watch takes the mark of its first payload counts as used at that end
+func TestSessionEndsAsItsPayloadIsRead(t *testing.T) {
+	for family, name := range []string{"IPv6", "IPv4"} {
+		for at, role := range []string{"the end that asked", "the end that answered"} {
+			t.Run(name+", "+role, bubble.Run(func(t *testing.T) {
+				specs := nodeSpecs(2)
+				for i, spec := range specs {
+					specs[i].overlay, specs[i].link = spec.overlay[family:family+1], spec.link[family:family+1]
+				}
+				m := newDirectMesh(t, specs...)
+				n, other := m.nodes[at], m.nodes[1-at]
+				var far *liveSession
+				ends := func() { closeSession(far.session); synctest.Wait() }
+				take, taken := n.direct.takePayload, 0
+				n.direct.takePayload = func(peer *netstack.Peer) bool {
+					sent := take(peer)
+					if sent {
+						taken++
+						// nothing in a bubble tells an end that waits for the lock from one yet to come, so it comes here only where the lock is free
+						if n.sessions.mu.TryLock() {
+							n.sessions.mu.Unlock()
+							ends()
+						}
+					}
+					return sent
+				}
+				m.runs(t)
+				m.nodes[0].wants(netip.MustParseAddr(m.nodes[1].overlay[0]))
+				_, far = paired(t, n, other)
+				n.sent.Store(true)
+				time.Sleep(payloadEvery + time.Second)
+				ends()
+				if _, causes, _ := n.counted(t); taken != 1 || len(causes) != 1 || causes["used"] != 1 {
+					t.Errorf("the watch took %d marks and the ends are %v, want one mark and one end as used", taken, causes)
+				}
+			}))
+		}
+	}
+}
+
 // receivesAt has c hold a direct session with example/peer that is no neighbor yet, and returns it with what its peer seals
 func receivesAt(t *testing.T, c *Client) (*liveSession, *ecnSession) {
 	t.Helper()
