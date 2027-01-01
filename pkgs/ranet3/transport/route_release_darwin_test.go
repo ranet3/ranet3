@@ -75,10 +75,11 @@ func (l loopbackShared) send(t *testing.T, ep *darwinEndpoint, payload string, w
 
 // the shared socket releases its cached route at each send whose key differs from the last one stored, once,
 // and after a write only where another key was stored since
+// the hub has a selection, since without one its IPv4 socket releases nothing
 func TestDarwinSharedSocketReleasesItsRouteOncePerChangeOfInterface(t *testing.T) {
 	for _, family := range loopbackFamilies {
 		t.Run(family.network, func(t *testing.T) {
-			l := overLoopback(t, family.network, family.loopback, nil)
+			l := overLoopback(t, family.network, family.loopback, newTestSelection(1))
 			for i, step := range []struct {
 				after    bool
 				key      int64
@@ -116,12 +117,13 @@ func TestDarwinSharedSocketReleasesItsRouteOncePerChangeOfInterface(t *testing.T
 // a send keyed B that runs whole while a send keyed A to the same address is inside its release, after the release took effect,
 // leaves the record naming B and the socket caching no route of A's, so once both ended a send of either key leaves by its own interface
 // a send stores its key before it releases, which this order needs: one that stored after would leave the record naming A over B's route
+// the bind has a selection, since without one the release that B runs inside never comes on an IPv4 socket
 func TestDarwinSharedSocketRecordHoldsThroughASendInsideARelease(t *testing.T) {
 	route := &cachedRoute{}
 	const to = 0
 	a, b := int64(1), int64(2)
 	var inside func()
-	bind := &darwinBind{dropRoute: func(*darwinSocket) error {
+	bind := &darwinBind{selection: newTestSelection(1), dropRoute: func(*darwinSocket) error {
 		route.held = false
 		if run := inside; run != nil {
 			inside = nil
@@ -258,6 +260,7 @@ func TestDarwinPinOnAGoneInterfaceFallsBack(t *testing.T) {
 
 // a send from a pin no interface holds releases the route before its write, whatever interface the send before it named or none,
 // so the kernel refuses the pin and the send falls back to the kernel's source, which releases it again
+// the IPv4 socket of a hub with no selection releases nothing, and the pin is refused ahead of its write
 func TestDarwinPinNoInterfaceHoldsReleasesBeforeItsSend(t *testing.T) {
 	loopback, err := net.InterfaceByName("lo0")
 	if err != nil {
@@ -273,6 +276,10 @@ func TestDarwinPinNoInterfaceHoldsReleasesBeforeItsSend(t *testing.T) {
 			{"a selection naming lo0", newTestSelection(loopback.Index)},
 		} {
 			t.Run(family.network+", "+hub.name, func(t *testing.T) {
+				want := int64(2)
+				if hub.selection == nil && gone.Is4() {
+					want = 0
+				}
 				l := overLoopback(t, family.network, family.loopback, hub.selection)
 				l.send(t, &darwinEndpoint{addr: l.to}, "the first send", netip.Addr{})
 				l.released.Store(0)
@@ -281,8 +288,8 @@ func TestDarwinPinNoInterfaceHoldsReleasesBeforeItsSend(t *testing.T) {
 				if !pinned.unpinned.Load() {
 					t.Errorf("the send to %s kept the pin %s, which no interface holds", l.to, gone)
 				}
-				if released := l.released.Load(); released != 2 {
-					t.Errorf("the send from %s and its fallback released the route %d times, want twice", gone, released)
+				if released := l.released.Load(); released != want {
+					t.Errorf("the send from %s and its fallback released the route %d times, want %d", gone, released, want)
 				}
 			})
 		}

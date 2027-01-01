@@ -70,11 +70,12 @@ var routeKeys = []int64{1, 2, unheldPin}
 // the shared socket's record against a model of the route the kernel caches, over two or three sends to two addresses interleaved as drawn at every pause:
 // a datagram leaves by another interface than its send names, or leaves from a pin no interface holds, only while its send overlaps another send,
 // and once every send has ended the next leaves by the interface it names
+// the bind has a selection, since without one an IPv4 socket keeps its route and the model does not hold
 func TestDarwinSharedSocketRecordAgainstTheKernelsCachedRoute(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		route := &cachedRoute{}
 		var running *routeSend
-		bind := &darwinBind{dropRoute: func(*darwinSocket) error {
+		bind := &darwinBind{selection: newTestSelection(1), dropRoute: func(*darwinSocket) error {
 			running.pause()
 			route.held = false
 			running.pause()

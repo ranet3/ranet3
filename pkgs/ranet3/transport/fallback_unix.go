@@ -62,12 +62,12 @@ func (f *pinFallback) arrival(control []byte) []byte {
 	return control
 }
 
-// unpinned logs and records that sends to ep left the address its datagram arrived on, after the kernel refused it with err
+// unpinned logs and records that sends to ep left the address its datagram arrived on, after a send from it was refused with err
 func unpinned(events func(string, ...slog.Attr), ep Endpoint, err error) {
 	fellBack(events, ep, "transport.endpoint.unpinned", "transport stopped sending to an endpoint from the address its datagram arrived on", err)
 }
 
-// fellBack logs and records a fallback a send to ep took after the kernel refused it with err
+// fellBack logs and records a fallback a send to ep took after it was refused with err
 func fellBack(events func(string, ...slog.Attr), ep Endpoint, kind, message string, err error) {
 	errno, _ := errors.AsType[unix.Errno](err)
 	attrs := []slog.Attr{slog.String("endpoint", ep.String()), slog.String("errno", unix.ErrnoName(errno))}

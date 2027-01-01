@@ -44,9 +44,9 @@ import (
 // The kernel keeps the route a socket cached for an address whatever
 // interface a later send to it names, in_pcbladdr in bsd/netinet/in_pcb.c and
 // selectroute in bsd/netinet6/in6_src.c, so the shared socket releases that
-// route whenever a send names another interface than the last send did. The
-// second is the address and interface each datagram reached, and the third its
-// outer ECN field.
+// route whenever a send names another interface than the last send did, but for
+// the one releaseRoute names. The second is the address and interface each
+// datagram reached, and the third its outer ECN field.
 //
 // darwin has neither recvmmsg nor UDP segmentation, so the batching the linux
 // backend is built around has nothing to stand on here.
@@ -83,7 +83,10 @@ type pinHolder struct {
 	generation uint64
 	index      int
 	// ambiguous is whether another interface holds the pin too and a send on the shared socket cannot say which, as an IPv4 one names none
-	ambiguous                   bool
+	ambiguous bool
+	// gone is whether a read of the host's addresses found the pin on no interface its Pair allows, set for the socket whose cached route releaseRoute keeps, since that route could still carry it
+	// it holds for that moment alone, so sendFrom reads again before it leaves a send out for it
+	gone                        bool
 	control, fragmentingControl []byte
 }
 
@@ -206,7 +209,7 @@ type darwinSocket struct {
 	ipv6 bool
 	// named is the key of the interface the shared socket's last send named
 	// a send stores its own key before it releases the cached route, and releases it again after its write where another key was stored since,
-	// so once no send is in flight the socket caches no route or one a send of the stored key took
+	// so once no send is in flight a socket whose routes releaseRoute releases caches no route or one a send of the stored key took
 	named atomic.Int64
 	// fragmenting counts the muxes letting this IPv4 socket's sends fragment
 	// it is stored under its bind's fragmentMu and loaded without the lock
@@ -562,10 +565,14 @@ var fragmentControl = func() []byte {
 }()
 
 // sendFrom sends one datagram to ep from its pin, and by the interface the selection names, from the kernel's choice of source,
-// where ep has no pin or once darwin refused it
+// where ep has no pin or once a send from it was refused
 func (b *darwinBind) sendFrom(socket *darwinSocket, packet []byte, ep *darwinEndpoint) error {
 	if ep.pin() == nil {
 		return b.sendSelected(socket, packet, ep)
+	}
+	// RFC 7296 section 2.11 has an answer leave from the address its request reached, which the host can hold again since it was found gone
+	if last := ep.holder.Load(); last != nil && last.gone {
+		ep.holder.CompareAndSwap(last, nil)
 	}
 	pin, err := b.pinFor(ep)
 	if err != nil {
@@ -574,8 +581,11 @@ func (b *darwinBind) sendFrom(socket *darwinSocket, packet []byte, ep *darwinEnd
 	if pin.ambiguous && ep.named != 0 {
 		return fmt.Errorf("%w: other interfaces than %d hold %s too, and this socket names none", ErrSourceRefused, ep.named, ep.source)
 	}
-	control := ep.carried(pin.control, pin.fragmentingControl)
-	refused := b.writeNaming(socket, packet, ep, control, pin.key())
+	var refused error = unix.EADDRNOTAVAIL
+	if !pin.gone {
+		control := ep.carried(pin.control, pin.fragmentingControl)
+		refused = b.writeNaming(socket, packet, ep, control, pin.key())
+	}
 	if refused == nil || !unpinnable(refused) {
 		return refused
 	}
@@ -629,12 +639,21 @@ func (b *darwinBind) beforeWrite(socket *darwinSocket, key int64) error {
 		return nil
 	}
 	socket.named.Store(key)
-	return b.dropRoute(socket)
+	return b.releaseRoute(socket)
 }
 
 // afterWrite releases the route a write naming key may have cached where another send stored its key since
 func (b *darwinBind) afterWrite(socket *darwinSocket, key int64) error {
 	if socket.named.Load() == key {
+		return nil
+	}
+	return b.releaseRoute(socket)
+}
+
+// releaseRoute releases the route the shared socket caches, and keeps the IPv4 one's on a hub with no selection,
+// where a shared IPv4 socket answers EHOSTUNREACH once IP_BOUND_IF is cleared to 0
+func (b *darwinBind) releaseRoute(socket *darwinSocket) error {
+	if b.selection == nil && !socket.ipv6 {
 		return nil
 	}
 	return b.dropRoute(socket)
@@ -713,6 +732,8 @@ func (b *darwinBind) pinInterface(ep *darwinEndpoint) int {
 // a read of the host's addresses that fails keys the send apart, which leaves the pin to the kernel's own check, and is not kept, so the next send reads them again
 // a pin whose Pair names an interface that does not hold it goes as one no interface holds, and pinFor refuses its sends
 // on a hub with no selection such a pin is looked up at each ask, since no generation tells when it moved
+// any other's holder is kept there, so an IPv4 pin whose address goes after its look can still leave by a route releaseRoute kept,
+// until the host's routes change or the session's liveness check ends it
 func (b *darwinBind) pinned(ep *darwinEndpoint) *pinHolder {
 	var generation uint64
 	if b.selection != nil {
@@ -733,7 +754,7 @@ func (b *darwinBind) pinned(ep *darwinEndpoint) *pinHolder {
 			}
 		}
 	}
-	pin := &pinHolder{generation: generation, index: ep.index, control: ep.control, fragmentingControl: ep.fragmentingControl}
+	pin := &pinHolder{generation: generation, index: ep.index, gone: b.selection == nil && ep.source.Is4(), control: ep.control, fragmentingControl: ep.fragmentingControl}
 	ep.holder.Store(pin)
 	return pin
 }
