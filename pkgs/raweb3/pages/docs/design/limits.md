@@ -1821,7 +1821,11 @@ routes over each.
   with a peer at one, in the same address family. Without such a peer, only the
   node that asks can use a public address, and only one on a link of its own.
   Two nodes stay on their other path where either has none to use, or is behind
-  a NAT that gives its host another port toward each address.
+  a NAT that gives its host another port toward each address. Two hosts behind
+  one NAT that share no link need it to pass a datagram for its own public
+  address back in, as
+  [RFC 4787 section 6](https://www.rfc-editor.org/rfc/rfc4787.html#section-6)
+  asks, and stay on their other path where it does not.
 - A public IPv4 address that the host holds itself is used where it stands on
   the interface its packets leave by or, on Linux, on the loopback. One on any
   other interface, such as a dummy one, leads to no session.
