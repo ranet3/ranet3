@@ -264,6 +264,22 @@ type ExitStatus struct {
 // hostScoper excludes Linux's host-scoped addresses without removing them from ownership reconciliation.
 type hostScoper interface{ hostScoped(netip.Prefix) bool }
 
+// unaddressed is each family of which held has no address inside the overlay,
+// whoever assigned it, a host-scoped one on Linux aside
+func (r *Reconciler) unaddressed(held []netip.Prefix) []Family {
+	var out []Family
+	scopes, scoped := r.plat.(hostScoper)
+	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
+		inOverlay := func(address netip.Prefix) bool {
+			return familyOf(address.Addr()) == family && (!scoped || !scopes.hostScoped(address)) && schema.InsideOverlay(netip.PrefixFrom(address.Addr(), address.Addr().BitLen()), r.rt.Overlay)
+		}
+		if !slices.ContainsFunc(held, inOverlay) {
+			out = append(out, family)
+		}
+	}
+	return out
+}
+
 // exitPass returns no status without a mode. Only addresses inside the
 // overlay count, whoever assigned them, except host-scoped addresses on Linux.
 func (r *Reconciler) exitPass(held []netip.Prefix, snapshot []sadr.Route[*netstack.Peer], read passNetwork) (exitView, *ExitStatus) {
@@ -273,16 +289,7 @@ func (r *Reconciler) exitPass(held []netip.Prefix, snapshot []sadr.Route[*netsta
 	}
 	network := read.network
 	forwarded, skipped := expandForward(mode.Forward, r.rt.Interface, network)
-	status := &ExitStatus{Forwarded: forwarded, Skipped: skipped}
-	scopes, scoped := r.plat.(hostScoper)
-	for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
-		inOverlay := func(address netip.Prefix) bool {
-			return familyOf(address.Addr()) == family && (!scoped || !scopes.hostScoped(address)) && schema.InsideOverlay(netip.PrefixFrom(address.Addr(), address.Addr().BitLen()), r.rt.Overlay)
-		}
-		if !slices.ContainsFunc(held, inOverlay) {
-			status.Unaddressed = append(status.Unaddressed, family)
-		}
-	}
+	status := &ExitStatus{Forwarded: forwarded, Skipped: skipped, Unaddressed: r.unaddressed(held)}
 	view := exitView{on: true, network: network, forwarded: forwarded, unaddressed: status.Unaddressed, fallback: mode.Refuses(), lan: SchemaPrefixes(mode.LAN),
 		carved: read.carved, table: tableDestinations(snapshot), anExit: r.exit()}
 	return view, status

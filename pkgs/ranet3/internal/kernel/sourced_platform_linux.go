@@ -71,6 +71,13 @@ func (p *netlinkPlatform) sourcedRouteView(id schema.TableID) netlinkPlatform {
 	return netlinkPlatform{table: Table{ID: id, Proto: p.table.Proto}, index: p.index, conn: p.conn}
 }
 
+// inTable is a view of another table on the reconciler's socket, which the
+// caller keeps, since it holds the routes it has warned of
+func (p *netlinkPlatform) inTable(id schema.TableID) routeTable {
+	view := p.sourcedRouteView(id)
+	return &view
+}
+
 // SourcedRoutes reads both families and every protocol in the second table.
 // Even an unrelated object there is foreign to this reconciler's mirror, and
 // so is a route the mirror could not have written exactly or one meeting no

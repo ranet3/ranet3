@@ -651,8 +651,10 @@ func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
 	}
 }
 
-// The reader counts the routes of main that go ahead of an exit's default, halves of the default among them
-func TestReaderCountsTheRoutesLongerThanADefault(t *testing.T) {
+// The reader counts the routes of main that take a part of what a route for a prefix would carry, halves of the default among them, and
+// names the longest that takes all of it. The default takes none, and neither does a route from one source alone or a throw. Where the
+// default of lowest metric refuses, it takes all.
+func TestReaderTellsWhatMainTakesOfAPrefix(t *testing.T) {
 	route := func(table uint32, destination string) netlink.Message {
 		body := hostRouteMessage(table, 2, prefix(destination), netip.Addr{})
 		if prefix(destination).Addr().Is6() {
@@ -660,15 +662,43 @@ func TestReaderCountsTheRoutesLongerThanADefault(t *testing.T) {
 		}
 		return netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
 	}
+	sourced := route(unix.RT_TABLE_MAIN, "2001:db8:d::/48")
+	sourced.Data[2] = 64
+	over, inside := route(unix.RT_TABLE_MAIN, "2001:db8:b::/48"), route(unix.RT_TABLE_MAIN, "198.51.100.0/26")
+	over.Data[7], inside.Data[7] = unix.RTN_THROW, unix.RTN_THROW
 	dump := []netlink.Message{
-		route(unix.RT_TABLE_MAIN, "0.0.0.0/0"), route(unix.RT_TABLE_MAIN, "0.0.0.0/1"), route(unix.RT_TABLE_MAIN, "198.51.100.0/24"),
+		route(unix.RT_TABLE_MAIN, "0.0.0.0/0"), route(unix.RT_TABLE_MAIN, "128.0.0.0/1"), route(unix.RT_TABLE_MAIN, "198.51.100.0/24"),
 		route(unix.RT_TABLE_MAIN, "198.51.100.128/25"), route(unix.RT_TABLE_MAIN, "169.254.0.0/16"), route(200, "203.0.113.0/24"),
 		route(unix.RT_TABLE_MAIN, "::/0"), route(unix.RT_TABLE_MAIN, "2001:db8:a::/64"), route(unix.RT_TABLE_MAIN, "fe80::/64"),
-		route(unix.RT_TABLE_MAIN, "ff00::/8"),
+		route(unix.RT_TABLE_MAIN, "ff00::/8"), sourced, over, inside,
 	}
-	for family, want := range map[uint8]int{unix.AF_INET: 3, unix.AF_INET6: 1} {
-		if got := longerRoutes(dump, family); got != want {
-			t.Errorf("main holds %d routes of family %d longer than /0, want %d", got, family, want)
+	for _, c := range []struct {
+		within string
+		inside int
+		over   netip.Prefix
+	}{
+		{"0.0.0.0/0", 3, netip.Prefix{}}, {"198.51.100.0/24", 1, prefix("198.51.100.0/24")}, {"198.51.100.0/25", 0, prefix("198.51.100.0/24")},
+		{"198.51.100.192/26", 0, prefix("198.51.100.128/25")}, {"203.0.113.0/24", 0, prefix("128.0.0.0/1")},
+		{"::/0", 2, netip.Prefix{}}, {"2001:db8::/32", 2, netip.Prefix{}}, {"2001:db8:a::/64", 0, prefix("2001:db8:a::/64")},
+		{"2001:db8:b::/48", 0, netip.Prefix{}}, {"2001:db8:d::/48", 0, netip.Prefix{}},
+	} {
+		within, family := prefix(c.within), uint8(unix.AF_INET)
+		if within.Addr().Is6() {
+			family = unix.AF_INET6
+		}
+		if got, want := mainRoutes(dump, family, within), (MainRoutes{Over: c.over, Inside: c.inside}); got != want {
+			t.Errorf("main takes %+v of %s, want %+v", got, within, want)
+		}
+	}
+	for _, kind := range []uint8{unix.RTN_UNREACHABLE, unix.RTN_BLACKHOLE, unix.RTN_PROHIBIT} {
+		refusing := defaultMessage(1, netip.Addr{}, kind, 100)
+		for metric, want := range map[uint32]MainRoutes{50: {}, 200: {Over: prefix("0.0.0.0/0")}} {
+			leaving := defaultMessage(2, netip.MustParseAddr("198.51.100.1"), unix.RTN_UNICAST, metric)
+			for _, dump := range [][]netlink.Message{{refusing, leaving}, {leaving, refusing}} {
+				if got := mainRoutes(dump, unix.AF_INET, prefix("203.0.113.0/24")); got != want {
+					t.Errorf("a default of kind %d and metric 100 beside one of metric %d that leaves takes %+v, want %+v", kind, metric, got, want)
+				}
+			}
 		}
 	}
 }

@@ -24,7 +24,7 @@ type DefaultRoute struct {
 // family that are ready to send from, an IPv6 address still proving itself unique or found not to be left out
 // on Linux an IPv4 point-to-point address is a host and its far end's network a peer (upAddresses), and on darwin, where XNU routes an IPv4
 // address on a point-to-point or loopback link as a host and its far end as a host, both are hosts (hostLinks)
-// Longer counts main's routes longer than /0 on Linux (longerRoutes) as of the last read, and a change of it alone signals nothing, since no
+// Longer counts main's routes longer than /0 on Linux (mainRoutes) as of the last read, and a change of it alone signals nothing, since no
 // path moves by it and main may hold a full table
 type NetworkFamily struct {
 	Default   DefaultRoute

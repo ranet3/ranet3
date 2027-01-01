@@ -149,6 +149,12 @@ func TestRuleRoundTripsThroughItsOwnEncoding(t *testing.T) {
 			action: actionGoto, target: priorityMeshEnd, Priority: priorityHostPastMesh},
 		"a protocol from no source": {Family: FamilyIPv4, From: schema.MustPrefix("0.0.0.0/32"), IIF: "lo",
 			flow: Flow{Proto: protocolTCP}, Table: 200, Priority: priorityCatchAll},
+		"a captured entry's goto": {Family: FamilyIPv4, To: schema.MustPrefix("203.0.113.0/24"), IIF: "lo",
+			flow: Flow{Proto: protocolTCP, Sport: Ports{1, 32767}}, action: actionGoto, target: priorityCapturedEnd, Priority: priorityCapturedPast},
+		"a captured entry's ports": {Family: FamilyIPv4, To: schema.MustPrefix("203.0.113.0/24"), From: schema.MustPrefix("0.0.0.0/32"), IIF: "lo",
+			flow: Flow{Proto: protocolUDP, Sport: Ports{32768, 60999}}, Table: 202, Priority: priorityCapturedUnsourced},
+		"a captured entry's source": {Family: FamilyIPv6, To: schema.MustPrefix("2001:db8:c::/48"), From: schema.MustPrefix("3fff:b::7/128"), IIF: "lo",
+			Table: 202, Priority: priorityCapturedOwn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn.replies = []netlink.Message{{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)}}
@@ -209,11 +215,14 @@ func TestRuleThatSelectsByAFlowIsOwnedOnlyWhereOneIsWritten(t *testing.T) {
 	plat, _ := writePlatform(t)
 	flow := Flow{Proto: protocolTCP, Sport: Ports{32768, 60999}}
 	for _, priority := range []uint32{
-		priorityUnderlayPastMesh, priorityUplinkSource, priorityMain, priorityMesh, priorityHostPastMesh, priorityOwn,
+		priorityUnderlayPastMesh, priorityUplinkSource, priorityMain, priorityMesh, priorityCapturedPast, priorityCapturedOwn,
+		priorityCapturedForeign, priorityCapturedUnsourced, priorityCapturedEnd, priorityHostPastMesh, priorityOwn,
 		priorityLinkSource, priorityCatchAll, priorityOwnPastMesh, priorityRefused, priorityMeshEnd,
 	} {
 		rule := Rule{Family: FamilyIPv4, IIF: "lo", flow: flow, Table: 200, Priority: priority}
-		want := slices.Contains([]uint32{priorityHostPastMesh, priorityOwn, priorityCatchAll}, priority)
+		want := slices.Contains([]uint32{
+			priorityCapturedPast, priorityCapturedOwn, priorityCapturedUnsourced, priorityHostPastMesh, priorityOwn, priorityCatchAll,
+		}, priority)
 		if got, ok := plat.decodeRule(netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)}); ok != want || ok && got != rule {
 			t.Errorf("%s reads back as %s, owned %v, want owned %v", rule, got, ok, want)
 		}

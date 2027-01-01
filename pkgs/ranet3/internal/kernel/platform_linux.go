@@ -114,6 +114,7 @@ var (
 	_ hostScoper  = (*netlinkPlatform)(nil)
 	_ looker      = (*netlinkPlatform)(nil)
 	_ sourcer     = (*netlinkPlatform)(nil)
+	_ tabler      = (*netlinkPlatform)(nil)
 )
 
 func (p *netlinkPlatform) lookups(reads []RouteRead) ([]BatchAnswer, error) {
@@ -125,6 +126,9 @@ func RefuseExitMode(ExitMode) error { return nil }
 
 // RefuseSourced permits the Linux key. Run installs its rules and mirror.
 func RefuseSourced(Table) error { return nil }
+
+// RefuseCaptured is nil here, where the reconciler's policy rules lead the entries
+func RefuseCaptured([]CapturedEntry) error { return nil }
 
 // RefuseFallback is nil here, where the kill switch's chains carry
 // fallback = "none"

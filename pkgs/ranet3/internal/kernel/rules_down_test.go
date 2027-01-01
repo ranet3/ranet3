@@ -2178,6 +2178,8 @@ func TestStartOrderHoldsEveryDerivedPriority(t *testing.T) {
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, own: own, lan: own},
 		{on: true, network: links, forwarded: []string{"eth1"}, fallback: true, unaddressed: []Family{FamilyIPv4, FamilyIPv6}},
 		{on: true, network: links, anExit: true, ports: Ports{32768, 60999}},
+		{captured: []CapturedEntry{{To: prefix("2001:db8:c::/48")}}, steer: DefaultTable + 2},
+		{anExit: true, ports: Ports{32768, 60999}, captured: []CapturedEntry{{To: prefix("2001:db8:c::/48")}}, steer: DefaultTable + 2},
 	} {
 		for _, rule := range derivedRules(DefaultTable, downOverlay, assigned, exit) {
 			seen[rule.Priority] = true

@@ -21,6 +21,8 @@ type ruleView struct {
 	r     *Reconciler
 	rules []Rule
 	errs  []error
+	// entryErrs is the errors of rules of captured entries, apart from errs since no exit waits for them
+	entryErrs []error
 	// failed says a write of this pass failed, and broken that a reread after it
 	// failed too, so the pass knows nothing more and writes nothing more
 	failed, broken bool
@@ -55,9 +57,18 @@ func (v *ruleView) reread() {
 	}
 }
 
-// fault records the failed write and rereads the rules
-func (v *ruleView) fault(err error) {
-	v.errs = append(v.errs, err)
+// note records what went wrong with rule
+func (v *ruleView) note(rule Rule, err error) {
+	if isCapturedRule(rule) {
+		v.entryErrs = append(v.entryErrs, err)
+	} else {
+		v.errs = append(v.errs, err)
+	}
+}
+
+// fault records the failed write of rule and rereads the rules
+func (v *ruleView) fault(rule Rule, err error) {
+	v.note(rule, err)
 	v.failed = true
 	v.reread()
 }
@@ -69,8 +80,8 @@ func (v *ruleView) take() error {
 	return errors.Join(errs...)
 }
 
-// add adds rule where the view lacks it, reporting whether the view holds it after. A lookup an exit writes for its own flows waits
-// for the rules ahead of it that keep every other flow on main (restsOn).
+// add adds rule where the view lacks it, reporting whether the view holds it after. A lookup an exit writes for its own flows and one
+// of a captured entry wait for the rules ahead of them that take every other send past them (restsOn).
 func (v *ruleView) add(rule Rule) bool {
 	if v.broken {
 		return false
@@ -79,18 +90,23 @@ func (v *ruleView) add(rule Rule) bool {
 		return true
 	}
 	if derived := v.r.derived.Load(); derived != nil {
-		if missing := slices.DeleteFunc(restsOn(rule, *derived), v.has); len(missing) > 0 {
-			v.errs = append(v.errs, fmt.Errorf("add rule %s: it waits for %s", rule, ruleNames(missing)))
+		if missing := v.misses(rule, *derived); len(missing) > 0 {
+			v.note(rule, fmt.Errorf("add rule %s: it waits for %s", rule, ruleNames(missing)))
 			return false
 		}
 	}
 	if err := v.r.rules.AddRule(rule); err != nil {
-		v.fault(fmt.Errorf("add rule %s: %w", rule, err))
+		v.fault(rule, fmt.Errorf("add rule %s: %w", rule, err))
 		return !v.broken && v.has(rule)
 	}
 	v.rules = append(v.rules, rule)
 	v.added++
 	return true
+}
+
+// misses is each rule of ruleSet that rule rests on (restsOn) and the view lacks
+func (v *ruleView) misses(rule Rule, ruleSet []Rule) []Rule {
+	return slices.DeleteFunc(restsOn(rule, ruleSet), v.has)
 }
 
 // stands adds rule where the view lacks it, reporting whether the pass knows it stands after: where the pass could not list the
@@ -115,7 +131,7 @@ func (v *ruleView) del(rule Rule) bool {
 			break
 		}
 		if err := v.r.rules.DelRule(rule); err != nil {
-			v.fault(fmt.Errorf("delete rule %s: %w", rule, err))
+			v.fault(rule, fmt.Errorf("delete rule %s: %w", rule, err))
 			break
 		}
 		v.removed++
@@ -131,6 +147,7 @@ func (v *ruleView) del(rule Rule) bool {
 // delete it rereads the rules before deciding what else to delete or add, since a kernel delete may match another rule.
 // A delete that changes no rule is tried only once per pass, then reported as an error.
 func (v *ruleView) prune(keep func(Rule) bool) bool {
+	noted := func() int { return len(v.errs) + len(v.entryErrs) }
 	var tried map[Rule]bool
 	for !v.broken {
 		var next Rule
@@ -145,7 +162,7 @@ func (v *ruleView) prune(keep func(Rule) bool) bool {
 			if !v.broken {
 				for _, rule := range v.rules {
 					if !isDownRule(rule) && !keep(rule) {
-						v.errs = append(v.errs, fmt.Errorf("prune rule %s: still present after delete attempts", rule))
+						v.note(rule, fmt.Errorf("prune rule %s: still present after delete attempts", rule))
 						v.failed = true
 						break
 					}
@@ -154,13 +171,13 @@ func (v *ruleView) prune(keep func(Rule) bool) bool {
 			break
 		}
 		before := slices.Clone(v.rules)
-		removed, errs := v.removed, len(v.errs)
+		removed, errs := v.removed, noted()
 		v.del(next)
-		if v.removed != removed && len(v.errs) == errs {
+		if v.removed != removed && noted() == errs {
 			v.reread()
 		}
 		if slices.Equal(before, v.rules) {
-			if len(v.errs) == errs {
+			if noted() == errs {
 				v.removed = removed
 			}
 			if tried == nil {
@@ -270,8 +287,34 @@ func (v *ruleView) narrow(ruleSet []Rule) bool {
 		if rule.Priority != priorityOwn && rule.Priority != priorityCatchAll {
 			return true
 		}
-		return slices.Contains(ruleSet, rule) &&
-			!slices.ContainsFunc(restsOn(rule, ruleSet), func(ahead Rule) bool { return !v.has(ahead) })
+		return slices.Contains(ruleSet, rule) && len(v.misses(rule, ruleSet)) == 0
+	})
+}
+
+// settle deletes what ruleSet does not hold but the down rules, and each lookup that stands without a rule it rests on (restsOn). What
+// another rule of a captured entry has yet to take over stays (awaited).
+func (v *ruleView) settle(ruleSet []Rule) {
+	v.prune(func(rule Rule) bool {
+		return len(v.misses(rule, ruleSet)) == 0 && (slices.Contains(ruleSet, rule) || v.awaited(rule, ruleSet))
+	})
+}
+
+// awaited reports whether rule, which ruleSet lacks, is a lookup of a captured entry that meets one of ruleSet the view lacks, or a goto
+// ahead of such a lookup. So a send that both would lead into the tun goes on into it while the kernel refuses the new one.
+func (v *ruleView) awaited(rule Rule, ruleSet []Rule) bool {
+	if !isCapturedRule(rule) {
+		return false
+	}
+	if rule.action == actionGoto {
+		return slices.ContainsFunc(v.rules, func(behind Rule) bool {
+			return behind.action == actionLookup && behind.Family == rule.Family && behind.To == rule.To &&
+				!slices.Contains(ruleSet, behind) && v.awaited(behind, ruleSet)
+		})
+	}
+	meets := func(a, b schema.Prefix) bool { return a == b || a.Overlaps(b.Prefix) }
+	return slices.ContainsFunc(ruleSet, func(next Rule) bool {
+		return next.Family == rule.Family && next.Priority == rule.Priority && next.action == rule.action && next.flow == rule.flow &&
+			meets(next.To, rule.To) && meets(next.From, rule.From) && !v.has(next)
 	})
 }
 
@@ -511,6 +554,11 @@ var startOrder = []struct {
 	{priorityLinkSource, stepFirst, false},
 	{priorityOwnPastMesh, stepFirst, false},
 	{priorityMesh, stepLate, false},
+	{priorityCapturedEnd, stepLate, false},
+	{priorityCapturedPast, stepLate, false},
+	{priorityCapturedForeign, stepLate, false},
+	{priorityCapturedOwn, stepLate, false},
+	{priorityCapturedUnsourced, stepLate, false},
 	{priorityOwn, stepLate, false},
 	{priorityCatchAll, stepLate, false},
 	{priorityRefused, stepLate, true},
@@ -560,19 +608,34 @@ func (r *Reconciler) applyRulesDown(v *ruleView, ruleSet []Rule) bool {
 	return r.stage(v, ruleSet, refusing) && r.releaseRules(v, ruleSet, refusing)
 }
 
-// converge deletes every rule of the view ruleSet does not hold but the down rules and adds what ruleSet holds that the view lacks
+// converge deletes what ruleSet does not hold (settle) and adds what ruleSet holds that the view lacks, the rules of captured entries
+// ahead of the deletes (addCaptured)
 func (r *Reconciler) converge(v *ruleView, ruleSet []Rule) {
-	v.prune(func(rule Rule) bool { return slices.Contains(ruleSet, rule) })
+	addCaptured(v, ruleSet)
+	v.settle(ruleSet)
 	for _, rule := range ruleSet {
 		v.add(rule)
 	}
 }
 
-// owe brings a running node's rules to ruleSet beside the down rules left: what ruleSet does not hold out, the rules a start
-// brings in before its commit point in, the down rules out (dropDownSet), and the rest of ruleSet in, in the release's order. Each
-// write that fails stays owed and the next pass writes it again, and nothing of the running set is taken down.
+// addCaptured adds the rules of captured entries the view lacks. Ahead of a prune, it leaves no moment in which a send that an old rule
+// and a new one lead into the tun meets neither, as where a reload widens an entry. A lookup that still lacks a rule of every node it
+// rests on goes in behind that one, with the rest.
+func addCaptured(v *ruleView, ruleSet []Rule) {
+	for _, rule := range ruleSet {
+		if isCapturedRule(rule) && len(v.misses(rule, ruleSet)) == 0 {
+			v.add(rule)
+		}
+	}
+}
+
+// owe brings a running node's rules to ruleSet beside the down rules left: those of captured entries in (addCaptured), what ruleSet
+// does not hold out (settle), the rules a start brings in before its commit point in, the down rules out (dropDownSet), and the rest
+// of ruleSet in, in the release's order. Each write that fails stays owed and the next pass writes it again, and nothing of the
+// running set is taken down but a lookup without a rule it rests on.
 func (r *Reconciler) owe(v *ruleView, ruleSet []Rule, refusing bool) bool {
-	v.prune(func(rule Rule) bool { return slices.Contains(ruleSet, rule) })
+	addCaptured(v, ruleSet)
+	v.settle(ruleSet)
 	for _, rule := range ruleSet {
 		if stepOf(rule.Priority, refusing) != stepLate {
 			v.add(rule)
