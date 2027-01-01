@@ -289,6 +289,43 @@ func TestNextEndedPassTellsThatMainsDefaultCanLeave(t *testing.T) {
 	}
 }
 
+// keepingKernel is endingKernel that fails the delete of 5405 and 5435 while keeps
+type keepingKernel struct {
+	*endingKernel
+	keeps bool
+}
+
+func (k *keepingKernel) DelRule(rule Rule) error {
+	if k.keeps && isSourceRule(rule) {
+		return errors.New("the delete of the rule fails for the test")
+	}
+	return k.endingKernel.DelRule(rule)
+}
+
+// Where the chains go on not holding with the same fault, the log tells once that the uplink's addresses no longer reach main's default,
+// since a pass that deletes 5405 and 5435 behind one that could not
+func TestNextEndedPassTellsThatTheUplinkSourcesWent(t *testing.T) {
+	const reach = "a rule at 5405 or 5435 stands"
+	r, k := endedHarness(t, endsAtProtection)
+	keeping := &keepingKernel{endingKernel: &endingKernel{managedKernel: k, end: endsAtProtection}, keeps: true}
+	r.use(keeping)
+	k.spoiled = "its set lan4 holds { }"
+	said := logged(t)
+	first := endPass(t, r)
+	if !uplinkSources(k.fakeKernel) || strings.Count(said.String(), reach) != 1 || strings.Contains(said.String(), fakeTableForm.unheld) {
+		t.Fatalf("setup: the pass that cannot delete 5405 and 5435 left them %v and said\n%s", uplinkSources(k.fakeKernel), said)
+	}
+	keeping.keeps = false
+	for range 2 {
+		if next := endPass(t, r); uplinkSources(k.fakeKernel) || next.State != first.State || next.Fault != first.Fault {
+			t.Fatalf("setup: the switch reads %s with %q and 5405 or 5435 stand %v, want %s with %q as before and none", next.State, next.Fault, uplinkSources(k.fakeKernel), first.State, first.Fault)
+		}
+	}
+	if n := strings.Count(said.String(), fakeTableForm.unheld); n != 1 {
+		t.Errorf("the log tells %d times what main takes without 5405 and 5435, want once:\n%s", n, said)
+	}
+}
+
 // 5445 looks main up with its default, and a pass that ends at the protection of the key in force, or at the removal of one a refused reload
 // left, shows no refusal of its destinations, so the pass puts none back whose prefix meets one of them, and names and owes it. While a
 // reload that names others is on trial, that holds for those of the table it may go back to.
