@@ -54,11 +54,11 @@ var (
 	errUnmarked = &switchConflict{
 		why: "the kill switch that stands, " + tableForm.where + ", does not carry this version's mark, so an older version that wrote it may still run, " +
 			"and its chains and the rules at 5450 and 5445 stay as they are",
-		fix: "once no other instance runs, " + pastUnmarked(writersRules, tableForm.fix),
+		fix: "once no other instance runs, " + pastUnmarked(writersRules, tableForm.fix, DefaultProtocol),
 	}
 	errEnded = &switchConflict{
 		why: "the kill switch of an instance that has ended stands, " + tableForm.where + ", and this one leaves it to that instance's next start",
-		fix: "start RANet3 again, which takes the switch over or deletes it, or " + openByHand + rulesThenChains(writersRules, tableForm.fix),
+		fix: "start RANet3 again, which takes the switch over or deletes it, or " + openByHand + rulesThenChains(writersRules, tableForm.fix, DefaultProtocol),
 	}
 )
 

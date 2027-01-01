@@ -530,7 +530,7 @@ func TestStopThatCannotReadWhoManagesTheSwitchCallsItNobodys(t *testing.T) {
 				delete(k.rules, rule)
 			}
 			k.failClaim = unread
-			wants := []string{unread.Error(), "start RANet3 again, which takes the switch over", "or says why it leaves it", "since no rule of it stands: " + fakeTableForm.fix}
+			wants := []string{unread.Error(), "start RANet3 again, which takes the switch over", "or says why it leaves it", "since no rule of it stands under protocol 155: " + fakeTableForm.fix}
 			if sourced {
 				// the fake has no sourced part, so the withdrawal ends there
 				r.table.Sourced = &Sourced{To: prefixes(prefix("2001:db8:80::/48"))}

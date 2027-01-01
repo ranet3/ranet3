@@ -4205,7 +4205,7 @@ func (r *Reconciler) waysPastRefusal() []any {
 		if !left {
 			rules = ""
 		}
-		byHand = ", " + rulesThenChains(rules, r.sw.form().fix)
+		byHand = ", " + rulesThenChains(rules, r.sw.form().fix, r.table.Proto)
 	}
 	return []any{"detail", detail,
 		"fix", "remove the cause and start again, or start on a file without cap.table.sourced, which takes the switch over, " +
