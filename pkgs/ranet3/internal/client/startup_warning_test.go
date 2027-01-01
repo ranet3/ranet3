@@ -98,7 +98,7 @@ func TestWarnStartDirectEgress(t *testing.T) {
 	// the file asks for an exit the node does not take
 	const outranked = `level=INFO msg="the choice saved by ranet3 exit clear outranks cap.exit default, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (run ranet3 exit use default to follow the file)" default=auto`
 	// no command follows the file under a sourced key
-	const sourcedOutranked = `level=INFO msg="the choice saved by ranet3 exit clear outranks cap.exit default, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (to follow the file take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again)" default=auto`
+	const sourcedOutranked = `level=INFO msg="the choice saved by ranet3 exit clear outranks cap.exit default, host traffic leaves by its uplink, what it sends from an overlay address can leave by the exit the mesh selects, and fallback holds nothing until an exit is chosen (to follow the file take cap.exit out of the file and run ranet3 reload, which ends that choice and lets this host's traffic leave by its own uplink, then write the block with the default to take and run it again)" default=auto`
 	for _, test := range []struct {
 		name   string
 		cfg    *config.Config
