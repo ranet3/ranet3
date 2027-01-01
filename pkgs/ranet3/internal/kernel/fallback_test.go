@@ -342,7 +342,7 @@ func TestFallbackLeftIsNotTriedPastTheStop(t *testing.T) {
 
 // orphanedFix ends the fault the read of table inet ranet3 notes where it
 // outlived its owner under the persist flag
-const orphanedFix = "only nft delete table inet ranet3 clears another"
+const orphanedFix = "only deleting the table clears another, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet ranet3"
 
 // A write the kernel refuses over a fault the read found names both in the
 // pass's error, which errors.Is still reads as the refusal, and in the

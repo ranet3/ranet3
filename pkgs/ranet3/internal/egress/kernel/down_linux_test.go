@@ -1000,7 +1000,7 @@ func TestKernelExitDownNamesTheFlagOfItsTableMadeAgain(t *testing.T) {
 	// them to that package's tests.
 	const (
 		ownedFlags = "its table carries flags 0x6, "
-		orphaned   = "its table carries flags 0x4, where none are written and 0x1 is dormant, and only nft delete table inet " + nftables.Table + " clears another"
+		orphaned   = "its table carries flags 0x4, where none are written and 0x1 is dormant, and only deleting the table clears another, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet " + nftables.Table
 		readBack   = ", then the stopped rules read back other than written: "
 	)
 	stopping := "the translator is stopping: the host refused the stopped rules, which are not in place: " + orphaned + ", and " + emptied
