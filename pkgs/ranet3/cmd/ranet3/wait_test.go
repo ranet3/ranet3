@@ -39,11 +39,8 @@ const waitHeld = 2 * authPoll
 const controlBound = 32
 
 // pendingTries is how many connections a test leaves at the handover as a turn ends, since a select that may take one picks
-// it at even odds, and pendingHeld how long it leaves each before the turn ends
-const (
-	pendingTries = 200
-	pendingHeld  = 5 * time.Millisecond
-)
+// it at even odds
+const pendingTries = 200
 
 // acceptWithin is the connection listener's Accept takes, failing t where it takes none within daemonSettle
 func acceptWithin(t *testing.T, what string, listener net.Listener) net.Conn {
@@ -527,7 +524,7 @@ func TestHandoverTurnTakesNothingPastItsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(pendingHeld)
+		waitTill(t, "the handover's offer of the connection", offering)
 		ended := &turn{handover: h, ended: make(chan struct{})}
 		_ = ended.Close()
 		if c, err := ended.Accept(); err == nil {

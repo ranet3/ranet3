@@ -44,34 +44,37 @@ const stopWithin = 5 * time.Second
 func TestFirstSignalShutsDownAndTheSecondGivesUp(t *testing.T) {
 	for name, gap := range map[string]bool{"a burst of two": false, "one then another": true} {
 		t.Run(name, func(t *testing.T) {
-			signals := make(chan os.Signal, 2)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			forced := make(chan struct{})
-			go watchSignals(make(chan struct{}), signals, cancel, func() { close(forced) })
+			synctest.Test(t, func(t *testing.T) {
+				signals := make(chan os.Signal, 2)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				forced, done := make(chan struct{}), make(chan struct{})
+				defer close(done)
+				go watchSignals(done, signals, cancel, func() { close(forced) })
 
-			signals <- os.Interrupt
-			if gap {
-				select {
-				case <-ctx.Done():
-				case <-time.After(5 * time.Second):
-					t.Fatal("the first signal did not start the shutdown")
+				signals <- os.Interrupt
+				if gap {
+					synctest.Wait()
+					if ctx.Err() == nil {
+						t.Fatal("the first signal did not start the shutdown")
+					}
+					select {
+					case <-forced:
+						t.Fatal("the first signal gave up on the shutdown instead of starting it")
+					default:
+					}
 				}
+				signals <- os.Interrupt
+				synctest.Wait()
 				select {
 				case <-forced:
-					t.Fatal("the first signal gave up on the shutdown instead of starting it")
-				case <-time.After(50 * time.Millisecond):
+				default:
+					t.Fatal("the second signal was lost, so the shutdown runs to completion with nothing to interrupt it")
 				}
-			}
-			signals <- os.Interrupt
-			select {
-			case <-forced:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the second signal was lost, so the shutdown runs to completion with nothing to interrupt it")
-			}
-			if ctx.Err() == nil {
-				t.Error("the shutdown was never started")
-			}
+				if ctx.Err() == nil {
+					t.Error("the shutdown was never started")
+				}
+			})
 		})
 	}
 }
