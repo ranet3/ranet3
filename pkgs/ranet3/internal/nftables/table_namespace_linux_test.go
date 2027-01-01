@@ -489,9 +489,9 @@ const tablePersist = 0x4
 // for a table that outlived its owner under the persist flag, for one a socket
 // still open owns, and for one it owns under the persist flag
 const (
-	orphanedFix         = "only nft delete table inet " + Table + " clears another"
+	orphanedFix         = "only deleting the table clears another, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet " + Table
 	liveOwner           = "another program's open socket owns it until that program closes the socket or stops, which deletes the table"
-	livePersistentOwner = "another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until nft delete table inet " + Table
+	livePersistentOwner = "another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until someone deletes it, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet " + Table
 )
 
 // flaggedTable makes the table with flags through a socket of its own, which

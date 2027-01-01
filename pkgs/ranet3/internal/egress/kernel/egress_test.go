@@ -1580,7 +1580,7 @@ func TestRefusedStopNamesHowItsRulesReadBack(t *testing.T) {
 	if err := tr.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	const fault = "its table carries flags 0x4, where none are written and 0x1 is dormant, and only nft delete table inet ranet3 clears another"
+	const fault = "its table carries flags 0x4, where none are written and 0x1 is dormant, and only deleting the table clears another, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet ranet3"
 	be.faults, be.failStop = map[uint8]string{egress.FamilyIPv4: fault, egress.FamilyIPv6: fault}, true
 	held := be.specs()
 	taken, err := tr.stop()
@@ -1863,7 +1863,7 @@ func TestStopFaultNamesAHeldObjectAheadOfTheLines(t *testing.T) {
 		shared  = "its chain postrouting reads back at priority 0, where priority 99 was written"
 		held4   = "its set untranslated4 reads back with flags 0x0, where flags 0x4 were written, and chain other holds a rule using it, so it stays until that rule goes"
 		dormant = "its table carries flags 0x1, where none are written and 0x1 is dormant"
-		both    = "its table carries flags 0x5, where none are written and 0x1 is dormant, and only nft delete table inet ranet3 clears another"
+		both    = "its table carries flags 0x5, where none are written and 0x1 is dormant, and only deleting the table clears another, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet ranet3"
 		lines6  = "its chain forward6 holds the stopped lines after a line with no comment"
 		refill6 = "its set untranslated6 holds { 3fff::2 }, where { } was written"
 	)

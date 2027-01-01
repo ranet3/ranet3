@@ -361,15 +361,16 @@ func FlagFault(table string, flags uint32) string {
 	}
 	// NewTable clears a dormant flag in place and no other
 	fault := fmt.Sprintf("its table carries flags %#x, where none are written and 0x1 is dormant", flags)
+	// ahead of the command, since the kill switch's chains can stand in the table of any owner that reads this
+	deletion := "which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet " + table
 	switch {
 	// nf_tables refuses every other socket's change or delete of an owned table, and drops the flag, or without persist the table, with its socket
 	case flags&0x2 != 0 && flags&0x4 != 0:
-		fault += fmt.Sprintf(", and another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until nft delete table inet %s", table)
+		fault += ", and another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until someone deletes it, " + deletion
 	case flags&0x2 != 0:
 		fault += ", and another program's open socket owns it until that program closes the socket or stops, which deletes the table"
 	case flags&^unix.NFT_TABLE_F_DORMANT != 0:
-		// deleting the table, with every other owner's chains in it, clears any other flag
-		fault += fmt.Sprintf(", and only nft delete table inet %s clears another", table)
+		fault += ", and only deleting the table clears another, " + deletion
 	}
 	return fault
 }

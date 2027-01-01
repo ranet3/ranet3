@@ -656,7 +656,7 @@ func TestBorderRoundTripLeavesAnotherWritersChainInTheTable(t *testing.T) {
 // it
 const (
 	liveOwner           = "another program's open socket owns it until that program closes the socket or stops, which deletes the table"
-	livePersistentOwner = "another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until nft delete table inet " + nftables.Table
+	livePersistentOwner = "another program's open socket owns it until that program closes the socket or stops, after which its persist flag keeps it until someone deletes it, which takes every chain in it, those of a kill switch too, and can open the host: nft delete table inet " + nftables.Table
 )
 
 // A start over table inet ranet3 another socket flagged keeps the read's
