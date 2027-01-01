@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-12-31
+updated: 2027-01-01
 order: 10
 ---
 
@@ -1815,11 +1815,6 @@ routes over each.
 - An exchange goes only between 2 addresses that are each announced as an
   unsourced `/32` or `/128`. An address that lies only inside a wider announced
   prefix gets no direct session, whichever node asks.
-- A node gets no direct session with any other where its `link.endpoints` leaves
-  out the first endpoint with an `id` in its signed record and its first single
-  address in each family has no such route. With the first alone, only what this
-  node asks can lead to one, and with the second alone, only what the others
-  ask.
 - The half-open SA of an attempt on a link holds its place until the handshake
   ends. That of an exchange holds it until this node has counted the exchange
   under 1 of the first 2 limits or closed it.

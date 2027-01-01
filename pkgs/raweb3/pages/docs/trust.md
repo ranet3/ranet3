@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-27
+updated: 2027-01-01
 order: 38
 ---
 
@@ -708,8 +708,11 @@ that asks for it in IDr, as a RANet3 peer does unless its `auth.aliases.remote`
 names that endpoint by several IDs.
 
 The handshakes of a [direct session](routing.md#direct-sessions) do not compare
-families. Each end goes by the first endpoint with an `id` in its signed record,
-whatever the family of that endpoint and of the request.
+families. The initiator names an endpoint in IDr, and the responder answers as
+any endpoint with an `id` in its signed record. With no IDr it answers only
+where that record has 1 such endpoint, and refuses otherwise. RFC 7296 section
+1.2 has IDr optional and leaves the identity to the responder, so this refusal
+is a policy of RANet3 and no duty of the protocol.
 
 ## Key files
 

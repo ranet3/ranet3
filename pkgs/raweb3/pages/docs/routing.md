@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-31
+updated: 2027-01-01
 order: 45
 ---
 
@@ -271,14 +271,16 @@ A packet asks for a direct session where all of these hold:
 The node then opens an IKE SA to the other one between their overlay addresses,
 over the sessions that carry the traffic, so each node on the way forwards it
 without reading it. The two prove themselves to each other in it before either
-names an address. Here and on the link each goes by the first endpoint with an
-`id` in its signed record, so a node whose `link.endpoints` leaves that one out
-answers no other node. The node that asks uses the first single address of the
-family in its own record. That address and the one it asks each have to be
-announced as an unsourced `/32` or `/128`. No direct session starts from or to
-an address that lies only inside a wider announced prefix. A node that answers
-no other one, and whose first single address in each family is not announced
-that way, gets no direct session with any node.
+names an address. Here and on the link the node that asks names each of the two
+by the first endpoint with an `id` in its signed record. The other one answers
+as any endpoint with an `id` in its own record, one that `link.endpoints` leaves
+out included.
+
+The address it asks has to be announced as an unsourced `/32` or `/128`. The
+node that asks sends from the first single address of that family in its own
+record that it announces the same way, and where it announces none it asks
+nothing in that family. An address that lies only inside a wider announced
+prefix counts at neither end.
 
 The node that asked then lists up to 4 of its addresses on links other hosts can
 share, those of its default route's interface first. An address where 2 attempts
