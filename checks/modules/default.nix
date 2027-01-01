@@ -413,7 +413,7 @@ let
           entry = { inherit to; };
           want = lib.optionalString mac (
             refusedAs "internal/client/capture.go"
-              "(config: this node is an exit .*)\", because, captured\\[0\\]\\.To\\)"
+              "(config: this node is an exit .*)\", because, captured\\[0]\\.To\\)"
               [
                 "cap.egress advertises 0.0.0.0/0"
                 to
