@@ -40,7 +40,7 @@ func endlessWait(c *Client) {
 	c.passes = func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }
 }
 
-func reloadEvents(t *testing.T, bus *events.Bus) <-chan control.Delivery {
+func reloadEvents(t testing.TB, bus *events.Bus) <-chan control.Delivery {
 	t.Helper()
 	_, following := bus.Subscribe(func(kind, _ string, _ []slog.Attr) bool { return kind == "daemon.reload" }, 0)
 	t.Cleanup(following.Close)

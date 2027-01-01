@@ -73,8 +73,9 @@ type pendingRig struct {
 	started bool
 }
 
-func newPendingRig(ht *hegel.T) *pendingRig {
-	t := ht.T
+// newPendingRig builds a case's node on t, whose cleanups close it as the case ends
+// a fixture that fails has to fail the test and not the case, since hegel runs a failed case again and drops the failure where it then passes
+func newPendingRig(ht *hegel.T, t *caseTB) *pendingRig {
 	r := &pendingRig{ht: ht, sweeps: [2]schema.Duration{schema.Duration(time.Minute), schema.Duration(2 * time.Minute)}, started: true}
 	c, path, _, bus := reloadOf(t, func(old *config.Config) { old.Cap.Table = &kernel.Table{Reconcile: r.sweeps[0]} })
 	r.c = c
@@ -85,7 +86,7 @@ func newPendingRig(ht *hegel.T) *pendingRig {
 		writeConfig(t, r.files[i], &next)
 	}
 	if err := c.SetStateDir(t.TempDir()); err != nil {
-		ht.Fatalf("%v", err)
+		t.Fatal(err)
 	}
 	c.SetReconciler(Reconciler{
 		Table: func(kernel.Table, []schema.Prefix, []netip.Prefix) (<-chan error, error) {
@@ -104,6 +105,8 @@ func newPendingRig(ht *hegel.T) *pendingRig {
 	})
 	spentWait(c)
 	r.following = reloadEvents(t, bus)
+	// a case that fails can leave its reload waiting, which the stop ends
+	t.Cleanup(func() { within(t, "the stop at the end of a case", c.BeginStop) })
 	return r
 }
 
@@ -150,7 +153,9 @@ func (r *pendingRig) check(model pendingModel) string {
 // the status shows the reload as pending, applied or refused, from its answer until the next reload starts
 func TestPendingReloadAndTheVerbsAgreeWithTheirModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		r := newPendingRig(ht)
+		tb := &caseTB{TB: ht.T}
+		defer tb.end()
+		r := newPendingRig(ht, tb)
 		var model pendingModel
 		var done []string
 		for range hegel.Draw(ht, pbt.Spanning(1, pendingSteps)) {
