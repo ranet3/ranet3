@@ -4464,6 +4464,41 @@ func testLocalRequestWaitsForTheOutstandingExchange(t *testing.T) {
 	}
 }
 
+// a request handed to Run loses its caller when the mux closes, and the next caller may queue its own before Run wakes, which ends Run all the same
+func TestRunEndsWhenTheMuxClosesBehindAHandedRequest(t *testing.T) {
+	// with one P Run wakes only once this goroutine waits, so the close and the next request come first each time
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	// the select of the next caller queues its request or finds the mux done, whichever it draws
+	for n := 0; n < 64 && !t.Failed(); n++ {
+		bubble.Run(testRunEndsWhenTheMuxClosesBehindAHandedRequest)(t)
+	}
+}
+
+func testRunEndsWhenTheMuxClosesBehindAHandedRequest(t *testing.T) {
+	s, _, _ := probedSession(t)
+	s.requests = make(chan *localRequest, 1)
+	ended := runSession(t, s)
+	synctest.Wait()
+	// as a caller hands its request over, which then returns at the close
+	s.requests <- &localRequest{exchange: INFORMATIONAL, result: make(chan requestResult, 1)}
+	if err := s.mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteIKE(); err == nil {
+		t.Fatal("a Delete on a closed mux was answered")
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, transport.ErrClosed) {
+			t.Errorf("Run ended with %v, want ErrClosed", err)
+		}
+	case <-time.After(answerBudget):
+		// room for the request Run holds, so that the bubble ends
+		<-s.requests
+		t.Fatal("Run did not end once its mux closed")
+	}
+}
+
 // sessions dialed and answered with no rekey retry configured back off from DefaultRetryFirst to DefaultRetryMax once they run
 func TestSessionsWithNoRetryConfiguredBackOffByTheDefaults(t *testing.T) {
 	bubble.Run(testSessionsWithNoRetryConfiguredBackOffByTheDefaults)(t)

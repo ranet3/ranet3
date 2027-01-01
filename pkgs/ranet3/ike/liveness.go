@@ -974,12 +974,17 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 			}
 			return err
 		// the top of the loop takes these two, and the cases wake it for them
-		// putting a value back never blocks, since each channel holds one element, this loop is its one reader and its one producer has no other value in flight
+		// putting a result back never blocks, since its channel holds one element, this loop is its one reader and its one producer has no other value in flight
 		case result := <-rekeyResult:
 			rekeyResult <- result
 			continue
+		// a caller waits for its request's answer before the next one queues, but none waits once the mux is done, so the next one's request may have the one place by then
+		// the request that finds no place has no caller left
 		case req := <-requests:
-			s.requests <- req
+			select {
+			case s.requests <- req:
+			case <-s.mux.Done():
+			}
 			continue
 		// a Child SA rekey that ended is settled at the top of the loop, where the close rule also reads whether one still runs and a scheduled rekey waiting for the slot falls due
 		case <-s.childRekeyEnded:
