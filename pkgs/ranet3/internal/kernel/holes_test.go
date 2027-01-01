@@ -47,6 +47,9 @@ func newFakeSelection(routes ...hostRoute) *fakeSelection {
 
 func (s *fakeSelection) Changed() <-chan struct{} { return s.changed }
 
+// Refresh reads nothing, since a test publishes each generation itself
+func (s *fakeSelection) Refresh() {}
+
 func (s *fakeSelection) table() hostTable {
 	s.mu.Lock()
 	defer s.mu.Unlock()

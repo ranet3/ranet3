@@ -24,6 +24,7 @@ type listingStepKernel struct {
 }
 
 func (*listingStepKernel) Changed() <-chan struct{}    { return nil }
+func (*listingStepKernel) Refresh()                    {}
 func (*listingStepKernel) holdOverlay([]schema.Prefix) {}
 
 func (k *listingStepKernel) table() hostTable {

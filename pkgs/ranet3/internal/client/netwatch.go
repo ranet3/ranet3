@@ -41,7 +41,8 @@ func openNetwork(host kernel.Host, mesh string, watcher kernel.Watcher) (network
 
 // followNetwork acts on each change of the host's network until ctx ends
 // the route reconciler is handed every change, since the rules of cap.exit follow the links, and the antispoof filter runs a pass for each, since its carve-outs do
-// when a default or an address moves, the hub counts the change first, so earlier answers no longer establish NAT and earlier questions cannot update the observation
+// when a default or an address moves, the underlay's selection reads the routes again first, so what is sent after the hub counts the change names no interface chosen before it, unless that read fails
+// the hub then counts the change, so earlier answers no longer establish NAT and earlier questions cannot update the observation
 // it then closes every socket connected to one peer, since each keeps a source the host may have lost or the route no longer picks
 // it counts once more after the closes, since a question sent during them may have left by such a socket
 // after that, the client asks each live session to prove its path, and every dialer comes round at once
@@ -67,6 +68,9 @@ func (c *Client) followNetwork(ctx context.Context) {
 			c.sessions.direct.networkChanged()
 			probed, woken := 0, 0
 			if slices.ContainsFunc(change.Families(), kernel.FamilyChange.PathMoved) {
+				if c.selection != nil {
+					c.selection.Refresh()
+				}
 				c.hub.NetworkChanged()
 				probed = len(c.sessions.matching("", true, c.sessions.startProbe))
 				dialers := c.matchingDialers("", true)

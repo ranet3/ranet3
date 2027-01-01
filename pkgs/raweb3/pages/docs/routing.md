@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-31
+updated: 2027-01-01
 order: 45
 ---
 
@@ -3350,7 +3350,9 @@ it by name takes the index the name had at its first answer, as
 [limits](design/limits.md#the-underlay-socket) gives. The daemon reads the
 routing table once at its start, reads it again 250 milliseconds after a
 change's first notification, and again after any that arrives later, so a
-datagram sent before that read names the interface the last read found. A
+datagram sent before that read names the interface the last read found. Once the
+network watch finds the default or an address moved, the daemon reads the table
+once more before it resets `NAT` and asks any session to prove its path. A
 notification is a route, address or link message of the routing socket or a
 kernel network event of a subclass that can move a link, the utun's own left
 out, the ones the network watch of [moving hosts](platforms.md#moving-hosts)
