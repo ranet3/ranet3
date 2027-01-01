@@ -964,9 +964,10 @@ func (r *Reconciler) waysOut(manager switchManager, rules string, unread bool) s
 
 // pastUnmarked gives an operator the two ways past chains no start takes, an older version's. The one that keeps the host closed deletes the
 // chains alone, since a 5450 for lo beside them goes on refusing the host's traffic of its family until the next start takes it over. Where
-// one is missing it has a gap, which it names ahead of the commands that open it. proto is rulesThenChains's.
+// one is missing, or the node is down, it has a gap, which it names ahead of the commands that open it. proto is rulesThenChains's.
 func pastUnmarked(rules, chains string, proto uint8) string {
-	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over. Until that start has written the switch, " +
+	return "where the kill switch is asked for, delete its chains alone and start RANet3 again, which takes the rules over, " +
+		"or on a node that is down deletes them and leaves the host open until ranet3 up. Until that start has written the switch, " +
 		"a rule at 5450 refuses only what reaches it in its own family, the host's own traffic where it names lo, and the rest leaves by the host's routes: " + chains +
 		". To open the host instead, " + rulesThenChains(rules, chains, proto)
 }
