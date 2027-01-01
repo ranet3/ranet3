@@ -690,8 +690,8 @@ func TestExitCommandsRefuseAndChangeNothing(t *testing.T) {
 // Under cap.table.sourced no command changes the exit, and a saved choice outranks the file's default. What the refusal and the status name instead
 // brings the node to another exit, from a choice in force and from one that is held.
 func TestSourcedNodeChangesItsExitByTwoReloads(t *testing.T) {
-	const way = "take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again"
-	const held = " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice, and the next one can write the block again."
+	const way = "take cap.exit out of the file and run ranet3 reload, which ends that choice and lets this host's traffic leave by its own uplink, then write the block with the default to take and run it again"
+	const held = " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice and lets the traffic leave by this host's own uplink, until another reload writes the block again."
 	for _, hold := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held %t", hold), func(t *testing.T) {
 			v := verbOf(t, publishExitOf("near", "none", "near", "far"))

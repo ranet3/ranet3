@@ -178,7 +178,7 @@ func mtuLeft(err, backErr error) error {
 
 // endsChoice is the way from a saved choice to the file's default under
 // cap.table.sourced, where no command takes one
-const endsChoice = "take cap.exit out of the file and run ranet3 reload, which ends that choice, then write the block with the default to take and run it again"
+const endsChoice = "take cap.exit out of the file and run ranet3 reload, which ends that choice and lets this host's traffic leave by its own uplink, then write the block with the default to take and run it again"
 
 // refuseExit requires reloadMu and refuses a node that has no exit to change.
 func (c *Client) refuseExit(cfg *config.Config, r Reconciler) error {

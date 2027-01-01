@@ -338,9 +338,11 @@ func ExitText(e ExitStatus) []string {
 		switch {
 		case e.Held == "":
 		case e.Sourced:
-			line += " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice, and the next one can write the block again."
-		default:
+			line += " Under cap.table.sourced no command changes that. A reload of a file without cap.exit ends the choice and lets the traffic leave by this host's own uplink, until another reload writes the block again."
+		case e.Fallback == "uplink":
 			line += " Run ranet3 exit use or ranet3 exit clear to choose again."
+		default:
+			line += " Run ranet3 exit use to choose again. For direct egress, which ends the kill switch and lets the traffic leave by this host's own uplink, run ranet3 exit clear."
 		}
 		add(line)
 	case e.off():
