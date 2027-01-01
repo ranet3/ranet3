@@ -4,7 +4,7 @@
 title: "Debugging a running node"
 description: "The debug tree: its paths, what it promises, its commands and how a view is added."
 created: 2026-10-04
-updated: 2026-12-31
+updated: 2027-01-01
 order: 30
 ---
 
@@ -40,27 +40,26 @@ the recorded events and then with each later event as the node records it. No
 answer of a debug path of the control socket but `probe` and `trace` carries key
 material. `probe` and `trace` return live results and are outside that promise.
 
-The daemon serves 17 debug paths:
+The daemon serves 16 debug paths:
 
-| Path                  | Commands                     |
-| --------------------- | ---------------------------- |
-| `/v0/debug/egress`    | `debug egress`               |
-| `/v0/debug/events`    | `debug events`, `debug wait` |
-| `/v0/debug/exit`      | `debug exit`                 |
-| `/v0/debug/discovery` | `debug discovery`            |
-| `/v0/debug/handoff`   | `debug handoff`              |
-| `/v0/debug/netmon`    | `debug netmon`               |
-| `/v0/debug/pmtu`      | `debug pmtu`                 |
-| `/v0/debug/probe`     | `debug probe`                |
-| `/v0/debug/route`     | `debug route`                |
-| `/v0/debug/rules`     | `debug rules`                |
-| `/v0/debug/runtime`   | `debug runtime`              |
-| `/v0/debug/nat`       | `debug nat`                  |
-| `/v0/debug/segments`  | `debug segments`             |
-| `/v0/debug/sender`    | `debug sender`               |
-| `/v0/debug/trust`     | `debug trust`                |
-| `/v0/debug/trace`     | `debug trace`                |
-| `/v0/debug/updown`    | `debug updown`               |
+| Path                 | Commands                     |
+| -------------------- | ---------------------------- |
+| `/v0/debug/egress`   | `debug egress`               |
+| `/v0/debug/events`   | `debug events`, `debug wait` |
+| `/v0/debug/exit`     | `debug exit`                 |
+| `/v0/debug/handoff`  | `debug handoff`              |
+| `/v0/debug/netmon`   | `debug netmon`               |
+| `/v0/debug/pmtu`     | `debug pmtu`                 |
+| `/v0/debug/probe`    | `debug probe`                |
+| `/v0/debug/route`    | `debug route`                |
+| `/v0/debug/rules`    | `debug rules`                |
+| `/v0/debug/runtime`  | `debug runtime`              |
+| `/v0/debug/nat`      | `debug nat`                  |
+| `/v0/debug/segments` | `debug segments`             |
+| `/v0/debug/sender`   | `debug sender`               |
+| `/v0/debug/trust`    | `debug trust`                |
+| `/v0/debug/trace`    | `debug trace`                |
+| `/v0/debug/updown`   | `debug updown`               |
 
 `/v0/debug/trust` and `debug trust` show only verified held snapshot facts:
 height, previous digest if present, payload digest, signing algorithm and
@@ -150,11 +149,6 @@ The duration flags take the
   the socket it read, the time, and the status, neighbors, routes, sessions,
   peers and metrics of the node. A read that did not answer is named with its
   error under `refused`, so a node that is half up still produces a report.
-- `debug discovery` shows whether [LAN discovery](../discovery.md) is on, why it
-  is closed when requested, a node that is down among the reasons, and each
-  eligible link's ordinary or sparse state, next query, sent and answered
-  counts, refusal counts by reason, suppressed refusal events and live entries.
-  No expired entry is shown.
 - `debug handoff` has a row for each
   [direct session](../routing.md#direct-sessions) and each attempt at one, and
   one for every other node that traffic of this host went to in the last minute
@@ -780,10 +774,6 @@ connections to the reads.
 | `antispoof.kept`                          | the sets left out the addresses of a route no learned entry asks for as two passes ended, or no longer left them out for it                                                                                                                                                                                                                                                                                                                                       |
 | `antispoof.toward`                        | a request changed the overlays the filter is asked to hold its none sets inside beside its own, as a reload moved the overlay around the reconciler's table or released it, recorded ahead of the pass that reads the request back                                                                                                                                                                                                                                |
 | `antispoof.pf`                            | on macOS, a pass took a new reference on pf where pf no longer listed the daemon's, turning pf back on where it was off                                                                                                                                                                                                                                                                                                                                           |
-| `discovery.changed`                       | discovery's enabled state or closed reason changed, as at `ranet3 down` and `ranet3 up` where `link.discover` is on, and at a reload that changes `link.discover` while the node is down                                                                                                                                                                                                                                                                          |
-| `discovery.learned`, `.expired`           | a live entry appeared or changed its address or port, or was removed by expiry, link change, trust change, disabling discovery or `ranet3 down`                                                                                                                                                                                                                                                                                                                   |
-| `discovery.sparse`                        | an eligible link entered or left sparse scheduling                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `discovery.skew`, `.refused`              | a received datagram was refused for its clock or another reason, at most 1 event per kind per link per 10 seconds, with a suppressed count per kind and the sender's clock ahead or behind                                                                                                                                                                                                                                                                        |
 | `network.changed`                         | the host's default, addresses or links moved, every session probed for the first two                                                                                                                                                                                                                                                                                                                                                                              |
 | `network.read`                            | the network watch's reads of the host began failing, or succeeded again                                                                                                                                                                                                                                                                                                                                                                                           |
 | `transport.underlay.selected`             | a peer's datagrams named their first interface, or another one                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -932,11 +922,6 @@ Each kind carries these attributes:
 | `antispoof.kept`                              | `route` (the route as the reconciler writes it), `kept` (true where its addresses are left out, false where the route keeps none out any more, in each case [the entry chain](../antispoof.md#the-entry-chain) gives)                                                                                         |
 | `antispoof.toward`                            | `overlays` (how many overlays the filter is asked to hold beside its own, 0 for its own alone), `toward` (the prefixes of each), of the request ahead of the pass that reads it back                                                                                                                          |
 | `antispoof.pf`                                | `token`, `pid`, of the reference the pass took, `pf_off` (true where pf was off, which the new reference turned back on, and false where another holder kept pf running, absent where `pfctl -s info` failed)                                                                                                 |
-| `discovery.changed`                           | `enabled`, and `reason` when off                                                                                                                                                                                                                                                                              |
-| `discovery.learned`                           | `link`, `address`, `port`, with the node in `peer`                                                                                                                                                                                                                                                            |
-| `discovery.expired`                           | `link`, with the node in `peer`                                                                                                                                                                                                                                                                               |
-| `discovery.sparse`                            | `link`, `sparse`                                                                                                                                                                                                                                                                                              |
-| `discovery.skew`, `.refused`                  | `link`, `reason`, `suppressed` (refusals since the prior event of the same kind that were not recorded)                                                                                                                                                                                                       |
 | `network.changed`                             | `ipv4_default`, `ipv4_default_was`, `ipv4_added`, `ipv4_removed`, `ipv4_links_added`, `ipv4_links_removed`, `ipv4_links_changed`, the same 7 for `ipv6`, `probed`, `woken`                                                                                                                                    |
 | `network.read`                                | `failing`, `failures` (the reads failed in a row, 0 once one succeeds), `err` (the last error, empty once one succeeds)                                                                                                                                                                                       |
 | `transport.underlay.selected`                 | `endpoint`, `interface`, empty where no route holds the endpoint, `interface_index`, 0 then                                                                                                                                                                                                                   |
@@ -1266,9 +1251,9 @@ commas without spaces. The names are `auth.aliases.local`,
 `auth.aliases.remote`, `cap.antispoof`, `cap.babel`, `cap.crypto.esp.cipher`,
 `cap.crypto.ike.cipher`, `cap.crypto.ike.kex`, `cap.crypto.ike.pq.kex`,
 `cap.crypto.ike.pq.sig`, `cap.crypto.ike.prf`, `cap.crypto.ike.sig`, `cap.exit`,
-`cap.route`, `cap.segment`, `cap.table`, `link.direct.exclude`, `link.discover`,
-`link.listen`, `link.mtu` and `overlay`. A reload that changes only the trust
-document or the peers dialed omits `applied`.
+`cap.route`, `cap.segment`, `cap.table`, `link.direct.exclude`, `link.listen`,
+`link.mtu` and `overlay`. A reload that changes only the trust document or the
+peers dialed omits `applied`.
 
 The reload compares the effective Babel settings and extra costs, the resolved
 crypto lists, the antispoof exemptions, and in any order the overlay prefixes
