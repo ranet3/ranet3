@@ -428,7 +428,10 @@ func TestNetlinkRouteGetBatchAnswersWhileADeviceComesAndGoes(t *testing.T) {
 		_ = createLink(conn, churnName, "dummy")
 		_, _ = conn.execute(unix.RTM_DELLINK, unix.NLM_F_ACK, del)
 	})
-	awaitInterruptedDump(t, conn, unix.RTM_GETLINK, make([]byte, unix.SizeofIfInfomsg))
+	awaitInterruptedDump(t, func() error {
+		_, err := conn.execute(unix.RTM_GETLINK, unix.NLM_F_DUMP, make([]byte, unix.SizeofIfInfomsg))
+		return err
+	})
 
 	reads := []RouteRead{{Destination: addr("192.0.2.10")}, {Destination: addr("192.0.2.1")}, {Destination: addr("192.0.2.1"), OIF: uplink.index}}
 	failed := 0

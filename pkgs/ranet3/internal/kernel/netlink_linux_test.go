@@ -515,9 +515,9 @@ func TestNetlinkReloadRenumberingTheOnlyAddressKeepsAnotherWritersRoutes(t *test
 }
 
 // dumpedAddresses is how many addresses a test dumps while another address comes and goes, more than one datagram of a dump holds
-// interruptedDumps is how many dumps it takes
-// churnBiteDumps is how many dumps a test takes at most waiting for its churn to interrupt one
-const dumpedAddresses, interruptedDumps, churnBiteDumps = 512, 100, 1000
+// interruptedDumps is how many dumps it takes, counted behind the first interrupted one where it waits for that
+// churnWait bounds the wait for that one
+const dumpedAddresses, interruptedDumps, churnWait = 512, 100, time.Minute
 
 // an address dump that another address coming and going keeps interrupting comes back whole, with no reply the kernel flagged, or as
 // netlink.ErrDumpInterrupted, and never as a table that may miss or repeat an entry
@@ -552,16 +552,10 @@ func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 
 	body := make([]byte, unix.SizeofIfAddrmsg)
 	body[0] = unix.AF_INET
-	awaitInterruptedDump(t, conn, unix.RTM_GETADDR, body)
-	refused := 0
-	for range interruptedDumps {
+	dump := func() error {
 		replies, err := conn.execute(unix.RTM_GETADDR, unix.NLM_F_DUMP, body)
-		if errors.Is(err, netlink.ErrDumpInterrupted) {
-			refused++
-			continue
-		}
 		if err != nil {
-			t.Fatalf("dump the addresses: %v", err)
+			return err
 		}
 		held := 0
 		for _, reply := range replies {
@@ -575,11 +569,19 @@ func TestAddressDumpUnderChurnIsWholeOrRefused(t *testing.T) {
 		if held != dumpedAddresses {
 			t.Fatalf("a dump that came back whole holds %d of the %d addresses", held, dumpedAddresses)
 		}
+		return nil
 	}
-	if refused == 0 {
-		t.Fatalf("none of %d dumps was interrupted, so the churn proved nothing", interruptedDumps)
+	awaitInterruptedDump(t, dump)
+	refused := 0
+	for range interruptedDumps {
+		switch err := dump(); {
+		case errors.Is(err, netlink.ErrDumpInterrupted):
+			refused++
+		case err != nil:
+			t.Fatalf("dump the addresses: %v", err)
+		}
 	}
-	t.Logf("%d of %d dumps were interrupted", refused, interruptedDumps)
+	t.Logf("%d of the next %d dumps were interrupted", refused, interruptedDumps)
 }
 
 // the reconciler reads the tun's addresses whole every time while another device's addresses keep changing, since its dumps name
@@ -717,20 +719,22 @@ func churn(t *testing.T, step func(conn *nlConn)) {
 	})
 }
 
-// awaitInterruptedDump takes dumps of kind with body until the kernel flags every ask of one as interrupted, at most churnBiteDumps
-// of them, so a test counts only once its churn bites
-func awaitInterruptedDump(t *testing.T, conn *nlConn, kind uint16, body []byte) {
+// awaitInterruptedDump calls dump until the kernel flagged every ask of one as interrupted, for at most churnWait, so a test counts
+// only once its churn bites
+func awaitInterruptedDump(t *testing.T, dump func() error) {
 	t.Helper()
-	for range churnBiteDumps {
-		_, err := conn.execute(kind, unix.NLM_F_DUMP, body)
-		if errors.Is(err, netlink.ErrDumpInterrupted) {
+	began := time.Now()
+	for whole := 0; ; whole++ {
+		switch err := dump(); {
+		case errors.Is(err, netlink.ErrDumpInterrupted):
+			t.Logf("the first interrupted dump came behind %d whole ones, after %s", whole, time.Since(began))
 			return
-		}
-		if err != nil {
+		case err != nil:
 			t.Fatalf("dump: %v", err)
+		case time.Since(began) > churnWait:
+			t.Fatalf("the churn interrupted every ask of none of %d dumps in %s, so it proved nothing", whole+1, churnWait)
 		}
 	}
-	t.Fatalf("the churn interrupted every ask of none of %d dumps, so it proved nothing", churnBiteDumps)
 }
 
 func createTUN(t *testing.T, name string) int {
