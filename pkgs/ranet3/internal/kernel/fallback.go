@@ -684,35 +684,37 @@ func (r *Reconciler) FallbackResolvers() []LinkResolver {
 var errNoNFTables = errors.New("the kernel has no nf_tables")
 
 // reportFallbackState records the switch's state, nil where no pass asks for
-// it, with a line each time it, the switch's fault or whether main's default
-// can take what 5450 would refuse changes, and an event each time the state
-// does. A note that changes under the same state is recorded alone.
+// it, with a line each time it, the switch's fault or what can leave while it
+// does not hold changes, and an event each time the state does. A note that
+// changes under the same state is recorded alone.
 func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
-	state, fault, open := FallbackState(""), "", false
+	form := r.switchForm()
+	state, fault, detail := FallbackState(""), "", ""
+	message := "kernel's kill switch does not read back as written"
 	r.fallbackChained = false
 	if status != nil {
 		state, fault, r.fallbackChained = status.State, status.Fault, status.chained
-		// while the chains hold only what they pass can leave, whatever the rules
-		open = status.open && !status.chained
 	}
-	if state == r.fallbackState && (fault == r.fallbackFault && open == r.fallbackOpen || state != FallbackNotHolding) {
-		r.fallbackFault, r.fallbackOpen = fault, open
-		return
-	}
-	form := r.switchForm()
-	switch state {
-	case FallbackNotHolding:
-		message, detail := "kernel's kill switch does not read back as written", form.unheld
+	if state == FallbackNotHolding {
+		detail = form.unheld
 		switch {
 		case r.fallbackChained:
+			// while the chains hold only what they pass can leave, whatever the rules
 			message = "kernel's kill switch does not hold, though its chains read back as written"
 			detail = "only what the chains pass can leave, which main's default takes where 5450 would refuse it"
 		case slices.ContainsFunc(r.standing, isSourceRule):
 			// mendRules leaves them on a trial whose table before asks for no switch
 			detail = "the host's own lookups from the uplink's addresses reach main with its default, since a rule at 5405 or 5435 stands"
-		case open:
+		case status.open:
 			detail = "main's default can take what a rule at 5450 would refuse, since one is missing or the rules are not known"
 		}
+	}
+	if state == r.fallbackState && (fault == r.fallbackFault && detail == r.fallbackDetail || state != FallbackNotHolding) {
+		r.fallbackFault, r.fallbackDetail = fault, detail
+		return
+	}
+	switch state {
+	case FallbackNotHolding:
 		slog.Warn(message, "where", form.where, "fault", fault, "detail", detail)
 	case FallbackHolding:
 		slog.Info("kernel's kill switch holds the host's traffic that no route of the mesh takes", "where", form.where, "note", fault)
@@ -724,7 +726,7 @@ func (r *Reconciler) reportFallbackState(status *FallbackStatus) {
 	if state != r.fallbackState {
 		r.rt.Events.Emit("kernel.fallback", "", slog.String("state", cmp.Or(string(state), "off")), slog.String("was", cmp.Or(string(r.fallbackState), "off")))
 	}
-	r.fallbackState, r.fallbackFault, r.fallbackOpen = state, fault, open
+	r.fallbackState, r.fallbackFault, r.fallbackDetail = state, fault, detail
 }
 
 // startUnverified is why the first pass of a start leaves the kill switch
