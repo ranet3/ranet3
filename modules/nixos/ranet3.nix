@@ -33,6 +33,7 @@ let
     generated
     exitDefault
     exitRefused
+    captureRefused
     exitOwnFlows
     etcName
     configPath
@@ -49,6 +50,7 @@ in
     assertions = [
       exitDefault
       exitRefused
+      captureRefused
       {
         assertion = cfg.openFirewall -> generated;
         message = "networking.ranet3.openFirewall reads the port from settings, which a configFile set by hand replaces.";
@@ -72,7 +74,7 @@ in
           && firewall.enable
           && (firewall.checkReversePath == true || firewall.checkReversePath == "strict")
         )
-        "networking.ranet3.settings gives cap.exit to a node that is an exit, and networking.firewall.checkReversePath is strict, which can drop the answers to a connection this host opens over a path: set it to \"loose\", or accept what arrives on the tun in networking.firewall.extraReversePathFilterRules.";
+        "networking.ranet3.settings gives cap.exit or a cap.segment steer entry with capture to a node that is an exit, and networking.firewall.checkReversePath is strict, which can drop the answers to a connection this host opens over a path: set it to \"loose\", or accept what arrives on the tun in networking.firewall.extraReversePathFilterRules.";
 
     users.groups.${cfg.group} = { };
 
